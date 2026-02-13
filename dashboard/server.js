@@ -8,7 +8,7 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: t
 
 const PORT = Number(process.env.DASHBOARD_PORT || process.env.PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(process.cwd(), '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const LOGS_DIR = path.join(ROOT, 'logs');
 const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
@@ -17,9 +17,9 @@ function resolveQuickEdgePath() {
   const envPath = process.env.QUICK_EDGE_PATH;
   const candidates = [
     envPath,
-    path.join(ROOT, 'quick-edge.js'),
-    path.join(process.cwd(), '..', 'quick-edge.js'),
-    path.join(process.cwd(), 'quick-edge.js'),
+    path.resolve(process.cwd(), '..', 'quick-edge.js'),
+    path.resolve(__dirname, '..', 'quick-edge.js'),
+    path.resolve(process.cwd(), 'quick-edge.js'),
     '/opt/render/project/src/quick-edge.js'
   ].filter(Boolean);
 
@@ -28,7 +28,7 @@ function resolveQuickEdgePath() {
       if (fs.existsSync(p)) return p;
     } catch {}
   }
-  return path.join(ROOT, 'quick-edge.js');
+  return candidates[1] || '/opt/render/project/src/quick-edge.js';
 }
 
 const QUICK_EDGE = resolveQuickEdgePath();
@@ -1177,7 +1177,7 @@ function scheduleExitLoop() {
 
 server.listen(PORT, HOST, async () => {
   console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
-  addRationale(`Dashboard server started. QUICK_EDGE=${QUICK_EDGE}`);
+  addRationale(`Dashboard server started. cwd=${process.cwd()} root=${ROOT} QUICK_EDGE=${QUICK_EDGE}`);
   await reconcilePendingJobsOnStartup();
   await refreshTicker();
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
