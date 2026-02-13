@@ -6,8 +6,8 @@ const { spawn } = require('child_process');
 const axios = require('axios');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: true, quiet: true });
 
-const PORT = Number(process.env.DASHBOARD_PORT || 3000);
-const HOST = process.env.DASHBOARD_HOST || '127.0.0.1';
+const PORT = Number(process.env.DASHBOARD_PORT || process.env.PORT || 3000);
+const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = path.join(__dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const LOGS_DIR = path.join(ROOT, 'logs');
