@@ -15,7 +15,23 @@ function updatePositions(data){
   document.getElementById('positions-body').innerHTML = rows || '<tr><td colspan="7">No positions</td></tr>';
 }
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
-function updateTicker(data){document.getElementById('ticker').textContent=(data||[]).map(x=>`${x.city}: ${x.f}°F`).join(' • ')}
+function updateTicker(data){
+  const txt=(data||[]).map(x=>`${x.city}: ${x.f}°F`).join(' • ') || 'Waiting for ticker…';
+  document.getElementById('ticker').innerHTML=`<span class="ticker-track">${txt} • ${txt}</span>`;
+}
+
+function updateScanList(scan){
+  const list=document.getElementById('scan-list');
+  const rows=(scan?.allEdges||scan?.edges||[]).slice(0,20);
+  if(!rows.length){ list.innerHTML='<div class="text-slate-400">No opportunities yet.</div>'; return; }
+  list.innerHTML=rows.map(m=>`<button data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}" data-edge="${m.edge||0}" data-conf="${m.overallConfidence||m.confidence||0}" class="w-full text-left p-2 rounded bg-slate-800 hover:bg-slate-700"><div class="font-medium">${m.market}</div><div class="text-xs text-slate-400">${m.direction} • edge ${m.edge}% • conf ${m.overallConfidence||m.confidence||0}%</div></button>`).join('');
+  list.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
+    document.getElementById('manual-market-id').value=btn.dataset.id||'';
+    document.getElementById('manual-market-title').value=btn.dataset.market||'';
+    document.getElementById('manual-outcome').value=btn.dataset.outcome||'yes';
+    document.getElementById('manual-amount').value=Math.min(10, Number(btn.dataset.size||5));
+  });
+}
 function updateEdges(data){
   const d=(data||[]).slice(-80);
   edgeChart.data.labels=d.map(x=>new Date(x.timestamp).toLocaleTimeString());
@@ -53,6 +69,7 @@ ws.onmessage=(ev)=>{
   if(msg.type==='positions') updatePositions(msg.data);
   if(msg.type==='log') updateLogs(msg.data);
   if(msg.type==='ticker') updateTicker(msg.data);
+  if(msg.type==='scan_results') updateScanList(msg.data);
   if(msg.type==='edges') updateEdges(msg.data);
   if(msg.type==='calibration_diagnostics') updateCalibration(msg.data);
   if(msg.type==='new_markets_alert'){
