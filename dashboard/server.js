@@ -8,11 +8,30 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: t
 
 const PORT = Number(process.env.DASHBOARD_PORT || process.env.PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
-const ROOT = path.join(__dirname, '..');
+const ROOT = path.resolve(__dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const LOGS_DIR = path.join(ROOT, 'logs');
 const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
-const QUICK_EDGE = path.join(ROOT, 'quick-edge.js');
+
+function resolveQuickEdgePath() {
+  const envPath = process.env.QUICK_EDGE_PATH;
+  const candidates = [
+    envPath,
+    path.join(ROOT, 'quick-edge.js'),
+    path.join(process.cwd(), '..', 'quick-edge.js'),
+    path.join(process.cwd(), 'quick-edge.js'),
+    '/opt/render/project/src/quick-edge.js'
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return path.join(ROOT, 'quick-edge.js');
+}
+
+const QUICK_EDGE = resolveQuickEdgePath();
 const POSITIONS_FILE = path.join(STATE_DIR, 'positions.json');
 const TRADE_HISTORY_FILE = path.join(STATE_DIR, 'trade-history.json');
 const AUTO_STATE_FILE = path.join(STATE_DIR, 'auto-trader-state.json');
@@ -1158,7 +1177,7 @@ function scheduleExitLoop() {
 
 server.listen(PORT, HOST, async () => {
   console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
-  addRationale('Dashboard server started.');
+  addRationale(`Dashboard server started. QUICK_EDGE=${QUICK_EDGE}`);
   await reconcilePendingJobsOnStartup();
   await refreshTicker();
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
