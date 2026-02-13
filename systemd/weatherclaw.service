@@ -1,0 +1,45 @@
+[Unit]
+Description=WeatherClaw Autonomous Trading Bot
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=perry
+WorkingDirectory=/home/perry/clawd/WEATHER_TRADER
+
+# Load environment from secure file
+EnvironmentFile=/home/perry/clawd/WEATHER_TRADER/.env
+
+# Main executable
+ExecStart=/usr/bin/python3 /home/perry/clawd/WEATHER_TRADER/scripts/autonomous-trader.py
+Restart=always
+RestartSec=10
+
+# Logging via journald (log rotation handled by systemd)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=weatherclaw
+
+# Resource limits
+MemoryMax=512M
+CPUQuota=50%
+TasksMax=50
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/perry/clawd/WEATHER_TRADER/logs /home/perry/clawd/WEATHER_TRADER/state
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+
+# Network (adjust if needed for APIs)
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

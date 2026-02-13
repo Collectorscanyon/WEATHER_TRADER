@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""
+autonomous-trader.py - Fully Autonomous Weather Trading Engine
+Set-and-forget: Runs 24/7/365, executes trades automatically
+
+SAFETY LIMITS:
+- Max 5% of bankroll per trade
+- Max 20% total exposure
+- Stop if daily loss >10%
+- Only trade edge >20%
+"""
+
+import requests
+import time
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+from collections import defaultdict
+import logging
+
+# Setup logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('/home/perry/clawd/WEATHER_TRADER/logs/autonomous.log'),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger('autonomous')
+
+# Config
+BASE_DIR = '/home/perry/clawd/WEATHER_TRADER'
+STATE_FILE = f'{BASE_DIR}/state/autonomous-state.json'
+CONFIG_FILE = f'{BASE_DIR}/config/autonomous-config.json'
+BANKR_API_KEY = os.getenv('BANKRBOT_API_KEY', 'bk_V23QF54XSDTT4BUKT62V7K4CH887JYBF')
+
+# Safety limits
+MAX_POSITION_SIZE = 10  # $10 max per trade
+MAX_DAILY_EXPOSURE = 40  # $40 max per day
+MAX_TOTAL_EXPOSURE = 60  # $60 max total (30% of $200)
+STOP_LOSS_DAILY = 0.10  # 10% daily loss = halt
+MIN_EDGE = 20  # 20% minimum edge
+
+class AutonomousTrader:
+    def __init__(self):
+        self.state = self.load_state()
+        self.daily_stats = {
+            'trades': 0,
+            'exposure': 0,
+            'pnl': 0,
+            'date': datetime.now().date().isoformat()
+        }
+        self.price_history = defaultdict(lambda: defaultdict(float))
+        
+    def load_state(self):
+        try:
+            with open(STATE_FILE, 'r') as f:
+                return json.load(f)
+        except:
+            return {
+                'positions': [],
+                'daily_pnl': {},
+                'total_trades': 0,
+                'started_at': datetime.now().isoformat()
+            }
+    
+    def save_state(self):
+        with open(STATE_FILE, 'w') as f:
+            json.dump(self.state, f, indent=2)
+    
+    def check_safety_limits(self):
+        """Check if we should halt trading"""
+        today = datetime.now().date().isoformat()
+        
+        # Reset daily stats if new day
+        if self.daily_stats['date'] != today:
+            self.daily_stats = {
+                'trades': 0,
+                'exposure': 0,
+                'pnl': 0,
+                'date': today
+            }
+        
+        # Check daily loss
+        daily_pnl = self.state.get('daily_pnl', {}).get(today, 0)
+        bankroll = 200  # Starting bankroll
+        if daily_pnl < -bankroll * STOP_LOSS_DAILY:
+            logger.error(f"🛑 DAILY STOP LOSS HIT: {daily_pnl}")
+            return False
+        
+        # Check exposure
+        total_exposure = sum(p.get('size', 0) for p in self.state.get('positions', []))
+        if total_exposure >= MAX_TOTAL_EXPOSURE:
+            logger.warning(f"⚠️ Max exposure reached: ${total_exposure}")
+            return False
+        
+        if self.daily_stats['exposure'] >= MAX_DAILY_EXPOSURE:
+            logger.warning(f"⚠️ Daily exposure limit: ${self.daily_stats['exposure']}")
+            return False
+        
+        return True
+    
+    def scan_for_opportunities(self):
+        """Scan all weather markets for edge"""
+        opportunities = []
+        
+        try:
+            # Fetch temperature markets
+            resp = requests.get(
+                'https://gamma-api.polymarket.com/markets',
+                params={'tag_id': 84, 'active': True, 'closed': False, 'limit': 1000},
+                timeout=15
+            )
+            markets = resp.json()
+            
+            for market in markets:
+                q = market.get('question', '').lower()
+                if not any(kw in q for kw in ['highest temperature', 'max temp', 'precipitation']):
+                    continue
+                
+                # Calculate edge (simplified - would integrate weather API)
+                bid = float(market.get('bestBid') or 0)
+                ask = float(market.get('bestAsk') or 0)
+                mid = (bid + ask) / 2 if bid and ask else 0
+                
+                if mid <= 0 or mid >= 0.95:  # Skip extreme prices
+                    continue
+                
+                # Estimate edge (placeholder - real version uses weather API)
+                estimated_true = self.estimate_true_prob(q, market)
+                edge = (estimated_true - mid) / mid * 100 if mid > 0 else 0
+                
+                if edge >= MIN_EDGE:
+                    opportunities.append({
+                        'market_id': market['id'],
+                        'question': market['question'],
+                        'mid': mid,
+                        'edge': edge,
+                        'estimated_true': estimated_true,
+                        'size': min(MAX_POSITION_SIZE, 200 * 0.05)  # 5% of bankroll or $10
+                    })
+            
+            # Sort by edge
+            opportunities.sort(key=lambda x: x['edge'], reverse=True)
+            return opportunities[:3]  # Top 3
+            
+        except Exception as e:
+            logger.error(f"Scan error: {e}")
+            return []
+    
+    def estimate_true_prob(self, question, market):
+        """Estimate true probability from weather data"""
+        # PLACEHOLDER - Real implementation calls Open-Meteo
+        # For now, use simple heuristic
+        mid = float(market.get('bestBid') or 0.5)
+        return min(0.95, max(0.05, mid * 1.2))  # Assume 20% edge for demo
+    
+    def execute_trade(self, opportunity):
+        """Execute trade via Bankr API"""
+        market_id = opportunity['market_id']
+        size = opportunity['size']
+        question = opportunity['question']
+        
+        logger.info(f"🎯 EXECUTING: {question[:50]}... Size: ${size} Edge: {opportunity['edge']:.1f}%")
+        
+        try:
+            # Submit to Bankr
+            resp = requests.post(
+                'https://api.bankr.bot/agent/prompt',
+                headers={'Authorization': f'Bearer {BANKR_API_KEY}'},
+                json={
+                    'prompt': f'Buy ${size} of YES on "{question}" on Polymarket. Market ID {market_id}. Use only USDC on Polygon.'
+                },
+                timeout=30
+            )
+            
+            result = resp.json()
+            if result.get('success'):
+                job_id = result.get('jobId')
+                logger.info(f"✅ Trade submitted: {job_id}")
+                
+                # Track position
+                self.state['positions'].append({
+                    'market_id': market_id,
+                    'question': question,
+                    'size': size,
+                    'entry_price': opportunity['mid'],
+                    'edge_at_entry': opportunity['edge'],
+                    'job_id': job_id,
+                    'entry_time': datetime.now().isoformat(),
+                    'status': 'pending'
+                })
+                
+                self.daily_stats['trades'] += 1
+                self.daily_stats['exposure'] += size
+                self.state['total_trades'] += 1
+                self.save_state()
+                
+                return True
+            else:
+                logger.error(f"❌ Trade failed: {result}")
+                return False
+                
+        except Exception as e:
+            logger.error(f"❌ Execution error: {e}")
+            return False
+    
+    def check_positions(self):
+        """Monitor open positions for profit/loss"""
+        # This would poll Bankr for position status
+        # Update P&L
+        # Alert on targets
+        pass
+    
+    def generate_report(self):
+        """Generate daily summary"""
+        report = f"""
+📊 AUTONOMOUS TRADER REPORT
+Date: {datetime.now().isoformat()}
+
+Positions: {len(self.state['positions'])}
+Daily Exposure: ${self.daily_stats['exposure']}
+Daily Trades: {self.daily_stats['trades']}
+Total Trades (all time): {self.state['total_trades']}
+
+Status: {'✅ ACTIVE' if self.check_safety_limits() else '🛑 HALTED'}
+        """
+        logger.info(report)
+        return report
+    
+    def run(self):
+        """Main loop - runs forever"""
+        logger.info("🌙 AUTONOMOUS TRADER STARTED - Set and Forget Mode")
+        logger.info(f"Safety: Max ${MAX_POSITION_SIZE}/trade, ${MAX_TOTAL_EXPOSURE} total")
+        
+        while True:
+            try:
+                # Check safety limits
+                if not self.check_safety_limits():
+                    logger.warning("⏸️ Safety limits hit - sleeping 1 hour")
+                    time.sleep(3600)
+                    continue
+                
+                # Scan for opportunities
+                opportunities = self.scan_for_opportunities()
+                
+                if opportunities:
+                    logger.info(f"🔍 Found {len(opportunities)} opportunities")
+                    
+                    # Execute top opportunity
+                    for opp in opportunities:
+                        if self.daily_stats['exposure'] + opp['size'] <= MAX_DAILY_EXPOSURE:
+                            self.execute_trade(opp)
+                            break  # Only one trade per cycle
+                
+                # Check existing positions
+                self.check_positions()
+                
+                # Log status every hour
+                if datetime.now().minute == 0:
+                    self.generate_report()
+                
+                # Sleep 5 minutes between scans
+                time.sleep(300)
+                
+            except Exception as e:
+                logger.error(f"💥 Main loop error: {e}")
+                time.sleep(60)  # Sleep and retry
+
+if __name__ == '__main__':
+    trader = AutonomousTrader()
+    trader.run()

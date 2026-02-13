@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: weatherclaw-backend
+    env: node
+    plan: starter
+    rootDir: dashboard
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/ticker
+    autoDeploy: true
+    envVars:
+      - key: DASHBOARD_PORT
+        value: 10000
+      - key: DASHBOARD_HOST
+        value: 0.0.0.0
+      - key: DASHBOARD_TAILSCALE_ONLY
+        value: "false"
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: BANKRBOT_API_KEY
+        sync: false
+      - key: BANKRBOT_API_URL
+        value: https://api.bankr.bot

@@ -1,0 +1,27 @@
+{
+  "name": "weather-trader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "WeatherClaw — Weather prediction market trading agent",
+  "scripts": {
+    "start": "node dashboard/server.js",
+    "dashboard": "node dashboard/server.js",
+    "scan": "node quick-edge.js",
+    "auto-trader": "node auto-trader-daemon.js --daemon",
+    "auto-trader-test": "node auto-trader-daemon.js --test",
+    "clob-scan": "node scripts/clob-trader.js --scan",
+    "clob-live": "node scripts/clob-trader.js --live"
+  },
+  "dependencies": {
+    "@polymarket/clob-client": "^5.2.1",
+    "axios": "^1.13.5",
+    "dotenv": "^17.2.4",
+    "ethers": "^5.8.0",
+    "https-proxy-agent": "^7.0.6",
+    "joi": "^18.0.2",
+    "socks-proxy-agent": "^8.0.5",
+    "winston": "^3.19.0",
+    "winston-daily-rotate-file": "^5.0.0"
+  }
+}

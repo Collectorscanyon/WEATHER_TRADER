@@ -1,0 +1,82 @@
+{
+  "name": "Weather Swing Strategy",
+  "version": "2026-02-11",
+  "description": "Multi-entry/exit swing trading for monthly precipitation markets",
+  
+  "capitalAllocation": {
+    "totalDeployment": 80,
+    "perTradeSize": 20,
+    "maxConcurrentPositions": 4,
+    "dryPowderReserve": 40
+  },
+  
+  "entryRules": {
+    "minEdgePercent": 20,
+    "scaleInOnDips": true,
+    "reentryEdgeThreshold": 10,
+    "maxRoundTripsPerMarket": 3,
+    "dipBuyingStrategy": {
+      "enabled": true,
+      "dipThresholdPercent": 15,
+      "pollIntervalSeconds": 10,
+      "enterOnWeakness": true,
+      "avoidAskSide": true,
+      "targetMidOrBid": true
+    }
+  },
+  
+  "exitRules": {
+    "layered": [
+      {
+        "trigger": "+30% unrealized",
+        "action": "Sell 50%",
+        "rationale": "Take profit, keep upside"
+      },
+      {
+        "trigger": "+45% unrealized", 
+        "action": "Sell 75%",
+        "rationale": "Grok target, minimal risk"
+      },
+      {
+        "trigger": "Market = Forecast",
+        "action": "Sell 100%",
+        "rationale": "Edge gone, no advantage"
+      },
+      {
+        "trigger": "3 days pre-resolution",
+        "action": "Sell 100%",
+        "rationale": "Time decay, lock gains"
+      }
+    ],
+    "stopLoss": {
+      "trigger": "Forecast prob drops >10% vs entry",
+      "action": "Exit 100%",
+      "rationale": "Cut losses on bad forecast shift"
+    }
+  },
+  
+  "forecastUpdates": {
+    "frequency": "Every 3 days",
+    "sources": ["NOAA", "Open-Meteo"],
+    "actionOnShift": {
+      "confirmsThesis": "Hold/Add",
+      "contradictsThesis": "Reduce/Exit",
+      "neutral": "Maintain position"
+    }
+  },
+  
+  "currentPositions": {
+    "NYC_1299197": {
+      "status": "PARTIAL_EXIT_EXECUTING",
+      "action": "Sell 50% now (~51 shares)",
+      "remaining": "Hold 50% for +45% target",
+      "forecastNote": "Equal chances 33% each, edge thinning - supports profit take"
+    },
+    "Seattle_1299205": {
+      "status": "HOLD",
+      "action": "Hold full position",
+      "target": "Sell 50% at +30%",
+      "forecastNote": "PNW above-normal precip 40-50%, supports 3-4\" thesis"
+    }
+  }
+}

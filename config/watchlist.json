@@ -1,0 +1,33 @@
+{
+  "name": "Weather Trading Watchlist",
+  "version": "2026-02-11",
+  "markets": [
+    {
+      "id": "1299197",
+      "name": "NYC <2 inches precipitation",
+      "type": "precipitation",
+      "active": true
+    },
+    {
+      "id": "1299204",
+      "name": "Seattle 3-4 inches precipitation",
+      "type": "precipitation",
+      "active": true
+    }
+  ],
+  "dailyTempCities": [
+    "KLGA",
+    "KSEA",
+    "KDFW",
+    "KMIA",
+    "KORD",
+    "KATL",
+    "EGLC",
+    "RKSI",
+    "CYYZ",
+    "SABE",
+    "LTAC",
+    "NZWN",
+    "NZAA"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "WeatherClaw 24/7 Edge Scanner",
+  "enabled": true,
+  "schedule": {
+    "kind": "cron",
+    "expr": "*/30 * * * *",
+    "tz": "America/Phoenix"
+  },
+  "sessionTarget": "isolated",
+  "wakeMode": "now",
+  "payload": {
+    "kind": "agentTurn",
+    "message": "WeatherClaw automated scan - 24/7 edge detection with Telegram alerts.\n\nExecute:\ncd /home/perry/clawd/WEATHER_TRADER\n\n# Run quick edge scan\nnode quick-edge.js > logs/edge-scan-$(date +%Y%m%d-%H%M).log 2>&1\n\n# Parse results and alert if edges found\nEDGES=$(grep -o '[0-9]\+% EDGE' logs/edge-scan-$(date +%Y%m%d-%H%M).log | head -5)\nif [ -n \"$EDGES\" ]; then\n  echo \"🌧️ WeatherClaw Alert: Edge opportunities detected!\"\n  echo \"$EDGES\"\n  # Telegram alert would fire here\nfi\n\nThen:\n1. Check if any edges ≥20% with confidence ≥80%\n2. If found, send Telegram alert with market details\n3. Log results to dashboard\n4. Update state/positions.json if trades executed\n\nThresholds:\n- Min Edge: 20%\n- Min Confidence: 80%\n- Execution: Bankr API (when live)"
+  },
+  "delivery": {
+    "mode": "announce",
+    "channel": "last"
+  }
+}

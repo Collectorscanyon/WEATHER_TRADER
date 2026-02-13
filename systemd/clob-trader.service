@@ -1,0 +1,35 @@
+[Unit]
+Description=WeatherClaw CLOB Trading Bot
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=perry
+WorkingDirectory=/home/perry/clawd/WEATHER_TRADER
+
+# Load environment
+EnvironmentFile=/home/perry/clawd/WEATHER_TRADER/.env
+
+# Main executable - runs scan every 15 minutes
+ExecStart=/usr/bin/node /home/perry/clawd/WEATHER_TRADER/scripts/clob-trader.js --live
+Restart=always
+RestartSec=900
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=clob-trader
+
+# Resource limits
+MemoryMax=512M
+CPUQuota=50%
+
+# Security
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/perry/clawd/WEATHER_TRADER/logs /home/perry/clawd/WEATHER_TRADER/state
+
+[Install]
+WantedBy=multi-user.target

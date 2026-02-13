@@ -1,0 +1,29 @@
+{
+  "trading": {
+    "minEdgePercent": 25,
+    "maxBetPercent": 1,
+    "stopLossPercent": 20,
+    "minForecastConfidence": 80,
+    "maxPerTradeUsd": 10,
+    "manualDefaultOutcome": "best_edge"
+  },
+  "risk": {
+    "maxConcurrentPositions": 6,
+    "maxDailyTrades": 12,
+    "cooldownAfterLossMinutes": 60
+  },
+  "execution": {
+    "dryRun": false,
+    "slippageTolerancePercent": 5,
+    "maxSpreadPercent": 20,
+    "minLiquidityUsd": 500,
+    "minWalletBalanceUSD": 50,
+    "scanCadenceMinutes": 5
+  },
+  "apis": {
+    "wttrInTimeoutMs": 10000,
+    "openMeteoTimeoutMs": 15000,
+    "polymarketTimeoutMs": 10000,
+    "bankrTimeoutMs": 30000
+  }
+}

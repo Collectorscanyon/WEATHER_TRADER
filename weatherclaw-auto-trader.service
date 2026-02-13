@@ -1,0 +1,18 @@
+[Unit]
+Description=WeatherClaw Auto-Trader Daemon
+After=network.target
+
+[Service]
+Type=simple
+User=perry
+WorkingDirectory=/home/perry/clawd/WEATHER_TRADER
+Environment="NODE_ENV=production"
+EnvironmentFile=/home/perry/clawd/WEATHER_TRADER/.env
+ExecStart=/usr/bin/node /home/perry/clawd/WEATHER_TRADER/auto-trader-daemon.js --daemon
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

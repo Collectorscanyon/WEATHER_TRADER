@@ -1,0 +1,102 @@
+{
+  "airports": {
+    "KLGA": {
+      "city": "New York City",
+      "name": "LaGuardia",
+      "latitude": 40.7772,
+      "longitude": -73.8726,
+      "timezone": "America/New_York"
+    },
+    "KSEA": {
+      "city": "Seattle",
+      "name": "Sea-Tac",
+      "latitude": 47.4502,
+      "longitude": -122.3118,
+      "timezone": "America/Los_Angeles"
+    },
+    "KDFW": {
+      "city": "Dallas",
+      "name": "DFW",
+      "latitude": 32.8998,
+      "longitude": -97.0403,
+      "timezone": "America/Chicago"
+    },
+    "KMIA": {
+      "city": "Miami",
+      "name": "MIA",
+      "latitude": 25.7953,
+      "longitude": -80.2870,
+      "timezone": "America/New_York"
+    },
+    "KORD": {
+      "city": "Chicago",
+      "name": "O'Hare",
+      "latitude": 41.9742,
+      "longitude": -87.9073,
+      "timezone": "America/Chicago"
+    },
+    "KATL": {
+      "city": "Atlanta",
+      "name": "ATL",
+      "latitude": 33.6407,
+      "longitude": -84.4277,
+      "timezone": "America/New_York"
+    },
+    "EGLC": {
+      "city": "London",
+      "name": "City",
+      "latitude": 51.5053,
+      "longitude": 0.0553,
+      "timezone": "Europe/London"
+    },
+    "RKSI": {
+      "city": "Seoul",
+      "name": "Incheon",
+      "latitude": 37.469,
+      "longitude": 126.451,
+      "timezone": "Asia/Seoul"
+    },
+    "GMP": {
+      "city": "Seoul",
+      "name": "Gimpo",
+      "latitude": 37.5583,
+      "longitude": 126.7906,
+      "timezone": "Asia/Seoul"
+    },
+    "CYYZ": {
+      "city": "Toronto",
+      "name": "YYZ",
+      "latitude": 43.6777,
+      "longitude": -79.6248,
+      "timezone": "America/Toronto"
+    },
+    "SABE": {
+      "city": "Buenos Aires",
+      "name": "EZE",
+      "latitude": -34.8222,
+      "longitude": -58.5358,
+      "timezone": "America/Argentina/Buenos_Aires"
+    },
+    "LTAC": {
+      "city": "Ankara",
+      "name": "ESB",
+      "latitude": 40.1281,
+      "longitude": 32.9951,
+      "timezone": "Europe/Istanbul"
+    },
+    "NZWN": {
+      "city": "Wellington",
+      "name": "WLG",
+      "latitude": -41.3272,
+      "longitude": 174.8053,
+      "timezone": "Pacific/Auckland"
+    },
+    "NZAA": {
+      "city": "Auckland",
+      "name": "AKL",
+      "latitude": -37.0082,
+      "longitude": 174.7917,
+      "timezone": "Pacific/Auckland"
+    }
+  }
+}

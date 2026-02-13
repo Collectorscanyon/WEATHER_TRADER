@@ -1,0 +1,14 @@
+[
+  {
+    "marketId": "1368886",
+    "tokenId": "9840622730128419386337839280267188911542399990161058636273333485558736919483",
+    "marketTitle": "Will the highest temperature in London be 7°C on February 14?",
+    "side": "BUY",
+    "outcome": "Yes",
+    "price": 0.32,
+    "size": 5.30,
+    "edgePercent": 56.2,
+    "confidence": 90,
+    "timestamp": "2026-02-12T23:12:00Z"
+  }
+]
