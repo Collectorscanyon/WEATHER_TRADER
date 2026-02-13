@@ -13,7 +13,11 @@
  * Usage: node quick-edge.js [--json] [--ml] [--tomorrow] [--focus-dates]
  */
 
-require('dotenv').config({ quiet: true });
+try {
+  require('dotenv').config({ quiet: true });
+} catch {
+  // dotenv optional in hosted runtime
+}
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
