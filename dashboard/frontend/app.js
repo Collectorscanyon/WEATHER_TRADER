@@ -17,7 +17,7 @@ function updatePositions(data){
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
 function updateTicker(data){
   const txt=(data||[]).map(x=>`${x.city}: ${x.f}°F`).join(' • ') || 'Waiting for ticker…';
-  document.getElementById('ticker').innerHTML=`<span class="ticker-track">${txt} • ${txt}</span>`;
+  document.getElementById('ticker').innerHTML=`<span class="ticker-track">${txt} &nbsp; • &nbsp; ${txt}</span>`;
 }
 
 function updateScanList(scan){
