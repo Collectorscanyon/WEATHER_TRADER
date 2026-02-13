@@ -17,19 +17,20 @@ function updatePositions(data){
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
 function updateTicker(data){
   const txt=(data||[]).map(x=>`${x.city}: ${x.f}°F`).join(' • ') || 'Waiting for ticker…';
-  document.getElementById('ticker').innerHTML=`<span class="ticker-track">${txt} &nbsp; • &nbsp; ${txt}</span>`;
+  document.getElementById('ticker').innerHTML=`<div class="ticker-track"><span class="ticker-item">${txt}</span><span class="ticker-item">${txt}</span></div>`;
 }
 
 function updateScanList(scan){
   const list=document.getElementById('scan-list');
-  const rows=(scan?.allEdges||scan?.edges||[]).slice(0,20);
-  if(!rows.length){ list.innerHTML='<div class="text-slate-400">No opportunities yet.</div>'; return; }
-  list.innerHTML=rows.map(m=>`<button data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}" data-edge="${m.edge||0}" data-conf="${m.overallConfidence||m.confidence||0}" class="w-full text-left p-2 rounded bg-slate-800 hover:bg-slate-700"><div class="font-medium">${m.market}</div><div class="text-xs text-slate-400">${m.direction} • edge ${m.edge}% • conf ${m.overallConfidence||m.confidence||0}%</div></button>`).join('');
-  list.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
-    document.getElementById('manual-market-id').value=btn.dataset.id||'';
-    document.getElementById('manual-market-title').value=btn.dataset.market||'';
-    document.getElementById('manual-outcome').value=btn.dataset.outcome||'yes';
-    document.getElementById('manual-amount').value=Math.min(10, Number(btn.dataset.size||5));
+  const rows=(scan?.allEdges||scan?.edges||[]).slice(0,30);
+  if(!rows.length){ list.innerHTML='<tr><td colspan="7" class="text-slate-400">No opportunities yet.</td></tr>'; return; }
+  list.innerHTML=rows.map(m=>`<tr class="cursor-pointer hover:bg-slate-800" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}"><td class="py-1 pr-2">${(m.market||'').slice(0,56)}</td><td>${m.direction||'-'}</td><td>${m.edge||0}%</td><td>${m.overallConfidence||m.confidence||0}%</td><td>${m.evScore??'-'}</td><td>${m.spreadPercent??'-'}%</td><td>${m.liquidity??m.volume??'-'}</td></tr>`).join('');
+  list.querySelectorAll('tr[data-id]').forEach(row=>row.onclick=()=>{
+    document.getElementById('manual-market-id').value=row.dataset.id||'';
+    document.getElementById('manual-market-title').value=row.dataset.market||'';
+    document.getElementById('manual-outcome').value=row.dataset.outcome||'yes';
+    document.getElementById('manual-amount').value=Math.min(10, Number(row.dataset.size||5));
+    document.getElementById('manual-market-id')?.scrollIntoView({behavior:'smooth', block:'center'});
   });
 }
 function updateEdges(data){

@@ -9,9 +9,10 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
-    @keyframes tickerScroll { from { transform: translateX(0%);} to { transform: translateX(-50%);} }
-    .ticker-wrap { overflow:hidden; width:100%; }
-    .ticker-track { display:inline-block; white-space:nowrap; padding-right:2rem; min-width:max-content; animation:tickerScroll 18s linear infinite; }
+    @keyframes tickerScroll { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
+    .ticker-wrap { overflow: hidden; width: 100%; }
+    .ticker-track { display: inline-flex; gap: 2rem; white-space: nowrap; will-change: transform; animation: tickerScroll 22s linear infinite; }
+    .ticker-item { display: inline-block; }
   </style>
 </head>
 <body class="h-full bg-slate-950 text-slate-100">
@@ -41,8 +42,13 @@
     </section>
 
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4" id="scan-opportunities">
-      <h2 class="font-semibold mb-2">Scan Opportunities (tap to autofill manual trade)</h2>
-      <div id="scan-list" class="space-y-2 text-sm text-slate-200"><div class="text-slate-400">Run a scan to populate opportunities…</div></div>
+      <h2 class="font-semibold mb-2">Edge Opportunities (tap row to autofill manual trade)</h2>
+      <div class="overflow-auto">
+        <table class="w-full text-xs sm:text-sm">
+          <thead class="text-slate-400"><tr><th>Market</th><th>Side</th><th>Edge</th><th>Conf</th><th>EV</th><th>Spread</th><th>Liq</th></tr></thead>
+          <tbody id="scan-list"><tr><td colspan="7" class="text-slate-400">Run a scan to populate opportunities…</td></tr></tbody>
+        </table>
+      </div>
     </section>
 
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4 overflow-auto">
