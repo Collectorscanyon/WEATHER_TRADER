@@ -875,7 +875,7 @@ async function loadPositionsFromBankr(progressCb = () => {}) {
   const r = await runBankrPrompt(prompt, progressCb, { attempts: 2, maxPolls: 12, pollMs: 60000, backoffBaseMs: 1500 });
   if (!r.success) return r;
 
-  const rawText = String(r.text || r.output || r.result || '');
+  const rawText = String(r.response || r.text || r.output || r.result || '');
   const afterLabel = rawText.includes('OPEN_POSITIONS_JSON:') ? rawText.split('OPEN_POSITIONS_JSON:').slice(1).join('OPEN_POSITIONS_JSON:') : rawText;
   const parsed = tryParseJsonFromText(afterLabel);
   const positions = parsed?.positions || (Array.isArray(parsed) ? parsed : []);
