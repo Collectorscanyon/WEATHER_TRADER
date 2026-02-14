@@ -729,7 +729,29 @@ function pickAmount(walletBalance) {
   return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
 }
 
-async function executeViaBankr(edge, amount, progressCb = () => {}) {
+async function cancelBankrJob(jobId) {
+  const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
+  const apiKey = rawKey.trim();
+  if (!apiKey || !jobId) return { success: false, error: 'Missing api key or jobId' };
+  const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
+  const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
+
+  const attempts = [
+    () => axios.post(`${baseUrl}/agent/job/${jobId}/cancel`, {}, { headers: { Authorization: `Bearer ${apiKey}` }, timeout: 15000 }),
+    () => axios.post(`${baseUrl}/agent/job/${jobId}/abort`, {}, { headers: { Authorization: `Bearer ${apiKey}` }, timeout: 15000 }),
+    () => axios.delete(`${baseUrl}/agent/job/${jobId}`, { headers: { Authorization: `Bearer ${apiKey}` }, timeout: 15000 })
+  ];
+
+  for (const fn of attempts) {
+    try {
+      const r = await fn();
+      return { success: true, raw: r.data || null };
+    } catch {}
+  }
+  return { success: false, error: 'Cancel endpoint not accepted by provider' };
+}
+
+async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}) {
   try {
     const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
     const apiKey = rawKey.trim();
@@ -770,6 +792,14 @@ async function executeViaBankr(edge, amount, progressCb = () => {}) {
 
     const maxPolls = 10; // up to ~10 minutes
     for (let i = 0; i < maxPolls; i++) {
+      if (typeof control.isCancelled === 'function' && control.isCancelled()) {
+        const cancelRes = await cancelBankrJob(jobId);
+        const st = loadAutoState();
+        if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
+        appendEvent('TRADE_CANCEL_REQUESTED', { jobId, marketId: edge.id, cancelSuccess: cancelRes.success, cancelError: cancelRes.error || null });
+        return { success: false, cancelled: true, jobId, error: cancelRes.success ? 'Cancelled by user' : `Cancel requested (provider uncertain): ${cancelRes.error}` };
+      }
+
       await new Promise(r => setTimeout(r, 60000)); // poll once per minute
       progressCb({ phase: 'polling', jobId, attempt: i + 1, message: `Polling Bankr job (${i + 1}/${maxPolls}) - 60s interval...` });
 
@@ -1097,6 +1127,7 @@ async function refreshTicker() {
 }
 
 wss.on('connection', ws => {
+  ws.manualState = { inFlight: false, cancelRequested: false, currentJobId: null };
   ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
   ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
   ws.send(JSON.stringify({ type: 'config', data: loadConfig() }));
@@ -1124,6 +1155,11 @@ wss.on('connection', ws => {
     }
 
     if (cmd.type === 'manual_trade') {
+      if (ws.manualState?.inFlight) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'Manual trade already in-flight. Cancel or wait.' } }));
+        return;
+      }
+
       const market = cmd.data || {};
       const fakeEdge = {
         id: market.marketId,
@@ -1131,10 +1167,17 @@ wss.on('connection', ws => {
         direction: (market.outcome || 'yes').toUpperCase() === 'YES' ? 'BUY YES' : 'BUY NO'
       };
 
+      ws.manualState.inFlight = true;
+      ws.manualState.cancelRequested = false;
+      ws.manualState.currentJobId = null;
+
       const amount = Number(market.amount || 5);
       const result = await executeViaBankr(fakeEdge, amount, (u) => {
+        if (u?.jobId && u?.phase === 'submitted') ws.manualState.currentJobId = u.jobId;
         ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual', market: fakeEdge.market, ...u } }));
         addRationale(`Manual trade Bankr: ${u.message || u.status || u.phase}`);
+      }, {
+        isCancelled: () => !!ws.manualState?.cancelRequested
       });
 
       if (result.success) {
@@ -1150,7 +1193,25 @@ wss.on('connection', ws => {
         });
       }
 
+      ws.manualState.inFlight = false;
+      ws.manualState.cancelRequested = false;
+      ws.manualState.currentJobId = null;
       ws.send(JSON.stringify({ type: 'trade_result', data: result }));
+    }
+
+    if (cmd.type === 'manual_cancel') {
+      if (!ws.manualState?.inFlight) {
+        ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: false, error: 'No in-flight manual trade' } }));
+        return;
+      }
+      ws.manualState.cancelRequested = true;
+      const jobId = cmd.data?.jobId || ws.manualState.currentJobId || null;
+      if (jobId) {
+        const r = await cancelBankrJob(jobId);
+        ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: r.success, error: r.error || null, jobId } }));
+      } else {
+        ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: true, error: null, note: 'Cancel flag set; awaiting job id from submit phase' } }));
+      }
     }
 
     if (cmd.type === 'manual_exit') {

@@ -2,6 +2,18 @@ const WS_URL = (new URLSearchParams(location.search).get('ws')) || localStorage.
 if (new URLSearchParams(location.search).get('ws')) localStorage.setItem('weatherclaw_ws_url', WS_URL);
 const ws = new WebSocket(WS_URL);
 let edgeChart, calImpactChart, sourceChart;
+let manualTradeInFlight = false;
+let activeManualJobId = null;
+
+function setBuyLoading(loading, label='Submit Buy'){
+  const btn=document.getElementById('execute-trade');
+  if(!btn) return;
+  manualTradeInFlight = loading;
+  btn.disabled = loading;
+  btn.classList.toggle('opacity-60', loading);
+  btn.classList.toggle('cursor-not-allowed', loading);
+  btn.textContent = loading ? label : 'Submit Buy';
+}
 
 function initCharts(){
   edgeChart = new Chart(document.getElementById('edgeChart'), {type:'line',data:{labels:[],datasets:[{label:'Top Edge',data:[],borderColor:'#22d3ee'},{label:'Top Conf',data:[],borderColor:'#a78bfa'},{label:'Qualifying',data:[],borderColor:'#34d399'}]}});
@@ -89,10 +101,24 @@ ws.onmessage=(ev)=>{
   if(msg.type==='trade_result') {
     const el=document.getElementById('alerts'); el.classList.remove('hidden');
     el.textContent = msg.data?.success ? '✅ Manual buy submitted.' : `❌ Buy failed: ${msg.data?.error||'unknown'}`;
+    setBuyLoading(false);
+    activeManualJobId = null;
+  }
+  if(msg.type==='manual_cancel_result') {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden');
+    el.textContent = msg.data?.success ? '🛑 Cancel request sent.' : `⚠️ Cancel issue: ${msg.data?.error||'unknown'}`;
+    setBuyLoading(false);
+    activeManualJobId = null;
   }
   if(msg.type==='exit_result') {
     const el=document.getElementById('alerts'); el.classList.remove('hidden');
     el.textContent = msg.data?.success ? '✅ Manual exit submitted.' : `❌ Exit failed: ${msg.data?.error||'unknown'}`;
+  }
+  if(msg.type==='bankr_status' && msg.data?.scope==='manual') {
+    if(msg.data?.phase==='submitted' && msg.data?.jobId) {
+      activeManualJobId = msg.data.jobId;
+      setBuyLoading(true, `Processing… ${activeManualJobId.slice(-6)}`);
+    }
   }
   if(msg.type==='new_markets_alert'){
     const el=document.getElementById('alerts');
@@ -103,7 +129,15 @@ ws.onmessage=(ev)=>{
 
 document.getElementById('run-scan').onclick=()=>ws.send(JSON.stringify({type:'run_scan'}));
 document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
-document.getElementById('execute-trade').onclick=()=>ws.send(JSON.stringify({type:'manual_trade',data:{marketId:document.getElementById('manual-market-id').value,marketTitle:document.getElementById('manual-market-title').value,outcome:document.getElementById('manual-outcome').value,amount:Number(document.getElementById('manual-amount').value||5)}}));
+document.getElementById('execute-trade').onclick=()=>{
+  if (manualTradeInFlight) return;
+  setBuyLoading(true, 'Submitting…');
+  ws.send(JSON.stringify({type:'manual_trade',data:{marketId:document.getElementById('manual-market-id').value,marketTitle:document.getElementById('manual-market-title').value,outcome:document.getElementById('manual-outcome').value,amount:Number(document.getElementById('manual-amount').value||5)}}));
+};
+document.getElementById('cancel-trade').onclick=()=>{
+  if (!manualTradeInFlight) return;
+  ws.send(JSON.stringify({type:'manual_cancel',data:{jobId:activeManualJobId}}));
+};
 document.getElementById('execute-exit').onclick=()=>ws.send(JSON.stringify({type:'manual_exit',data:{marketId:document.getElementById('exit-market-id').value,marketTitle:document.getElementById('exit-market-title').value,amount:Number(document.getElementById('exit-amount').value||5),reason:document.getElementById('exit-reason').value||'manual exit'}}));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
