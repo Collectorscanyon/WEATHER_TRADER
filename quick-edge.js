@@ -320,7 +320,9 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       endDate: market.endDate,
       volume: Number(market.volume || 0),
       liquidity: Number(market.liquidityNum || market.liquidity || 0),
-      slug: market.slug
+      slug: market.slug,
+      createdAt: market.createdAt || market.creationDate || null,
+      updatedAt: market.updatedAt || null
     });
   }
 
@@ -682,7 +684,8 @@ async function scan() {
   const debugMarkets = process.argv.includes('--debug-markets');
   const modeArg = process.argv.find(a => a.startsWith('--mode='));
   const mode = modeArg ? modeArg.split('=')[1] : 'production';
-  const maxMarkets = process.argv.includes('--test') ? 3 : Math.max(20, parseInt(process.env.MAX_SCAN_MARKETS || '120', 10));
+  // maxMarkets is a global cap to keep scans bounded (after per-date selection)
+  const maxMarkets = process.argv.includes('--test') ? 3 : Math.max(60, parseInt(process.env.MAX_SCAN_MARKETS || '240', 10));
   const scanStart = new Date();
   const MIN_HOURS = 12;
   const LEAD_EDGE = 15;
@@ -707,10 +710,29 @@ async function scan() {
     candidatesAfterTimeFilter: markets.length
   };
   
-  // Limit markets for faster testing
-  if (markets.length > maxMarkets) {
-    markets = markets.slice(0, maxMarkets);
+  // Limit markets while guaranteeing multi-day coverage.
+  // We group by date (derived from endDate) and take Top K newest per date bucket so Feb+2 can't be crowded out by Feb+1.
+  const K_PER_DATE = Math.max(10, parseInt(process.env.K_PER_DATE || '40', 10));
+  const groups = markets.reduce((acc, m) => {
+    (acc[m.date] ||= []).push(m);
+    return acc;
+  }, {});
+
+  const dateKeys = Object.keys(groups).sort();
+  let selected = [];
+  for (const d of dateKeys) {
+    const bucket = groups[d];
+    bucket.sort((a, b) => {
+      const ta = Date.parse(a.createdAt || a.updatedAt || a.endDate || 0) || 0;
+      const tb = Date.parse(b.createdAt || b.updatedAt || b.endDate || 0) || 0;
+      return tb - ta; // newest first
+    });
+    selected = selected.concat(bucket.slice(0, K_PER_DATE));
   }
+
+  // Global safety cap (in case many date buckets are open)
+  if (selected.length > maxMarkets) selected = selected.slice(0, maxMarkets);
+  markets = selected;
   
   if (markets.length === 0) {
     if (isJson) {
