@@ -42,12 +42,9 @@
     </section>
 
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4" id="scan-opportunities">
-      <h2 class="font-semibold mb-2">Edge Opportunities (tap row to autofill manual trade)</h2>
-      <div class="overflow-auto">
-        <table class="w-full text-xs sm:text-sm">
-          <thead class="text-slate-400"><tr><th class="text-left pr-2">Market</th><th>Date</th><th>Side</th><th>Edge</th><th>Conf</th><th>EV</th><th>Spread</th><th>Liq</th></tr></thead>
-          <tbody id="scan-list"><tr><td colspan="8" class="text-slate-400">Run a scan to populate opportunities…</td></tr></tbody>
-        </table>
+      <h2 class="font-semibold mb-2">Edge Opportunities (tap card to autofill manual trade)</h2>
+      <div id="scan-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        <div class="text-slate-400 text-sm">Run a scan to populate opportunities…</div>
       </div>
     </section>
 

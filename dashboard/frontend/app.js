@@ -42,13 +42,37 @@ function updateTicker(data){
 function updateScanList(scan){
   const list=document.getElementById('scan-list');
   const rows=(scan?.allEdges||scan?.edges||[]).slice(0,30);
-  if(!rows.length){ list.innerHTML='<tr><td colspan="8" class="text-slate-400">No opportunities yet.</td></tr>'; return; }
-  list.innerHTML=rows.map(m=>`<tr class="cursor-pointer hover:bg-slate-800 align-top" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}"><td class="py-1 pr-2 whitespace-normal break-words max-w-[260px]">${m.market||''}</td><td class="whitespace-nowrap">${m.dateBucket||m.date||'-'}</td><td>${m.direction||'-'}</td><td>${m.edge||0}%</td><td>${m.overallConfidence||m.confidence||0}%</td><td>${m.evScore??'-'}</td><td>${m.spreadPercent??'-'}%</td><td>${m.liquidity??m.volume??'-'}</td></tr>`).join('');
-  list.querySelectorAll('tr[data-id]').forEach(row=>row.onclick=()=>{
-    document.getElementById('manual-market-id').value=row.dataset.id||'';
-    document.getElementById('manual-market-title').value=row.dataset.market||'';
-    document.getElementById('manual-outcome').value=row.dataset.outcome||'yes';
-    document.getElementById('manual-amount').value=Math.min(10, Number(row.dataset.size||5));
+  if(!rows.length){ list.innerHTML='<div class="text-slate-400 text-sm">No opportunities yet.</div>'; return; }
+
+  const badgeFor=(edge,i)=>{
+    if(i===0) return '⭐ Best Pick';
+    if(edge>=60) return '🔥🔥🔥 Triple Fire';
+    if(edge>=40) return '🔥🔥 Double Fire';
+    if(edge>=25) return '🔥 Fire';
+    return '🧊 Watch';
+  };
+
+  list.innerHTML=rows.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
+    <div class="flex items-start justify-between gap-2">
+      <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
+      <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
+    </div>
+    <div class="text-xs text-amber-300 font-semibold">${badgeFor(Number(m.edge||0), i)}</div>
+    <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+      <div><span class="text-slate-400">Side:</span> ${m.direction||'-'}</div>
+      <div><span class="text-slate-400">Edge:</span> ${m.edge||0}%</div>
+      <div><span class="text-slate-400">Confidence:</span> ${m.overallConfidence||m.confidence||0}%</div>
+      <div><span class="text-slate-400">Current Odds:</span> ${m.marketProbPercent??m.marketProb??'-'}%</div>
+      <div><span class="text-slate-400">Spread:</span> ${m.spreadPercent??'-'}%</div>
+      <div><span class="text-slate-400">Liquidity:</span> ${m.liquidity??m.volume??'-'}</div>
+    </div>
+  </article>`).join('');
+
+  list.querySelectorAll('article[data-id]').forEach(card=>card.onclick=()=>{
+    document.getElementById('manual-market-id').value=card.dataset.id||'';
+    document.getElementById('manual-market-title').value=card.dataset.market||'';
+    document.getElementById('manual-outcome').value=card.dataset.outcome||'yes';
+    document.getElementById('manual-amount').value=Math.min(10, Number(card.dataset.size||5));
     document.getElementById('manual-market-id')?.scrollIntoView({behavior:'smooth', block:'center'});
   });
 }
