@@ -63,7 +63,10 @@
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
         <h2 class="font-semibold">Open Positions</h2>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="text-xs text-slate-300 flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700">
+            <input id="pos-filter-weather" type="checkbox" checked /> Weather only
+          </label>
           <button id="load-bankr-positions" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm">Load Current Positions</button>
           <button id="close-selected" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm">Close Selected</button>
         </div>

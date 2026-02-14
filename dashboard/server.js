@@ -880,19 +880,34 @@ async function loadPositionsFromBankr(progressCb = () => {}) {
   const parsed = tryParseJsonFromText(afterLabel);
   const positions = parsed?.positions || (Array.isArray(parsed) ? parsed : []);
   const cleaned = Array.isArray(positions) ? positions
-    .filter(p => p && (p.marketId || p.id))
-    .map(p => ({
-      marketId: String(p.marketId || p.id),
-      marketTitle: p.marketTitle || p.title || p.market || null,
-      side: p.side || p.direction || null,
-      sizeUSD: Number(p.sizeUSD ?? p.notionalUsd ?? p.usd ?? 0) || 0,
-      entryPrice: (p.entryPrice == null ? null : Number(p.entryPrice)),
-      currentPrice: (p.currentPrice == null ? null : Number(p.currentPrice)),
-      pnlUsd: (p.pnlUsd == null ? null : Number(p.pnlUsd)),
-      pnlPercent: (p.pnlPercent == null ? null : Number(p.pnlPercent)),
-      endDate: p.endDate || p.endsAt || p.end || null,
-      date: p.endDate ? String(p.endDate).split('T')[0] : null
-    }))
+    .filter(p => p && (p.marketId || p.id || p.conditionId))
+    .map(p => {
+      const shares = (p.shares == null ? null : Number(p.shares));
+      let currentPrice = (p.currentPrice == null ? null : Number(p.currentPrice));
+      let sizeUSD = (p.sizeUSD == null ? null : Number(p.sizeUSD));
+      const avgEntryPrice = (p.avgEntryPrice == null ? null : Number(p.avgEntryPrice));
+
+      // Treat 0 as "unknown" when the position clearly exists
+      if (currentPrice === 0 && shares && shares > 0 && avgEntryPrice && avgEntryPrice > 0) currentPrice = null;
+      if (sizeUSD === 0 && shares && shares > 0) sizeUSD = null;
+
+      return {
+        marketId: String(p.conditionId || p.marketId || p.id),
+        conditionId: p.conditionId ? String(p.conditionId) : null,
+        gammaMarketId: p.gammaMarketId == null ? null : String(p.gammaMarketId),
+        marketTitle: p.marketTitle || p.title || p.market || null,
+        side: p.side || p.direction || null,
+        shares,
+        avgEntryPrice,
+        entryPrice: (p.entryPrice == null ? null : Number(p.entryPrice)),
+        currentPrice,
+        sizeUSD,
+        pnlUsd: (p.pnlUsd == null ? null : Number(p.pnlUsd)),
+        pnlPercent: (p.pnlPercent == null ? null : Number(p.pnlPercent)),
+        endDate: p.endDate || p.endsAt || p.end || null,
+        date: (p.endDate ? String(p.endDate).split('T')[0] : null)
+      };
+    })
     : [];
 
   return { success: true, positions: cleaned };
@@ -1301,35 +1316,24 @@ wss.on('connection', ws => {
         return;
       }
 
-      const snap = await loadPositionsFromBankr();
-      const byId = new Map((snap.positions || []).map(p => [String(p.marketId), p]));
       const results = [];
-
       for (const it of items) {
-        const marketId = String(it.marketId || '');
+        const title = String(it.marketTitle || '').trim();
+        const side = String(it.side || '').trim().toUpperCase();
         const pct = Math.max(1, Math.min(100, Number(it.percent || 100)));
-        const pos = byId.get(marketId);
-        if (!pos) {
-          results.push({ marketId, success: false, error: 'Position not found in Bankr snapshot' });
+        if (!title) {
+          results.push({ success: false, error: 'Missing marketTitle' });
           continue;
         }
 
-        const amountUsd = Math.max(1, Number(pos.sizeUSD || 0) * (pct / 100));
-        const localPos = (loadPositions().positions || []).find(p => String(p.marketId) === marketId && String(p.status || '').toLowerCase() === 'open') || {
-          marketId,
-          marketTitle: pos.marketTitle,
-          sizeUSD: Number(pos.sizeUSD || 0),
-          action: pos.side || 'open',
-          status: 'open'
-        };
+        const closePrompt = `close "${title}" ${side} ${pct}%`;
+        addRationale(`Batch close: ${title} | side=${side} | ${pct}%`);
 
-        const reason = `Manual batch exit (${pct}%)`;
-        updatePositionLifecycle(localPos, { status: 'exit_requested', verificationStatus: 'pending', exitReason: reason });
-        const r = await executeExitViaBankr({ ...localPos, sizeUSD: amountUsd }, reason, (u) => {
-          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'batch-exit', market: localPos.marketTitle || marketId, ...u } }));
-        });
+        const r = await runBankrPrompt(closePrompt, (u) => {
+          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'batch-close', market: title, ...u } }));
+        }, { attempts: 1, maxPolls: 12, pollMs: 60000 });
 
-        results.push({ marketId, percent: pct, amountUsd, success: !!r.success, error: r.error || null, jobId: r.jobId || null });
+        results.push({ marketTitle: title, side, percent: pct, success: !!r.success, error: r.error || null });
       }
 
       ws.send(JSON.stringify({ type: 'exit_result', data: { success: true, results } }));

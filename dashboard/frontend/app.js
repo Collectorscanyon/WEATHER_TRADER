@@ -43,31 +43,37 @@ function renderPositionCards(positions){
   const rows=(positions||[]);
   if(!rows.length){ wrap.innerHTML='<div class="text-slate-400 text-sm">No open positions.</div>'; return; }
 
-  wrap.innerHTML = rows.map((p,idx)=>{
-    const mid = p.marketId||'';
-    const title = (p.marketTitle||p.market||mid||'').replace(/"/g,'&quot;');
+  wrap.innerHTML = rows.map((p)=>{
+    const mid = p.marketId||p.conditionId||'';
+    const titleRaw = (p.marketTitle||p.market||mid||'');
+    const title = titleRaw.replace(/"/g,'&quot;');
     const pnlPct = (p.pnlPercent!=null)?Number(p.pnlPercent).toFixed(1):null;
     const pnlUsd = (p.pnlUsd!=null)?Number(p.pnlUsd).toFixed(2):null;
     const side = p.side || p.action || p.direction || '-';
-    const li = p.liquidity ?? p.volume ?? null;
-    const date = p.dateBucket || p.date || '';
-    const size = Number(p.sizeUSD || p.notionalUsd || 0);
+    const date = p.dateBucket || p.date || (p.endDate?String(p.endDate).slice(0,10):'');
 
-    return `<article class="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2" data-mid="${mid}" data-title="${title}" data-size="${size}">
+    // size may be null/unknown if Bankr doesn't compute notional; display shares-based estimate when possible
+    const size = (p.sizeUSD==null ? null : Number(p.sizeUSD));
+    const shares = (p.shares==null ? null : Number(p.shares));
+    const entry = (p.entryPrice!=null ? Number(p.entryPrice) : (p.avgEntryPrice!=null ? Number(p.avgEntryPrice) : null));
+    const current = (p.currentPrice!=null ? Number(p.currentPrice) : null);
+    const estNotional = (size==null || size===0) && shares!=null && entry!=null ? (shares*entry) : null;
+
+    return `<article class="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2" data-mid="${mid}" data-title="${title}" data-side="${side}">
       <div class="flex items-start justify-between gap-2">
         <div class="font-semibold text-sm leading-5">${title}</div>
         <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${date || '-'}</span>
       </div>
       <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
         <div><span class="text-slate-400">Side:</span> ${side}</div>
-        <div><span class="text-slate-400">Size:</span> $${size.toFixed(2)}</div>
-        <div><span class="text-slate-400">Entry:</span> ${p.entryPrice!=null ? (Number(p.entryPrice)*100).toFixed(1)+'%' : '-'}</div>
-        <div><span class="text-slate-400">Current:</span> ${p.currentPrice!=null ? (Number(p.currentPrice)*100).toFixed(1)+'%' : '-'}</div>
-        <div><span class="text-slate-400">PnL:</span> ${pnlUsd!=null?('$'+pnlUsd):'-'}</div>
-        <div><span class="text-slate-400">PnL%:</span> ${pnlPct!=null?(pnlPct+'%'):'-'}</div>
+        <div><span class="text-slate-400">Shares:</span> ${shares!=null?shares.toFixed(2):'-'}</div>
+        <div><span class="text-slate-400">Entry:</span> ${entry!=null ? (entry*100).toFixed(2)+'%' : '-'}</div>
+        <div><span class="text-slate-400">Current:</span> ${current!=null ? (current*100).toFixed(2)+'%' : '-'}</div>
+        <div><span class="text-slate-400">Notional:</span> ${size && size>0 ? ('$'+size.toFixed(2)) : (estNotional!=null ? ('~$'+estNotional.toFixed(2)) : '-')}</div>
+        <div><span class="text-slate-400">PnL:</span> ${pnlUsd!=null?('$'+pnlUsd):'-'} (${pnlPct!=null?(pnlPct+'%'):'-'})</div>
       </div>
       <div class="flex items-center justify-between gap-2 pt-1">
-        <label class="flex items-center gap-2 text-xs"><input type="checkbox" class="pos-select" data-mid="${mid}"/> Select</label>
+        <label class="flex items-center gap-2 text-xs"><input type="checkbox" class="pos-select" data-mid="${mid}" data-title="${title}" data-side="${side}"/> Select</label>
         <div class="flex items-center gap-2 text-xs">
           <span class="text-slate-400">Close %</span>
           <input class="pos-percent bg-slate-800 border border-slate-700 rounded px-2 py-1 w-20" type="number" min="1" max="100" value="100" data-mid="${mid}" />
@@ -85,9 +91,21 @@ function updatePositions(data){
 }
 
 let lastBankrPositions = [];
+let posWeatherOnly = true;
+
+function isWeatherPosition(p){
+  const t = String(p.marketTitle||p.market||'').toLowerCase();
+  return /(highest temperature|temperature|°c|°f|precipitation|inches|rain|snow)/.test(t);
+}
+
+function getFilteredPositions(){
+  const rows=[...lastBankrPositions];
+  return posWeatherOnly ? rows.filter(isWeatherPosition) : rows;
+}
+
 function updateBankrPositions(data){
   lastBankrPositions = data?.positions || data || [];
-  renderPositionCards(lastBankrPositions);
+  renderPositionCards(getFilteredPositions());
 }
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
 function updateTicker(data){
@@ -242,16 +260,22 @@ document.getElementById('run-scan').onclick=()=>{
 document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
 document.getElementById('opp-sort').onchange=()=>applyOppSort(document.getElementById('opp-sort').value);
 
+document.getElementById('pos-filter-weather').onchange=(e)=>{
+  posWeatherOnly = !!e.target.checked;
+  renderPositionCards(getFilteredPositions());
+};
+
 document.getElementById('load-bankr-positions').onclick=()=>{
   ws.send(JSON.stringify({type:'load_bankr_positions'}));
 };
 
 document.getElementById('close-selected').onclick=()=>{
-  const selected=[...document.querySelectorAll('.pos-select:checked')].map(cb=>cb.dataset.mid);
-  const payload = selected.map(mid=>{
+  const selected=[...document.querySelectorAll('.pos-select:checked')];
+  const payload = selected.map(cb=>{
+    const mid = cb.dataset.mid;
     const pctEl = document.querySelector(`.pos-percent[data-mid="${mid}"]`);
     const pct = Math.max(1, Math.min(100, Number(pctEl?.value || 100)));
-    return { marketId: mid, percent: pct };
+    return { marketId: mid, marketTitle: cb.dataset.title || '', side: cb.dataset.side || '', percent: pct };
   });
   if(!payload.length) {
     const el=document.getElementById('alerts'); el.classList.remove('hidden'); el.textContent='Select at least one position to close.';
