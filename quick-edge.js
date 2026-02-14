@@ -682,7 +682,7 @@ async function scan() {
   const debugMarkets = process.argv.includes('--debug-markets');
   const modeArg = process.argv.find(a => a.startsWith('--mode='));
   const mode = modeArg ? modeArg.split('=')[1] : 'production';
-  const maxMarkets = process.argv.includes('--test') ? 3 : 999;
+  const maxMarkets = process.argv.includes('--test') ? 3 : Math.max(20, parseInt(process.env.MAX_SCAN_MARKETS || '120', 10));
   const scanStart = new Date();
   const MIN_HOURS = 12;
   const LEAD_EDGE = 15;

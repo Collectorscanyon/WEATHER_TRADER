@@ -656,17 +656,18 @@ async function runQuickEdge() {
     const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT });
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), 240000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 420000);
 
     child.stdout.on('data', d => stdout += d.toString());
     child.stderr.on('data', d => stderr += d.toString());
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer);
       scanInFlight = false;
       if (code !== 0) {
-        addRationale(`Scan failed: ${stderr || `exit ${code}`}`);
-        return resolve({ success: false, error: stderr || `exit ${code}`, output: stdout });
+        const errText = stderr || `exit ${code}${signal ? ` signal ${signal}` : ''}`;
+        addRationale(`Scan failed: ${errText}`);
+        return resolve({ success: false, error: errText, output: stdout });
       }
       try {
         const data = JSON.parse(stdout);
