@@ -192,7 +192,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
   // Fetch broad universe (no tag filter), then client-side filter
   const rawMarkets = [];
   const pageSize = 500;
-  const maxPages = 6; // up to 3000
+  const maxPages = 20; // up to 10,000 (captures newly listed low-volume markets)
 
   for (let page = 0; page < maxPages; page++) {
     const offset = page * pageSize;
@@ -299,8 +299,8 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     });
   }
 
-  // Fallback to known weather temperature markets if Gamma returns none
-  if (allMarkets.length === 0) {
+  // Fallback to known weather temperature markets only when upstream returns nothing at all
+  if (allMarkets.length === 0 && rawMarkets.length === 0) {
     const fallback = KNOWN_MARKETS_FEB14
       .filter(m => getHoursToResolution(m.endDate, now) > minHoursToResolution)
       .map(m => ({
@@ -320,6 +320,10 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       if (debug) console.log(`📋 Using ${fallback.length} fallback temperature markets`);
       return fallback.sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
     }
+  }
+
+  if (allMarkets.length === 0 && rawMarkets.length > 0 && debug) {
+    console.log(`⚠️ No matches after filtering from ${rawMarkets.length} active markets; check parser/city filters.`);
   }
 
   return allMarkets.sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
