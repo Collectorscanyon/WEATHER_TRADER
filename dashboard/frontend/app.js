@@ -90,10 +90,8 @@ function renderPositionCards(positions){
 }
 
 function updatePositions(data){
-  // legacy local positions updates are still accepted, but primary display is Bankr-loaded positions
-  const local = data?.positions || [];
-  // If nothing is loaded from Bankr yet, show local as fallback
-  if(!lastBankrPositions.length) renderPositionCards(local);
+  // legacy local positions updates - now just refresh the view
+  renderPositionCards(getFilteredPositions());
 }
 
 let lastBankrPositions = [];
