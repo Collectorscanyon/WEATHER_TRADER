@@ -656,7 +656,7 @@ async function runQuickEdge() {
     const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT });
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), 120000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 240000);
 
     child.stdout.on('data', d => stdout += d.toString());
     child.stderr.on('data', d => stderr += d.toString());

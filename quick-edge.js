@@ -221,23 +221,26 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     if (events.length < eventPageSize) break;
   }
 
-  // Broad sweep to catch any temp markets not nested in weather-tag events
-  const pageSize = 500;
-  const maxPages = 20; // up to 10,000
-  for (let page = 0; page < maxPages; page++) {
-    const offset = page * pageSize;
-    const response = await axios.get('https://gamma-api.polymarket.com/markets', {
-      params: { active: true, closed: false, limit: pageSize, offset },
-      timeout: 20000
-    });
+  // Broad sweep fallback only when event ingestion returns thin coverage.
+  // This avoids long scans/timeouts when weather events already provide the needed markets.
+  if (rawMarkets.length < 200) {
+    const pageSize = 500;
+    const maxPages = 8; // up to 4,000 fallback markets
+    for (let page = 0; page < maxPages; page++) {
+      const offset = page * pageSize;
+      const response = await axios.get('https://gamma-api.polymarket.com/markets', {
+        params: { active: true, closed: false, limit: pageSize, offset },
+        timeout: 15000
+      });
 
-    const chunk = Array.isArray(response.data) ? response.data : [];
-    for (const m of chunk) {
-      if (!m?.id || seenIds.has(String(m.id))) continue;
-      seenIds.add(String(m.id));
-      rawMarkets.push(m);
+      const chunk = Array.isArray(response.data) ? response.data : [];
+      for (const m of chunk) {
+        if (!m?.id || seenIds.has(String(m.id))) continue;
+        seenIds.add(String(m.id));
+        rawMarkets.push(m);
+      }
+      if (chunk.length < pageSize) break;
     }
-    if (chunk.length < pageSize) break;
   }
 
   const debugCandidates = [];
