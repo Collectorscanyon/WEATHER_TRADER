@@ -39,10 +39,12 @@ function initCharts(){
 function setText(id,v){const e=document.getElementById(id); if(e)e.textContent=v;}
 function renderPositionCards(positions){
   const wrap=document.getElementById('positions-cards');
-  if(!wrap) return;
+  if(!wrap) { console.error('positions-cards element not found'); return; }
   const rows=(positions||[]);
+  console.log('Rendering positions:', rows.length, rows.slice(0,2));
   if(!rows.length){ wrap.innerHTML='<div class="text-slate-400 text-sm">No open positions.</div>'; return; }
 
+  try {
   wrap.innerHTML = rows.map((p)=>{
     const mid = p.marketId||p.conditionId||'';
     const titleRaw = (p.marketTitle||p.market||mid||'');
@@ -81,6 +83,10 @@ function renderPositionCards(positions){
       </div>
     </article>`;
   }).join('');
+  } catch(e) {
+    console.error('Error in renderPositionCards:', e);
+    wrap.innerHTML='<div class="text-rose-400 text-sm">Error rendering positions. Check console.</div>';
+  }
 }
 
 function updatePositions(data){
@@ -200,12 +206,22 @@ function updateCalibration(diag){
 
 initCharts();
 ws.onopen=()=>{ setText('last-update',`Connected at ${new Date().toLocaleTimeString()}`); };
-ws.onclose=()=>{ setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`); setScanLoading(false); };
+ws.onclose=()=>{ setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`); setScanLoading(false); setLoadPositionsLoading(false); };
 ws.onmessage=(ev)=>{
   const msg=JSON.parse(ev.data);
   setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
   if(msg.type==='positions') updatePositions(msg.data);
-  if(msg.type==='bankr_positions') updateBankrPositions(msg.data);
+  if(msg.type==='bankr_positions') {
+    setLoadPositionsLoading(false);
+    try {
+      updateBankrPositions(msg.data);
+    } catch(e) {
+      console.error('Error rendering positions:', e);
+      const el=document.getElementById('alerts');
+      el.classList.remove('hidden');
+      el.textContent='Error rendering positions. Check console.';
+    }
+  }
   if(msg.type==='log') updateLogs(msg.data);
   if(msg.type==='ticker') updateTicker(msg.data);
   if(msg.type==='scan_results') updateScanList(msg.data);
@@ -262,10 +278,33 @@ document.getElementById('opp-sort').onchange=()=>applyOppSort(document.getElemen
 
 document.getElementById('pos-filter-weather').onchange=(e)=>{
   posWeatherOnly = !!e.target.checked;
+  localStorage.setItem('weatherclaw_pos_weather_only', posWeatherOnly ? '1' : '0');
   renderPositionCards(getFilteredPositions());
 };
 
+// Restore weather-only preference
+try {
+  const saved = localStorage.getItem('weatherclaw_pos_weather_only');
+  if (saved !== null) {
+    posWeatherOnly = saved === '1';
+    const cb = document.getElementById('pos-filter-weather');
+    if (cb) cb.checked = posWeatherOnly;
+  }
+} catch(e) {}
+
+function setLoadPositionsLoading(loading){
+  const btn=document.getElementById('load-bankr-positions');
+  if(!btn) return;
+  btn.disabled=loading;
+  btn.classList.toggle('opacity-60', loading);
+  btn.classList.toggle('cursor-not-allowed', loading);
+  btn.innerHTML=loading
+    ? '<span class="inline-block w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin mr-2"></span>Loading…'
+    : 'Load Current Positions';
+}
+
 document.getElementById('load-bankr-positions').onclick=()=>{
+  setLoadPositionsLoading(true);
   ws.send(JSON.stringify({type:'load_bankr_positions'}));
 };
 
