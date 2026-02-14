@@ -1152,6 +1152,60 @@ wss.on('connection', ws => {
 
       ws.send(JSON.stringify({ type: 'trade_result', data: result }));
     }
+
+    if (cmd.type === 'manual_exit') {
+      const data = cmd.data || {};
+      const openPos = (loadPositions().positions || []).find(p => String(p.marketId) === String(data.marketId) && String(p.status || '').toLowerCase() === 'open');
+      if (!openPos) {
+        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: 'No open position found for market id' } }));
+        return;
+      }
+
+      const reason = data.reason || 'Manual exit';
+      updatePositionLifecycle(openPos, {
+        status: 'exit_requested',
+        verificationStatus: 'pending',
+        exitReason: reason,
+        plannedExitAt: new Date().toISOString()
+      });
+
+      const result = await executeExitViaBankr({ ...openPos, sizeUSD: Number(data.amount || openPos.sizeUSD || 5) }, reason, (u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit', market: openPos.marketTitle || openPos.marketId, ...u } }));
+      });
+
+      if (!result.success) {
+        updatePositionLifecycle(openPos, { status: 'open', verificationStatus: 'failed', verificationNote: `Manual exit submit failed: ${result.error}` });
+        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: result.error } }));
+        return;
+      }
+
+      updatePositionLifecycle(openPos, {
+        status: 'close_pending_verification',
+        verificationStatus: 'pending',
+        closeRequestJobId: result.jobId || null,
+        closeSubmittedAt: new Date().toISOString()
+      });
+
+      const verify = await verifyPositionClosedWithBankr(openPos, (u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit-verify', market: openPos.marketTitle || openPos.marketId, ...u } }));
+      });
+
+      if (verify.verified) {
+        closePositionRecord(openPos, reason, openPos.pnlPercent ?? null, { verificationNote: verify.reason });
+        recordTradeHistory({ marketId: openPos.marketId, marketTitle: openPos.marketTitle, action: 'EXIT', sizeUSD: data.amount || openPos.sizeUSD, status: 'closed_verified', source: 'manual-exit', reason, verification: verify.reason });
+        appendEvent('POSITION_CLOSED_VERIFIED', { marketId: openPos.marketId, reason, verification: verify.reason, source: 'manual-exit' });
+        ws.send(JSON.stringify({ type: 'exit_result', data: { success: true, verification: verify.reason } }));
+      } else {
+        updatePositionLifecycle(openPos, {
+          status: 'close_unverified',
+          verificationStatus: 'unverified',
+          verificationNote: verify.reason,
+          closeVerificationCheckedAt: new Date().toISOString()
+        });
+        appendEvent('POSITION_CLOSE_UNVERIFIED', { marketId: openPos.marketId, reason, verify: verify.reason, source: 'manual-exit' });
+        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: `Unverified close: ${verify.reason}` } }));
+      }
+    }
   });
 });
 

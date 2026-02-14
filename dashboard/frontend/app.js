@@ -11,8 +11,15 @@ function initCharts(){
 
 function setText(id,v){const e=document.getElementById(id); if(e)e.textContent=v;}
 function updatePositions(data){
-  const rows=(data.positions||[]).map(p=>`<tr><td>${(p.marketTitle||p.marketId||'').slice(0,34)}</td><td>${p.action||'-'}</td><td>$${p.sizeUSD||0}</td><td>${p.entryYesProb!=null?(p.entryYesProb*100).toFixed(1)+'%':'-'}</td><td>${p.exitPriceYesProb!=null?(p.exitPriceYesProb*100).toFixed(1)+'%':'-'}</td><td>${p.pnlPercent!=null?Number(p.pnlPercent).toFixed(1)+'%':'-'}</td><td>${p.status||'-'}</td></tr>`).join('');
+  const rows=(data.positions||[]).map(p=>`<tr class="${String(p.status||'').toLowerCase()==='open'?'cursor-pointer hover:bg-slate-800':''}" data-mid="${p.marketId||''}" data-title="${(p.marketTitle||'').replace(/"/g,'&quot;')}" data-size="${p.sizeUSD||5}" data-open="${String(p.status||'').toLowerCase()==='open'}"><td>${(p.marketTitle||p.marketId||'').slice(0,34)}</td><td>${p.action||'-'}</td><td>$${p.sizeUSD||0}</td><td>${p.entryYesProb!=null?(p.entryYesProb*100).toFixed(1)+'%':'-'}</td><td>${p.exitPriceYesProb!=null?(p.exitPriceYesProb*100).toFixed(1)+'%':'-'}</td><td>${p.pnlPercent!=null?Number(p.pnlPercent).toFixed(1)+'%':'-'}</td><td>${p.status||'-'}</td></tr>`).join('');
   document.getElementById('positions-body').innerHTML = rows || '<tr><td colspan="7">No positions</td></tr>';
+  document.querySelectorAll('#positions-body tr[data-open="true"]').forEach(row=>row.onclick=()=>{
+    document.getElementById('exit-market-id').value=row.dataset.mid||'';
+    document.getElementById('exit-market-title').value=row.dataset.title||'';
+    document.getElementById('exit-amount').value=row.dataset.size||5;
+    document.getElementById('exit-reason').value='manual position close';
+    document.getElementById('exit-market-id')?.scrollIntoView({behavior:'smooth', block:'center'});
+  });
 }
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
 function updateTicker(data){
@@ -64,6 +71,8 @@ function updateCalibration(diag){
 }
 
 initCharts();
+ws.onopen=()=>{ setText('last-update',`Connected at ${new Date().toLocaleTimeString()}`); };
+ws.onclose=()=>{ setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`); };
 ws.onmessage=(ev)=>{
   const msg=JSON.parse(ev.data);
   setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
@@ -73,6 +82,18 @@ ws.onmessage=(ev)=>{
   if(msg.type==='scan_results') updateScanList(msg.data);
   if(msg.type==='edges') updateEdges(msg.data);
   if(msg.type==='calibration_diagnostics') updateCalibration(msg.data);
+  if(msg.type==='auto_trading_status') {
+    const el=document.getElementById('auto-trading-toggle');
+    if(el) el.checked=!!msg.data?.enabled;
+  }
+  if(msg.type==='trade_result') {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden');
+    el.textContent = msg.data?.success ? '✅ Manual buy submitted.' : `❌ Buy failed: ${msg.data?.error||'unknown'}`;
+  }
+  if(msg.type==='exit_result') {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden');
+    el.textContent = msg.data?.success ? '✅ Manual exit submitted.' : `❌ Exit failed: ${msg.data?.error||'unknown'}`;
+  }
   if(msg.type==='new_markets_alert'){
     const el=document.getElementById('alerts');
     el.classList.remove('hidden');
@@ -83,5 +104,6 @@ ws.onmessage=(ev)=>{
 document.getElementById('run-scan').onclick=()=>ws.send(JSON.stringify({type:'run_scan'}));
 document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
 document.getElementById('execute-trade').onclick=()=>ws.send(JSON.stringify({type:'manual_trade',data:{marketId:document.getElementById('manual-market-id').value,marketTitle:document.getElementById('manual-market-title').value,outcome:document.getElementById('manual-outcome').value,amount:Number(document.getElementById('manual-amount').value||5)}}));
+document.getElementById('execute-exit').onclick=()=>ws.send(JSON.stringify({type:'manual_exit',data:{marketId:document.getElementById('exit-market-id').value,marketTitle:document.getElementById('exit-market-title').value,amount:Number(document.getElementById('exit-amount').value||5),reason:document.getElementById('exit-reason').value||'manual exit'}}));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
