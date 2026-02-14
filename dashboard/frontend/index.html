@@ -60,9 +60,18 @@
       </div>
     </section>
 
-    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4 overflow-auto">
-      <h2 class="font-semibold mb-2">Positions</h2>
-      <table class="w-full text-xs sm:text-sm"><thead class="text-slate-400"><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Exit</th><th>PnL%</th><th>Status</th></tr></thead><tbody id="positions-body"></tbody></table>
+    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <h2 class="font-semibold">Open Positions</h2>
+        <div class="flex flex-wrap gap-2">
+          <button id="load-bankr-positions" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm">Load Current Positions</button>
+          <button id="close-selected" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm">Close Selected</button>
+        </div>
+      </div>
+      <p class="text-xs text-slate-400 mb-3">Loaded from Bankr (source of truth). Select positions and set % to close (default 100%).</p>
+      <div id="positions-cards" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        <div class="text-slate-400 text-sm">No positions loaded yet.</div>
+      </div>
     </section>
 
     <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">

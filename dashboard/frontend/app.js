@@ -37,16 +37,57 @@ function initCharts(){
 }
 
 function setText(id,v){const e=document.getElementById(id); if(e)e.textContent=v;}
+function renderPositionCards(positions){
+  const wrap=document.getElementById('positions-cards');
+  if(!wrap) return;
+  const rows=(positions||[]);
+  if(!rows.length){ wrap.innerHTML='<div class="text-slate-400 text-sm">No open positions.</div>'; return; }
+
+  wrap.innerHTML = rows.map((p,idx)=>{
+    const mid = p.marketId||'';
+    const title = (p.marketTitle||p.market||mid||'').replace(/"/g,'&quot;');
+    const pnlPct = (p.pnlPercent!=null)?Number(p.pnlPercent).toFixed(1):null;
+    const pnlUsd = (p.pnlUsd!=null)?Number(p.pnlUsd).toFixed(2):null;
+    const side = p.side || p.action || p.direction || '-';
+    const li = p.liquidity ?? p.volume ?? null;
+    const date = p.dateBucket || p.date || '';
+    const size = Number(p.sizeUSD || p.notionalUsd || 0);
+
+    return `<article class="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2" data-mid="${mid}" data-title="${title}" data-size="${size}">
+      <div class="flex items-start justify-between gap-2">
+        <div class="font-semibold text-sm leading-5">${title}</div>
+        <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${date || '-'}</span>
+      </div>
+      <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+        <div><span class="text-slate-400">Side:</span> ${side}</div>
+        <div><span class="text-slate-400">Size:</span> $${size.toFixed(2)}</div>
+        <div><span class="text-slate-400">Entry:</span> ${p.entryPrice!=null ? (Number(p.entryPrice)*100).toFixed(1)+'%' : '-'}</div>
+        <div><span class="text-slate-400">Current:</span> ${p.currentPrice!=null ? (Number(p.currentPrice)*100).toFixed(1)+'%' : '-'}</div>
+        <div><span class="text-slate-400">PnL:</span> ${pnlUsd!=null?('$'+pnlUsd):'-'}</div>
+        <div><span class="text-slate-400">PnL%:</span> ${pnlPct!=null?(pnlPct+'%'):'-'}</div>
+      </div>
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <label class="flex items-center gap-2 text-xs"><input type="checkbox" class="pos-select" data-mid="${mid}"/> Select</label>
+        <div class="flex items-center gap-2 text-xs">
+          <span class="text-slate-400">Close %</span>
+          <input class="pos-percent bg-slate-800 border border-slate-700 rounded px-2 py-1 w-20" type="number" min="1" max="100" value="100" data-mid="${mid}" />
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+}
+
 function updatePositions(data){
-  const rows=(data.positions||[]).map(p=>`<tr class="${String(p.status||'').toLowerCase()==='open'?'cursor-pointer hover:bg-slate-800':''}" data-mid="${p.marketId||''}" data-title="${(p.marketTitle||'').replace(/"/g,'&quot;')}" data-size="${p.sizeUSD||5}" data-open="${String(p.status||'').toLowerCase()==='open'}"><td>${(p.marketTitle||p.marketId||'').slice(0,34)}</td><td>${p.action||'-'}</td><td>$${p.sizeUSD||0}</td><td>${p.entryYesProb!=null?(p.entryYesProb*100).toFixed(1)+'%':'-'}</td><td>${p.exitPriceYesProb!=null?(p.exitPriceYesProb*100).toFixed(1)+'%':'-'}</td><td>${p.pnlPercent!=null?Number(p.pnlPercent).toFixed(1)+'%':'-'}</td><td>${p.status||'-'}</td></tr>`).join('');
-  document.getElementById('positions-body').innerHTML = rows || '<tr><td colspan="7">No positions</td></tr>';
-  document.querySelectorAll('#positions-body tr[data-open="true"]').forEach(row=>row.onclick=()=>{
-    document.getElementById('exit-market-id').value=row.dataset.mid||'';
-    document.getElementById('exit-market-title').value=row.dataset.title||'';
-    document.getElementById('exit-amount').value=row.dataset.size||5;
-    document.getElementById('exit-reason').value='manual position close';
-    document.getElementById('exit-market-id')?.scrollIntoView({behavior:'smooth', block:'center'});
-  });
+  // legacy local positions updates are still accepted, but primary display is Bankr-loaded positions
+  const local = data?.positions || [];
+  // If nothing is loaded from Bankr yet, show local as fallback
+  if(!lastBankrPositions.length) renderPositionCards(local);
+}
+
+let lastBankrPositions = [];
+function updateBankrPositions(data){
+  lastBankrPositions = data?.positions || data || [];
+  renderPositionCards(lastBankrPositions);
 }
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
 function updateTicker(data){
@@ -146,6 +187,7 @@ ws.onmessage=(ev)=>{
   const msg=JSON.parse(ev.data);
   setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
   if(msg.type==='positions') updatePositions(msg.data);
+  if(msg.type==='bankr_positions') updateBankrPositions(msg.data);
   if(msg.type==='log') updateLogs(msg.data);
   if(msg.type==='ticker') updateTicker(msg.data);
   if(msg.type==='scan_results') updateScanList(msg.data);
@@ -199,6 +241,24 @@ document.getElementById('run-scan').onclick=()=>{
 };
 document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
 document.getElementById('opp-sort').onchange=()=>applyOppSort(document.getElementById('opp-sort').value);
+
+document.getElementById('load-bankr-positions').onclick=()=>{
+  ws.send(JSON.stringify({type:'load_bankr_positions'}));
+};
+
+document.getElementById('close-selected').onclick=()=>{
+  const selected=[...document.querySelectorAll('.pos-select:checked')].map(cb=>cb.dataset.mid);
+  const payload = selected.map(mid=>{
+    const pctEl = document.querySelector(`.pos-percent[data-mid="${mid}"]`);
+    const pct = Math.max(1, Math.min(100, Number(pctEl?.value || 100)));
+    return { marketId: mid, percent: pct };
+  });
+  if(!payload.length) {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden'); el.textContent='Select at least one position to close.';
+    return;
+  }
+  ws.send(JSON.stringify({type:'close_selected_positions', data:{ positions: payload }}));
+};
 document.getElementById('execute-trade').onclick=()=>{
   if (manualTradeInFlight) return;
   setBuyLoading(true, 'Submitting…');

@@ -833,6 +833,56 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
   }
 }
 
+function tryParseJsonFromText(text) {
+  if (!text) return null;
+  const s = String(text);
+  // Try direct JSON first
+  try { return JSON.parse(s); } catch {}
+  // Try to extract first JSON array/object block
+  const startObj = s.indexOf('{');
+  const startArr = s.indexOf('[');
+  const start = (startArr !== -1 && (startArr < startObj || startObj === -1)) ? startArr : startObj;
+  if (start === -1) return null;
+  for (let end = s.length; end > start; end--) {
+    const chunk = s.slice(start, end);
+    try { return JSON.parse(chunk); } catch {}
+  }
+  return null;
+}
+
+async function loadPositionsFromBankr(progressCb = () => {}) {
+  const prompt = [
+    'You are reconciling a trading dashboard. Return ONLY JSON.',
+    'Task: list all currently OPEN Polymarket WEATHER/TEMPERATURE positions in the wallet.',
+    'Return schema: { "positions": [ { "marketId": "<id>", "marketTitle": "<string>", "side": "YES|NO|BUY YES|BUY NO", "sizeUSD": <number>, "entryPrice": <number 0-1 optional>, "currentPrice": <number 0-1 optional>, "pnlUsd": <number optional>, "pnlPercent": <number optional>, "endDate": "<ISO8601 optional>" } ] }',
+    'If you cannot provide pnl fields, return them as null but include marketId + title + sizeUSD.',
+    'No commentary. JSON only.'
+  ].join('\n');
+
+  const r = await runBankrPrompt(prompt, progressCb, { attempts: 2, maxPolls: 12, pollMs: 60000, backoffBaseMs: 1500 });
+  if (!r.success) return r;
+
+  const parsed = tryParseJsonFromText(r.text || r.output || r.result || '');
+  const positions = parsed?.positions || (Array.isArray(parsed) ? parsed : []);
+  const cleaned = Array.isArray(positions) ? positions
+    .filter(p => p && (p.marketId || p.id))
+    .map(p => ({
+      marketId: String(p.marketId || p.id),
+      marketTitle: p.marketTitle || p.title || p.market || null,
+      side: p.side || p.direction || null,
+      sizeUSD: Number(p.sizeUSD ?? p.notionalUsd ?? p.usd ?? 0) || 0,
+      entryPrice: (p.entryPrice == null ? null : Number(p.entryPrice)),
+      currentPrice: (p.currentPrice == null ? null : Number(p.currentPrice)),
+      pnlUsd: (p.pnlUsd == null ? null : Number(p.pnlUsd)),
+      pnlPercent: (p.pnlPercent == null ? null : Number(p.pnlPercent)),
+      endDate: p.endDate || p.endsAt || p.end || null,
+      date: p.endDate ? String(p.endDate).split('T')[0] : null
+    }))
+    : [];
+
+  return { success: true, positions: cleaned };
+}
+
 async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
   const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
   const apiKey = rawKey.trim();
@@ -1213,6 +1263,61 @@ wss.on('connection', ws => {
       } else {
         ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: true, error: null, note: 'Cancel flag set; awaiting job id from submit phase' } }));
       }
+    }
+
+    if (cmd.type === 'load_bankr_positions') {
+      addRationale('Loading current positions from Bankr…');
+      const result = await loadPositionsFromBankr((u)=>{
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
+      });
+      if (result.success) {
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: result.positions } }));
+        addRationale(`Loaded ${result.positions.length} position(s) from Bankr.`);
+      } else {
+        addRationale(`Bankr positions load failed: ${result.error}`);
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [] } }));
+      }
+    }
+
+    if (cmd.type === 'close_selected_positions') {
+      const items = cmd.data?.positions || [];
+      if (!Array.isArray(items) || items.length === 0) {
+        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: 'No positions provided' } }));
+        return;
+      }
+
+      const snap = await loadPositionsFromBankr();
+      const byId = new Map((snap.positions || []).map(p => [String(p.marketId), p]));
+      const results = [];
+
+      for (const it of items) {
+        const marketId = String(it.marketId || '');
+        const pct = Math.max(1, Math.min(100, Number(it.percent || 100)));
+        const pos = byId.get(marketId);
+        if (!pos) {
+          results.push({ marketId, success: false, error: 'Position not found in Bankr snapshot' });
+          continue;
+        }
+
+        const amountUsd = Math.max(1, Number(pos.sizeUSD || 0) * (pct / 100));
+        const localPos = (loadPositions().positions || []).find(p => String(p.marketId) === marketId && String(p.status || '').toLowerCase() === 'open') || {
+          marketId,
+          marketTitle: pos.marketTitle,
+          sizeUSD: Number(pos.sizeUSD || 0),
+          action: pos.side || 'open',
+          status: 'open'
+        };
+
+        const reason = `Manual batch exit (${pct}%)`;
+        updatePositionLifecycle(localPos, { status: 'exit_requested', verificationStatus: 'pending', exitReason: reason });
+        const r = await executeExitViaBankr({ ...localPos, sizeUSD: amountUsd }, reason, (u) => {
+          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'batch-exit', market: localPos.marketTitle || marketId, ...u } }));
+        });
+
+        results.push({ marketId, percent: pct, amountUsd, success: !!r.success, error: r.error || null, jobId: r.jobId || null });
+      }
+
+      ws.send(JSON.stringify({ type: 'exit_result', data: { success: true, results } }));
     }
 
     if (cmd.type === 'manual_exit') {
