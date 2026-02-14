@@ -5,15 +5,19 @@ let edgeChart, calImpactChart, sourceChart;
 let manualTradeInFlight = false;
 let activeManualJobId = null;
 let scanInFlight = false;
+let lastOpportunities = [];
 
 function setScanLoading(loading){
   const btn=document.getElementById('run-scan');
-  if(!btn) return;
+  const spinner=document.getElementById('scan-spinner');
+  const label=document.getElementById('scan-label');
+  if(!btn || !label) return;
   scanInFlight = loading;
   btn.disabled = loading;
   btn.classList.toggle('opacity-60', loading);
   btn.classList.toggle('cursor-not-allowed', loading);
-  btn.textContent = loading ? 'Scanning…' : 'Scan';
+  if (spinner) spinner.classList.toggle('hidden', !loading);
+  label.textContent = loading ? 'Scanning…' : 'Scan';
 }
 
 function setBuyLoading(loading, label='Submit Buy'){
@@ -50,9 +54,8 @@ function updateTicker(data){
   document.getElementById('ticker').innerHTML=`<div class="ticker-track"><span class="ticker-item">${txt}</span><span class="ticker-item">${txt}</span></div>`;
 }
 
-function updateScanList(scan){
+function renderOpportunities(rows){
   const list=document.getElementById('scan-list');
-  const rows=(scan?.allEdges||scan?.edges||[]).slice(0,30);
   if(!rows.length){ list.innerHTML='<div class="text-slate-400 text-sm">No opportunities yet.</div>'; return; }
 
   const badgeFor=(edge,i)=>{
@@ -86,6 +89,25 @@ function updateScanList(scan){
     document.getElementById('manual-amount').value=Math.min(10, Number(card.dataset.size||5));
     document.getElementById('manual-market-id')?.scrollIntoView({behavior:'smooth', block:'center'});
   });
+}
+
+function applyOppSort(sortKey){
+  const rows=[...lastOpportunities];
+  const num = (v)=>{ const n=Number(v); return Number.isFinite(n)?n:0; };
+  if(sortKey==='edge') rows.sort((a,b)=>num(b.edge)-num(a.edge));
+  else if(sortKey==='conf') rows.sort((a,b)=>num(b.overallConfidence||b.confidence)-num(a.overallConfidence||a.confidence));
+  else if(sortKey==='soonest') rows.sort((a,b)=>new Date(a.endDate||a.endDateIso||a.end||a.date||0)-new Date(b.endDate||b.endDateIso||b.end||b.date||0));
+  else if(sortKey==='latest') rows.sort((a,b)=>new Date(b.endDate||b.endDateIso||b.end||b.date||0)-new Date(a.endDate||a.endDateIso||a.end||a.date||0));
+  else if(sortKey==='liq') rows.sort((a,b)=>num(b.liquidity||b.volume)-num(a.liquidity||a.volume));
+  else if(sortKey==='spread') rows.sort((a,b)=>num(a.spreadPercent)-num(b.spreadPercent));
+  // rank: keep existing order
+  renderOpportunities(rows.slice(0,30));
+}
+
+function updateScanList(scan){
+  lastOpportunities = (scan?.allEdges||scan?.edges||[]);
+  const sortKey = document.getElementById('opp-sort')?.value || 'rank';
+  applyOppSort(sortKey);
 }
 function updateEdges(data){
   const d=(data||[]).slice(-80);
@@ -176,6 +198,7 @@ document.getElementById('run-scan').onclick=()=>{
   ws.send(JSON.stringify({type:'run_scan'}));
 };
 document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
+document.getElementById('opp-sort').onchange=()=>applyOppSort(document.getElementById('opp-sort').value);
 document.getElementById('execute-trade').onclick=()=>{
   if (manualTradeInFlight) return;
   setBuyLoading(true, 'Submitting…');

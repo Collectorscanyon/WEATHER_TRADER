@@ -22,9 +22,21 @@
         <h1 class="text-xl sm:text-2xl font-bold">🌦️ WeatherClaw Elite</h1>
         <p id="last-update" class="text-xs text-slate-400">Waiting for data…</p>
       </div>
-      <div class="flex items-center gap-2">
-        <button id="run-scan" class="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-sm font-semibold">Scan</button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="run-scan" class="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-sm font-semibold inline-flex items-center gap-2">
+          <span id="scan-spinner" class="hidden w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
+          <span id="scan-label">Scan</span>
+        </button>
         <label class="px-3 py-2 rounded-lg bg-slate-800 text-sm flex items-center gap-2"><input id="auto-trading-toggle" type="checkbox"/> Auto</label>
+        <select id="opp-sort" class="px-3 py-2 rounded-lg bg-slate-800 text-sm border border-slate-700">
+          <option value="rank">Rank (badges)</option>
+          <option value="edge">Top Edge</option>
+          <option value="conf">Top Confidence</option>
+          <option value="soonest">Ending Soonest</option>
+          <option value="latest">Ending Latest</option>
+          <option value="liq">Top Liquidity</option>
+          <option value="spread">Tightest Spread</option>
+        </select>
       </div>
     </header>
 
