@@ -4,6 +4,17 @@ const ws = new WebSocket(WS_URL);
 let edgeChart, calImpactChart, sourceChart;
 let manualTradeInFlight = false;
 let activeManualJobId = null;
+let scanInFlight = false;
+
+function setScanLoading(loading){
+  const btn=document.getElementById('run-scan');
+  if(!btn) return;
+  scanInFlight = loading;
+  btn.disabled = loading;
+  btn.classList.toggle('opacity-60', loading);
+  btn.classList.toggle('cursor-not-allowed', loading);
+  btn.textContent = loading ? 'Scanning…' : 'Scan';
+}
 
 function setBuyLoading(loading, label='Submit Buy'){
   const btn=document.getElementById('execute-trade');
@@ -108,7 +119,7 @@ function updateCalibration(diag){
 
 initCharts();
 ws.onopen=()=>{ setText('last-update',`Connected at ${new Date().toLocaleTimeString()}`); };
-ws.onclose=()=>{ setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`); };
+ws.onclose=()=>{ setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`); setScanLoading(false); };
 ws.onmessage=(ev)=>{
   const msg=JSON.parse(ev.data);
   setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
@@ -116,6 +127,14 @@ ws.onmessage=(ev)=>{
   if(msg.type==='log') updateLogs(msg.data);
   if(msg.type==='ticker') updateTicker(msg.data);
   if(msg.type==='scan_results') updateScanList(msg.data);
+  if(msg.type==='command_result') {
+    setScanLoading(false);
+    const el=document.getElementById('alerts');
+    if(msg.data?.success===false){
+      el.classList.remove('hidden');
+      el.textContent = `⚠️ Scan failed: ${msg.data?.error||'unknown'}`;
+    }
+  }
   if(msg.type==='edges') updateEdges(msg.data);
   if(msg.type==='calibration_diagnostics') updateCalibration(msg.data);
   if(msg.type==='auto_trading_status') {
@@ -151,7 +170,11 @@ ws.onmessage=(ev)=>{
   }
 };
 
-document.getElementById('run-scan').onclick=()=>ws.send(JSON.stringify({type:'run_scan'}));
+document.getElementById('run-scan').onclick=()=>{
+  if (scanInFlight) return;
+  setScanLoading(true);
+  ws.send(JSON.stringify({type:'run_scan'}));
+};
 document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
 document.getElementById('execute-trade').onclick=()=>{
   if (manualTradeInFlight) return;
