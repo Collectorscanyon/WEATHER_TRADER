@@ -852,17 +852,32 @@ function tryParseJsonFromText(text) {
 
 async function loadPositionsFromBankr(progressCb = () => {}) {
   const prompt = [
-    'You are reconciling a trading dashboard. Return ONLY JSON.',
-    'Task: list all currently OPEN Polymarket WEATHER/TEMPERATURE positions in the wallet.',
-    'Return schema: { "positions": [ { "marketId": "<id>", "marketTitle": "<string>", "side": "YES|NO|BUY YES|BUY NO", "sizeUSD": <number>, "entryPrice": <number 0-1 optional>, "currentPrice": <number 0-1 optional>, "pnlUsd": <number optional>, "pnlPercent": <number optional>, "endDate": "<ISO8601 optional>" } ] }',
-    'If you cannot provide pnl fields, return them as null but include marketId + title + sizeUSD.',
-    'No commentary. JSON only.'
+    'Return ONLY machine-parseable data. No prose.',
+    '',
+    'Task: list ALL currently OPEN Polymarket positions in this wallet (any category).',
+    'If you can identify weather/temperature positions, include them; otherwise include everything and we will filter.',
+    '',
+    'Output format (strict):',
+    'OPEN_POSITIONS_JSON:',
+    '{"positions":[',
+    '  {"marketId":"<id>","marketTitle":"<string>","side":"YES|NO|BUY YES|BUY NO",',
+    '   "sizeUSD":<number>,"shares":<number|null>,"avgEntryPrice":<number 0-1|null>,"currentPrice":<number 0-1|null>,',
+    '   "pnlUsd":<number|null>,"pnlPercent":<number|null>}',
+    ']}',
+    '',
+    'Rules:',
+    '- If you cannot compute pnl or prices, set them to null.',
+    '- sizeUSD should be the current notional exposure in USD if available; otherwise estimate.',
+    '- Do not include closed positions.',
+    '- End with the JSON object only after the OPEN_POSITIONS_JSON: label.'
   ].join('\n');
 
   const r = await runBankrPrompt(prompt, progressCb, { attempts: 2, maxPolls: 12, pollMs: 60000, backoffBaseMs: 1500 });
   if (!r.success) return r;
 
-  const parsed = tryParseJsonFromText(r.text || r.output || r.result || '');
+  const rawText = String(r.text || r.output || r.result || '');
+  const afterLabel = rawText.includes('OPEN_POSITIONS_JSON:') ? rawText.split('OPEN_POSITIONS_JSON:').slice(1).join('OPEN_POSITIONS_JSON:') : rawText;
+  const parsed = tryParseJsonFromText(afterLabel);
   const positions = parsed?.positions || (Array.isArray(parsed) ? parsed : []);
   const cleaned = Array.isArray(positions) ? positions
     .filter(p => p && (p.marketId || p.id))
