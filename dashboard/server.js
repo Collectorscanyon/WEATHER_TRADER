@@ -51,7 +51,7 @@ const AUTO_RULES = {
   maxSlippagePct: 5,
   minLiquidity: 500,
   sizePct: 1,
-  maxPerTrade: 5,
+  maxPerTrade: 2,
   maxConcurrent: 6
 };
 
