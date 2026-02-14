@@ -189,25 +189,54 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     nyc: 'new york city'
   };
 
-  // Fetch broad universe (no tag filter), then client-side filter
+  // Primary source: weather-tagged events (captures grouped daily temperature ladders reliably)
+  // Secondary source: broad active markets sweep (fallback for edge cases)
   const rawMarkets = [];
-  const pageSize = 500;
-  const maxPages = 20; // up to 10,000 (captures newly listed low-volume markets)
+  const seenIds = new Set();
 
-  for (let page = 0; page < maxPages; page++) {
-    const offset = page * pageSize;
-    const response = await axios.get('https://gamma-api.polymarket.com/markets', {
+  const eventPageSize = 200;
+  for (let page = 0; page < 10; page++) {
+    const offset = page * eventPageSize;
+    const response = await axios.get('https://gamma-api.polymarket.com/events', {
       params: {
         active: true,
         closed: false,
-        limit: pageSize,
+        archived: false,
+        tag_slug: 'weather',
+        limit: eventPageSize,
         offset
       },
       timeout: 20000
     });
 
+    const events = Array.isArray(response.data) ? response.data : [];
+    for (const ev of events) {
+      const evTitle = ev.title || '';
+      for (const m of (ev.markets || [])) {
+        if (!m?.id || seenIds.has(String(m.id))) continue;
+        seenIds.add(String(m.id));
+        rawMarkets.push({ ...m, __eventTitle: evTitle, __eventSlug: ev.slug || '' });
+      }
+    }
+    if (events.length < eventPageSize) break;
+  }
+
+  // Broad sweep to catch any temp markets not nested in weather-tag events
+  const pageSize = 500;
+  const maxPages = 20; // up to 10,000
+  for (let page = 0; page < maxPages; page++) {
+    const offset = page * pageSize;
+    const response = await axios.get('https://gamma-api.polymarket.com/markets', {
+      params: { active: true, closed: false, limit: pageSize, offset },
+      timeout: 20000
+    });
+
     const chunk = Array.isArray(response.data) ? response.data : [];
-    rawMarkets.push(...chunk);
+    for (const m of chunk) {
+      if (!m?.id || seenIds.has(String(m.id))) continue;
+      seenIds.add(String(m.id));
+      rawMarkets.push(m);
+    }
     if (chunk.length < pageSize) break;
   }
 
@@ -215,22 +244,23 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
   for (const market of rawMarkets) {
     const question = (market.question || '').toLowerCase();
+    const compositeText = `${market.__eventTitle || ''} ${market.groupItemTitle || ''} ${market.question || ''}`.toLowerCase();
 
-    const hasTemp = /temperature|°c|°f|celsius|fahrenheit/.test(question);
-    const isHighMax = /high|highest|max|maximum|min|minimum/.test(question);
-    const hasNumber = /\d+/.test(question);
-    const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(question);
+    const hasTemp = /temperature|°c|°f|celsius|fahrenheit/.test(compositeText);
+    const isHighMax = /high|highest|max|maximum|min|minimum/.test(compositeText);
+    const hasNumber = /\d+/.test(compositeText);
+    const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(compositeText);
 
     let city = null;
     for (const cityName of Object.keys(CITY_COORDS)) {
-      if (question.includes(cityName.toLowerCase())) {
+      if (compositeText.includes(cityName.toLowerCase())) {
         city = cityName;
         break;
       }
     }
     if (!city) {
       for (const alias of Object.keys(focusCityAliases)) {
-        if (question.includes(alias)) {
+        if (compositeText.includes(alias)) {
           city = focusCityAliases[alias];
           break;
         }
