@@ -299,8 +299,8 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     });
   }
 
-  // Fallback to known weather temperature markets only when upstream returns nothing at all
-  if (allMarkets.length === 0 && rawMarkets.length === 0) {
+  // Fallback to known weather temperature markets if filtering yields nothing
+  if (allMarkets.length === 0) {
     const fallback = KNOWN_MARKETS_FEB14
       .filter(m => getHoursToResolution(m.endDate, now) > minHoursToResolution)
       .map(m => ({
