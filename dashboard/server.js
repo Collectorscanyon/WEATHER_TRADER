@@ -791,8 +791,16 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
     appendEvent('TRADE_SUBMITTED', { jobId, marketId: edge.id, market: edge.market, direction: edge.direction, amount });
     progressCb({ phase: 'submitted', jobId, message: `Bankr job submitted: ${jobId}` });
 
-    const maxPolls = 10; // up to ~10 minutes
+    const maxPolls = 15; // up to ~15 minutes
+    const startTime = Date.now();
+    console.log(`[Bankr] Job ${jobId} - starting poll (max ${maxPolls} attempts, 15min timeout)`);
+    
     for (let i = 0; i < maxPolls; i++) {
+      const elapsedSec = Math.round((Date.now() - startTime) / 1000);
+      const msg = `Bankr job ${jobId} still pending — attempt ${i + 1}/${maxPolls} (${elapsedSec}s elapsed)`;
+      console.log(`[Bankr] ${msg}`);
+      progressCb({ phase: 'polling', jobId, attempt: i + 1, maxAttempts: maxPolls, elapsedSec, message: msg });
+
       if (typeof control.isCancelled === 'function' && control.isCancelled()) {
         const cancelRes = await cancelBankrJob(jobId);
         const st = loadAutoState();
@@ -802,22 +810,25 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
       }
 
       await new Promise(r => setTimeout(r, 60000)); // poll once per minute
-      progressCb({ phase: 'polling', jobId, attempt: i + 1, message: `Polling Bankr job (${i + 1}/${maxPolls}) - 60s interval...` });
 
       const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
         headers: { Authorization: `Bearer ${apiKey}` }, timeout: 15000
       });
 
       const status = poll.data?.status;
-      progressCb({ phase: 'status', jobId, status, response: poll.data?.response || null });
+      const statusMsg = poll.data?.statusUpdates?.[poll.data?.statusUpdates?.length - 1]?.message || 'no details';
+      console.log(`[Bankr] Job ${jobId} status: ${status}`, { attempt: i + 1, elapsedSec, statusDetails: statusMsg });
+      progressCb({ phase: 'status', jobId, status, statusDetails: statusMsg, response: poll.data?.response || null });
 
       if (status === 'completed') {
+        console.log(`[Bankr] Job ${jobId} completed successfully`, { elapsedSec, response: poll.data.response?.substring(0, 200) });
         const st = loadAutoState();
         if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
-        appendEvent('TRADE_FILLED', { jobId, status });
-        return { success: true, jobId, response: poll.data.response };
+        appendEvent('TRADE_FILLED', { jobId, status, elapsedSec });
+        return { success: true, jobId, response: poll.data.response, elapsedSec };
       }
       if (status === 'failed' || status === 'cancelled') {
+        console.log(`[Bankr] Job ${jobId} ${status}`, { error: poll.data.error, response: poll.data.response });
         const st = loadAutoState();
         if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
         appendEvent('TRADE_FAILED', { jobId, status, error: poll.data.error || status });
@@ -825,7 +836,9 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
       }
     }
 
-    return { success: false, error: 'Bankr job poll timeout (~10m at 60s polling interval)' };
+    const totalElapsed = Math.round((Date.now() - startTime) / 1000);
+    console.log(`[Bankr] Job ${jobId} timed out after ${totalElapsed}s (${maxPolls} attempts)`);
+    return { success: false, error: `Bankr job poll timeout (~${Math.round(totalElapsed/60)}m at 60s polling interval)` };
   } catch (err) {
     const status = err?.response?.status;
     const detail = err?.response?.data || err.message;
