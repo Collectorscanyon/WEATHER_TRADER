@@ -15,20 +15,27 @@ const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
 
 function resolveQuickEdgePath() {
   const envPath = process.env.QUICK_EDGE_PATH;
+  // Check multiple possible locations for quick-edge.js
   const candidates = [
     envPath,
+    path.resolve(process.cwd(), 'quick-edge.js'),
     path.resolve(process.cwd(), '..', 'quick-edge.js'),
     path.resolve(__dirname, '..', 'quick-edge.js'),
-    path.resolve(process.cwd(), 'quick-edge.js'),
+    path.resolve(__dirname, 'quick-edge.js'),
+    '/app/quick-edge.js',
     '/opt/render/project/src/quick-edge.js'
   ].filter(Boolean);
 
   for (const p of candidates) {
     try {
-      if (fs.existsSync(p)) return p;
+      if (fs.existsSync(p)) {
+        console.log(`[QuickEdge] Found at: ${p}`);
+        return p;
+      }
     } catch {}
   }
-  return candidates[1] || '/opt/render/project/src/quick-edge.js';
+  console.log(`[QuickEdge] WARNING: Could not find quick-edge.js, tried:`, candidates);
+  return candidates[0] || '/app/quick-edge.js';
 }
 
 const QUICK_EDGE = resolveQuickEdgePath();
