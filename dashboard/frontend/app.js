@@ -254,9 +254,36 @@ ws.onmessage=(ev)=>{
     el.textContent = msg.data?.success ? '✅ Manual exit submitted.' : `❌ Exit failed: ${msg.data?.error||'unknown'}`;
   }
   if(msg.type==='bankr_status' && msg.data?.scope==='manual') {
+    console.log('[Trade] Bankr status update:', msg.data);
     if(msg.data?.phase==='submitted' && msg.data?.jobId) {
       activeManualJobId = msg.data.jobId;
-      setBuyLoading(true, `Processing… ${activeManualJobId.slice(-6)}`);
+      // Button already disabled, just update label with job ID
+      const btn = document.getElementById('execute-trade');
+      if (btn) {
+        btn.textContent = `Job: ${activeManualJobId.slice(-8)}...`;
+      }
+    }
+    if(msg.data?.phase === 'completed' || msg.data?.phase === 'filled') {
+      // Job completed - re-enable button
+      manualTradeInFlight = false;
+      activeManualJobId = null;
+      const btn = document.getElementById('execute-trade');
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('opacity-60', 'cursor-not-allowed');
+        btn.textContent = 'Submit Buy';
+      }
+    }
+  }
+  // Handle explicit trade_result message too
+  if(msg.type === 'trade_result') {
+    manualTradeInFlight = false;
+    activeManualJobId = null;
+    const btn = document.getElementById('execute-trade');
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('opacity-60', 'cursor-not-allowed');
+      btn.textContent = 'Submit Buy';
     }
   }
   if(msg.type==='new_markets_alert'){
@@ -321,9 +348,27 @@ document.getElementById('close-selected').onclick=()=>{
   ws.send(JSON.stringify({type:'close_selected_positions', data:{ positions: payload }}));
 };
 document.getElementById('execute-trade').onclick=()=>{
-  if (manualTradeInFlight) return;
-  setBuyLoading(true, 'Submitting…');
-  ws.send(JSON.stringify({type:'manual_trade',data:{marketId:document.getElementById('manual-market-id').value,marketTitle:document.getElementById('manual-market-title').value,outcome:document.getElementById('manual-outcome').value,amount:Number(document.getElementById('manual-amount').value||5)}}));
+  if (manualTradeInFlight) {
+    console.log('[Trade] Blocked - trade already in flight');
+    return;
+  }
+  // Immediately disable button before sending to prevent double-clicks
+  const btn = document.getElementById('execute-trade');
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('opacity-60', 'cursor-not-allowed');
+    btn.textContent = 'Submitting…';
+  }
+  manualTradeInFlight = true;
+  
+  const payload = {
+    marketId: document.getElementById('manual-market-id').value,
+    marketTitle: document.getElementById('manual-market-title').value,
+    outcome: document.getElementById('manual-outcome').value,
+    amount: Number(document.getElementById('manual-amount').value || 5)
+  };
+  console.log('[Trade] Sending manual trade:', payload);
+  ws.send(JSON.stringify({type:'manual_trade', data: payload}));
 };
 document.getElementById('cancel-trade').onclick=()=>{
   if (!manualTradeInFlight) return;
