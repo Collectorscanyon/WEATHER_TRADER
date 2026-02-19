@@ -773,7 +773,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
     console.log('[Bankr] Execute using baseUrl:', baseUrl);
 
     const side = edge.direction.includes('YES') ? 'YES' : 'NO';
-    const prompt = `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${edge.id}).`;
+    const prompt = `Buy ${side} on Polymarket market ${edge.id} for $${amount}. Market: ${edge.market}`;
 
     progressCb({ phase: 'submit', message: 'Submitting job to Bankr...' });
     const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
