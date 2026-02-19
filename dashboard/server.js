@@ -874,6 +874,9 @@ function tryParseJsonFromText(text) {
 
 async function loadPositionsFromBankr(progressCb = () => {}) {
   // Debug: Log what key is being used
+  const bankrBotKey = process.env.BANKRBOT_API_KEY || 'NOT_SET';
+  const bankrKey = process.env.BANKR_API_KEY || 'NOT_SET';
+  console.log('[Bankr] Env vars - BANKRBOT_API_KEY:', bankrBotKey.substring(0, 15), '| BANKR_API_KEY:', bankrKey.substring(0, 15));
   const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
   console.log('[Bankr] Loading positions, key prefix:', rawKey.substring(0, 15), 'full length:', rawKey.length);
   
