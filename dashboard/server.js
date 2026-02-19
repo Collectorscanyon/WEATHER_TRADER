@@ -745,9 +745,9 @@ async function cancelBankrJob(jobId) {
   const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
 
   const attempts = [
-    () => axios.post(`${baseUrl}/agent/job/${jobId}/cancel`, {}, { headers: { 'X-API-Key': apiKey }, timeout: 15000 }),
-    () => axios.post(`${baseUrl}/agent/job/${jobId}/abort`, {}, { headers: { 'X-API-Key': apiKey }, timeout: 15000 }),
-    () => axios.delete(`${baseUrl}/agent/job/${jobId}`, { headers: { 'X-API-Key': apiKey }, timeout: 15000 })
+    () => axios.post(`${baseUrl}/agent/job/${jobId}/cancel`, {}, { headers: { 'x-api-key': apiKey }, timeout: 15000 }),
+    () => axios.post(`${baseUrl}/agent/job/${jobId}/abort`, {}, { headers: { 'x-api-key': apiKey }, timeout: 15000 }),
+    () => axios.delete(`${baseUrl}/agent/job/${jobId}`, { headers: { 'x-api-key': apiKey }, timeout: 15000 })
   ];
 
   for (const fn of attempts) {
@@ -777,7 +777,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
 
     progressCb({ phase: 'submit', message: 'Submitting job to Bankr...' });
     const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
-      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+      headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
     });
 
     if (!submit.data?.success || !submit.data?.jobId) {
@@ -821,7 +821,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
       await new Promise(r => setTimeout(r, 60000)); // poll once per minute
 
       const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-        headers: { 'X-API-Key': apiKey }, timeout: 15000
+        headers: { 'x-api-key': apiKey }, timeout: 15000
       });
 
       const status = poll.data?.status;
@@ -959,7 +959,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
     try {
       progressCb({ phase: 'submit', attempt, message: `Submitting Bankr verification query (attempt ${attempt}/${attempts})...` });
       const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
-        headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+        headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
       });
       if (!submit.data?.success || !submit.data?.jobId) {
         if (attempt === attempts) return { success: false, error: 'Bankr verification submit failed' };
@@ -968,7 +968,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
         for (let i = 0; i < maxPolls; i++) {
           await new Promise(r => setTimeout(r, pollMs));
           const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-            headers: { 'X-API-Key': apiKey }, timeout: 20000
+            headers: { 'x-api-key': apiKey }, timeout: 20000
           });
           const status = poll.data?.status;
           progressCb({ phase: 'status', status, jobId, attempt, message: `Verification poll ${i + 1}/${maxPolls}: ${status}` });
@@ -1194,7 +1194,7 @@ async function reconcilePendingJobsOnStartup() {
   for (const jobId of jobIds) {
     try {
       const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-        headers: { 'X-API-Key': apiKey }, timeout: 15000
+        headers: { 'x-api-key': apiKey }, timeout: 15000
       });
       const status = poll.data?.status;
       if (status === 'completed' || status === 'failed' || status === 'cancelled') {
