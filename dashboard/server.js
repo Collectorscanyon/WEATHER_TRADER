@@ -762,13 +762,15 @@ async function cancelBankrJob(jobId) {
 async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}) {
   try {
     const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
+    console.log('[Bankr] Execute, key prefix:', rawKey.substring(0, 15), 'full length:', rawKey.length);
     const apiKey = rawKey.trim();
     if (!apiKey || apiKey === 'your-bankr-api-key-here' || !apiKey.startsWith('bk_')) {
       return { success: false, error: 'Invalid/missing Bankr API key in environment' };
     }
 
-    const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
+    const baseUrlRaw = process.env.BANKRBOT_API_URL || process.env.BANKR_API_URL || 'https://api.bankr.bot';
     const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
+    console.log('[Bankr] Execute using baseUrl:', baseUrl);
 
     const side = edge.direction.includes('YES') ? 'YES' : 'NO';
     const prompt = `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${edge.id}).`;
@@ -871,6 +873,10 @@ function tryParseJsonFromText(text) {
 }
 
 async function loadPositionsFromBankr(progressCb = () => {}) {
+  // Debug: Log what key is being used
+  const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
+  console.log('[Bankr] Loading positions, key prefix:', rawKey.substring(0, 15), 'full length:', rawKey.length);
+  
   const prompt = [
     'Return ONLY machine-parseable data. No prose.',
     '',
