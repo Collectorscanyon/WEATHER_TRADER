@@ -243,12 +243,16 @@ async function executeViaBankr(market, amount, side) {
     const threadId = submitResponse.data.threadId;
     log('INFO', 'Bankr job submitted', { jobId, threadId });
 
-    // Step 2: Poll for result (every 60 seconds, max 5 minutes)
+    // Step 2: Poll for result (every 60 seconds, max 15 minutes)
     let attempts = 0;
-    const maxAttempts = 5; // 5 * 60 seconds = 5 minutes
+    const maxAttempts = 15; // 15 * 60 seconds = 15 minutes
+    const startTime = Date.now();
+    
+    log('INFO', `Bankr job ${jobId} - starting poll (max ${maxAttempts} attempts, 15min timeout)`);
     
     while (attempts < maxAttempts) {
-      log('INFO', `Waiting 60s before polling (attempt ${attempts + 1}/${maxAttempts})`);
+      const elapsedSec = Math.round((Date.now() - startTime) / 1000);
+      log('INFO', `Bankr job ${jobId} still pending — attempt ${attempts + 1}/${maxAttempts} (${elapsedSec}s elapsed)`);
       await new Promise(resolve => setTimeout(resolve, 60000)); // Wait 60 seconds
       
       const statusResponse = await axios.get(`${bankrApiUrl}/agent/job/${jobId}`, {
@@ -259,28 +263,40 @@ async function executeViaBankr(market, amount, side) {
       });
 
       const status = statusResponse.data;
-      log('INFO', `Poll ${attempts + 1}/${maxAttempts}`, { status: status.status, jobId });
+      log('INFO', `Bankr job ${jobId} status: ${status.status}`, { 
+        attempt: attempts + 1,
+        elapsedSec,
+        statusDetails: status.statusUpdates?.[status.statusUpdates?.length - 1]?.message || 'no details'
+      });
 
       if (status.status === 'completed') {
-        log('INFO', 'Bankr execution successful', { marketId: market.id, jobId });
+        log('INFO', `Bankr job ${jobId} completed successfully`, { 
+          marketId: market.id, 
+          elapsedSec,
+          response: status.response?.substring(0, 200) || 'no response text'
+        });
         return { 
           success: true, 
           data: status,
           jobId: jobId,
           threadId: threadId,
-          response: status.response
+          response: status.response,
+          elapsedSec
         };
       }
 
       if (status.status === 'failed') {
+        log('ERROR', `Bankr job ${jobId} failed`, { error: status.error, response: status.response });
         return { 
           success: false, 
           error: status.error || 'Job failed',
-          jobId: jobId
+          jobId: jobId,
+          response: status.response
         };
       }
 
       if (status.status === 'cancelled') {
+        log('WARN', `Bankr job ${jobId} was cancelled`);
         return { 
           success: false, 
           error: 'Job was cancelled',
@@ -292,10 +308,13 @@ async function executeViaBankr(market, amount, side) {
     }
 
     // Timeout
+    const totalElapsed = Math.round((Date.now() - startTime) / 1000);
+    log('ERROR', `Bankr job ${jobId} timed out after ${totalElapsed}s (${maxAttempts} attempts)`);
     return { 
       success: false, 
-      error: 'Timeout waiting for Bankr job completion (5 minutes)',
-      jobId: jobId
+      error: `Timeout waiting for Bankr job completion (${Math.round(totalElapsed/60)} minutes)`,
+      jobId: jobId,
+      elapsedSec: totalElapsed
     };
 
   } catch (err) {
