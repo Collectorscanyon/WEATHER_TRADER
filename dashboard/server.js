@@ -1361,6 +1361,7 @@ async function maybeAutoTrade() {
     const { rawEdge, liqFactor, confScore, finalEdgePct } = computeFinalEdgePct(ensembleProbPct, marketProbPct, liquidityRef, modelStd);
     const dynamicDirection = finalEdgePct >= 0 ? 'BUY YES' : 'BUY NO';
 
+    // Debug: Log ALL candidates with full metrics
     const tierA = qualifiesTier({
       tier: TIER_A,
       finalEdgePct,
@@ -1382,6 +1383,18 @@ async function maybeAutoTrade() {
       modelStd,
       modelSamples
     });
+
+    // Build failing checks list
+    const failingChecks = [];
+    if (Math.abs(finalEdgePct) < TIER_B.minFinalEdge) failingChecks.push(`edge<${TIER_B.minFinalEdge}`);
+    if (confidencePct < TIER_B.minConfidence) failingChecks.push(`conf<${TIER_B.minConfidence}`);
+    if (liquidityRef < TIER_B.minLiq) failingChecks.push(`liq<${TIER_B.minLiq}`);
+    if (volumeRef < TIER_B.minVol) failingChecks.push(`vol<${TIER_B.minVol}`);
+    if (Number(live.hoursToClose || 0) < TIER_B.minHoursToClose) failingChecks.push(`hrs<${TIER_B.minHoursToClose}`);
+    if (modelStd > TIER_B.maxModelStd) failingChecks.push(`std>${TIER_B.maxModelStd}`);
+    if (modelSamples < TIER_B.minSamples) failingChecks.push(`samples<${TIER_B.minSamples}`);
+
+    console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${finalEdgePct.toFixed(1)} | ens:${ensembleProbPct.toFixed(0)}% | mkt:${marketProbPct.toFixed(0)}% | liq:$${Math.round(liquidityRef)} | vol:$${Math.round(volumeRef)} | std:${modelStd.toFixed(1)} | samples:${modelSamples} | hours:${Math.round(live.hoursToClose || 0)} | TIER_B:${tierB ? 'PASS' : 'FAIL'} | failing:[${failingChecks.join(',')}] | ${String(edge.market || '').slice(0, 60)}`);
 
     if (!tierA && !tierB) {
       addRationale(`Auto skip: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (raw ${rawEdge.toFixed(2)} * liq ${liqFactor.toFixed(2)} * conf ${confScore.toFixed(2)}) | conf ${confidencePct.toFixed(1)} | vol ${Math.round(volumeRef)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)} | std ${modelStd.toFixed(2)} | samples ${modelSamples}.`);
