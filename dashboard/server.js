@@ -1304,8 +1304,10 @@ async function reconcileExposureWithBankr() {
 async function maybeAutoTrade() {
   const shadowOnly = SHADOW_MODE && !autoTradingEnabled;
   if (!autoTradingEnabled && !shadowOnly) return;
+  console.log('[AUTO] Starting scan...');
 
   const scan = await runQuickEdge();
+  console.log('[AUTO] Scan done, success:', scan.success);
   if (!scan.success) return;
 
   try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
