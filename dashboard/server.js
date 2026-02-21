@@ -52,14 +52,26 @@ const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
-  minEdge: 25,
-  minConfidence: 80,
+  minEdge: 8,
+  minConfidence: 40,
   maxSpreadPct: 20,
   maxSlippagePct: 5,
-  minLiquidity: 500,
-  sizePct: 1,
-  maxPerTrade: 2,
+  minLiquidity: 150,
+  sizePct: 0.5,
+  maxPerTrade: 3,
   maxConcurrent: 6
+};
+
+// REALISTIC-A Feb 21, 2026 ladder profile
+const LADDER_RULES = {
+  minDynamicEdge: 8.0,
+  minLiq: 200,
+  minVol: 800,
+  minHoursToClose: 4,
+  maxModelStd: 6.0,
+  minModelSamples: 3,
+  liqDivisor: 120,
+  liqCap: 2.2
 };
 
 let autoTradingEnabled = false;
@@ -737,6 +749,32 @@ function pickAmount(walletBalance) {
   return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
 }
 
+function getLiquidityFactor(liquidity) {
+  const liq = Math.max(0, Number(liquidity || 0));
+  if (!liq) return 0;
+  return Math.min(LADDER_RULES.liqCap, Math.sqrt(liq / LADDER_RULES.liqDivisor));
+}
+
+function getConfidenceScore(modelStd) {
+  const std = Number(modelStd || 999);
+  if (std <= 3.0) return 1.3;
+  if (std <= 5.0) return 1.0;
+  return 0.6;
+}
+
+function computeFinalEdgePct(ensembleProb, marketProb, liquidity, modelStd) {
+  const rawEdge = Number(ensembleProb || 0) - Number(marketProb || 0); // percentage points
+  const liqFactor = getLiquidityFactor(liquidity);
+  const confScore = getConfidenceScore(modelStd);
+  const dynamicEdge = rawEdge * liqFactor * confScore;
+  return {
+    rawEdge,
+    liqFactor,
+    confScore,
+    finalEdgePct: dynamicEdge
+  };
+}
+
 function parseClobTokenIds(raw) {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw.map(String);
@@ -1262,30 +1300,41 @@ async function maybeAutoTrade() {
       continue;
     }
 
-    const ensembleProb = Number(edge.forecastProb || 0) / 100;
-    const marketProb = Number(live.marketProb || 0);
+    const ensembleProbPct = Number(edge.forecastProb || 0);
+    const marketProbPct = Number(live.marketProb || 0) * 100;
     const liquidityRef = Math.max(Number(live.depthUsdApprox || 0), Number(live.liquidityNum || 0));
-    const liquidityFactor = Math.min(1.5, liquidityRef / 8000 || 0);
-    const dynamicEdge = (ensembleProb - marketProb) * liquidityFactor;
-    const dynamicEdgePct = Math.round(Math.abs(dynamicEdge) * 10000) / 100;
-    const dynamicDirection = dynamicEdge >= 0 ? 'BUY YES' : 'BUY NO';
+    const volumeRef = Number(live.volumeNum || 0);
+    const modelStd = Number(edge.modelStd || 999);
+    const modelSamples = Number(edge.modelSamples || 0);
 
-    if (dynamicEdgePct < 25 || Number(live.volumeNum || 0) < 20000 || liquidityRef < 3000 || Number(live.hoursToClose || 0) < 6) {
-      addRationale(`Auto skip: ${edge.market} | dynamic edge ${dynamicEdgePct}% | vol ${Math.round(live.volumeNum || 0)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)}.`);
+    const { rawEdge, liqFactor, confScore, finalEdgePct } = computeFinalEdgePct(ensembleProbPct, marketProbPct, liquidityRef, modelStd);
+    const dynamicDirection = finalEdgePct >= 0 ? 'BUY YES' : 'BUY NO';
+
+    if (Math.abs(finalEdgePct) < LADDER_RULES.minDynamicEdge ||
+        liquidityRef < LADDER_RULES.minLiq ||
+        volumeRef < LADDER_RULES.minVol ||
+        Number(live.hoursToClose || 0) < LADDER_RULES.minHoursToClose ||
+        modelStd > LADDER_RULES.maxModelStd ||
+        modelSamples < LADDER_RULES.minModelSamples) {
+      addRationale(`Auto skip: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (raw ${rawEdge.toFixed(2)} * liq ${liqFactor.toFixed(2)} * conf ${confScore.toFixed(2)}) | vol ${Math.round(volumeRef)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)} | std ${modelStd.toFixed(2)} | samples ${modelSamples}.`);
       continue;
     }
 
     const edgeForExecution = {
       ...edge,
       direction: dynamicDirection,
-      marketProb: Math.round(marketProb * 100),
-      dynamicEdge: dynamicEdgePct,
+      marketProb: Math.round(marketProbPct),
+      dynamicEdge: Math.round(Math.abs(finalEdgePct) * 100) / 100,
+      finalEdge: Math.round(finalEdgePct * 100) / 100,
+      rawEdge: Math.round(rawEdge * 100) / 100,
+      liquidityFactor: Math.round(liqFactor * 100) / 100,
+      confidenceScore: Math.round(confScore * 100) / 100,
       liquidityLive: Math.round(liquidityRef),
-      volumeLive: Math.round(live.volumeNum || 0)
+      volumeLive: Math.round(volumeRef)
     };
 
     const amount = pickAmount(wallet);
-    addRationale(`Auto trade rationale: ${edge.market} | dynamic edge ${dynamicEdgePct}% | conf ${edge.overallConfidence || edge.confidence}% | market ${(marketProb * 100).toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(live.volumeNum || 0)}.`);
+    addRationale(`Auto trade rationale: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% | raw ${rawEdge.toFixed(2)} | conf ${edge.overallConfidence || edge.confidence}% | market ${marketProbPct.toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(volumeRef)} | std ${modelStd.toFixed(2)}.`);
     try {
       const result = await executeViaBankrWithRetries(edgeForExecution, amount, (u) => {
         broadcast('bankr_status', { scope: 'auto', market: edge.market, ...u });
