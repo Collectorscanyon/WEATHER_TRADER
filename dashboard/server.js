@@ -691,9 +691,11 @@ function broadcast(type, data) {
 }
 
 async function runQuickEdge() {
+  console.log('[SCAN] runQuickEdge called, scanInFlight=', scanInFlight);
   if (scanInFlight) return { success: false, error: 'Scan already running' };
   scanInFlight = true;
   addRationale('Scan started (dynamic >12h temperature markets).');
+  console.log('[SCAN] Starting quick-edge subprocess...');
 
   return await new Promise((resolve) => {
     const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT });
