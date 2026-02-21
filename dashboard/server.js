@@ -49,6 +49,8 @@ const MARKET_WATCH_FILE = path.join(STATE_DIR, 'market-watch.json');
 const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
 const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
+const SHADOW_LOG_FILE = path.join(STATE_DIR, 'shadow-log.jsonl');
+const SHADOW_MODE = String(process.env.SHADOW_MODE || 'true').toLowerCase() === 'true';
 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
@@ -118,6 +120,12 @@ function appendEvent(type, data = {}) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const event = { ts: new Date().toISOString(), type, ...data };
   fs.appendFileSync(EVENTS_FILE, JSON.stringify(event) + '\n');
+}
+
+function saveShadowTrade(data = {}) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const row = { ts: new Date().toISOString(), ...data };
+  fs.appendFileSync(SHADOW_LOG_FILE, JSON.stringify(row) + '\n');
 }
 
 function saveMarketWatch() {
@@ -1333,8 +1341,38 @@ async function maybeAutoTrade() {
       volumeLive: Math.round(volumeRef)
     };
 
-    const amount = pickAmount(wallet);
-    addRationale(`Auto trade rationale: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% | raw ${rawEdge.toFixed(2)} | conf ${edge.overallConfidence || edge.confidence}% | market ${marketProbPct.toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(volumeRef)} | std ${modelStd.toFixed(2)}.`);
+    const cappedEdge = Math.max(-55, Math.min(55, finalEdgePct));
+    const walletCap = Math.max(1, Number((wallet * 0.005).toFixed(2)));
+    const scaled = Number((Math.abs(cappedEdge) / 22 * 1.5).toFixed(2));
+    const amount = Math.max(1, Math.min(3.0, walletCap, scaled));
+
+    addRationale(`Auto trade rationale: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (capped ${cappedEdge.toFixed(2)}%) | raw ${rawEdge.toFixed(2)} | conf ${edge.overallConfidence || edge.confidence}% | market ${marketProbPct.toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(volumeRef)} | std ${modelStd.toFixed(2)}.`);
+
+    if (SHADOW_MODE) {
+      const shadowEntry = {
+        mode: 'shadow',
+        marketId: edge.id,
+        market: edge.market,
+        city: edge.city,
+        date: edge.date,
+        hoursToClose: Number(live.hoursToClose || edge.hoursToEnd || 0),
+        direction: edgeForExecution.direction,
+        amount,
+        ensembleProb: ensembleProbPct,
+        marketProb: Math.round(marketProbPct * 100) / 100,
+        rawEdge: Math.round(rawEdge * 100) / 100,
+        finalEdge: Math.round(finalEdgePct * 100) / 100,
+        cappedEdge: Math.round(cappedEdge * 100) / 100,
+        liquidity: Math.round(liquidityRef),
+        volume: Math.round(volumeRef),
+        modelStd: Math.round(modelStd * 100) / 100,
+        modelSamples
+      };
+      saveShadowTrade(shadowEntry);
+      addRationale(`[SHADOW ${new Date().toISOString()}] ${edgeForExecution.direction} $${amount.toFixed(2)} on #${edge.id} | ${edge.city} ${edge.date} | edge ${cappedEdge.toFixed(1)} | ens ${ensembleProbPct}% vs mkt ${marketProbPct.toFixed(1)}% | std ${modelStd.toFixed(2)} | ${String(edge.market).slice(0, 80)}`);
+      continue;
+    }
+
     try {
       const result = await executeViaBankrWithRetries(edgeForExecution, amount, (u) => {
         broadcast('bankr_status', { scope: 'auto', market: edge.market, ...u });
