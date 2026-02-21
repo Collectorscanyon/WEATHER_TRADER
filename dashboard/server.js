@@ -480,7 +480,7 @@ async function executeExitViaBankr(position, reason, progressCb = () => {}) {
     direction: `BUY ${reverse}`
   };
 
-  return executeViaBankr(promptEdge, Number(position.sizeUSD || 1), progressCb);
+  return executeViaBankrWithRetries(promptEdge, Number(position.sizeUSD || 1), progressCb);
 }
 
 async function checkExits() {
@@ -737,6 +737,79 @@ function pickAmount(walletBalance) {
   return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
 }
 
+function parseClobTokenIds(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {}
+    return raw.split(',').map(s => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+async function fetchLiveMarketMetrics(marketId) {
+  try {
+    const marketRes = await axios.get(`https://gamma-api.polymarket.com/markets/${marketId}`, { timeout: 12000 });
+    const m = marketRes.data || {};
+    const tokenIds = parseClobTokenIds(m.clobTokenIds);
+    const yesToken = tokenIds[0];
+    if (!yesToken) return { success: false, error: 'Missing CLOB token IDs' };
+
+    const [priceRes, bookRes] = await Promise.all([
+      axios.get(`https://clob.polymarket.com/price?token_id=${encodeURIComponent(yesToken)}&side=BUY`, { timeout: 12000 }),
+      axios.get(`https://clob.polymarket.com/book?token_id=${encodeURIComponent(yesToken)}`, { timeout: 12000 })
+    ]);
+
+    const marketProb = Number(priceRes.data?.price || 0);
+    const bids = Array.isArray(bookRes.data?.bids) ? bookRes.data.bids : [];
+    const asks = Array.isArray(bookRes.data?.asks) ? bookRes.data.asks : [];
+
+    const nearBids = bids.filter(b => Number(b.price || 0) >= Math.max(0, marketProb - 0.05));
+    const nearAsks = asks.filter(a => Number(a.price || 1) <= Math.min(1, marketProb + 0.05));
+    const depthShares = [...nearBids, ...nearAsks].reduce((acc, r) => acc + Number(r.size || 0), 0);
+    const depthUsdApprox = depthShares * 100; // rough $ notional proxy (1 share ~= $1 payout)
+
+    const end = new Date(m.endDate || m.end || m.resolutionDate || Date.now());
+    const hoursToClose = Math.max(0, (end.getTime() - Date.now()) / 3600000);
+
+    return {
+      success: true,
+      marketProb,
+      yesToken,
+      depthUsdApprox,
+      liquidityNum: Number(m.liquidityNum || m.liquidity || 0),
+      volumeNum: Number(m.volumeNum || m.volume || 0),
+      hoursToClose,
+      question: m.question || ''
+    };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+}
+
+function isExecutionResponseConfirmed(responseText = '') {
+  const t = String(responseText || '').toLowerCase();
+  if (!t) return false;
+
+  const needsInput = [
+    'would you like',
+    'which side',
+    'couldn\'t find',
+    'cannot find',
+    'can\'t find',
+    'need more',
+    'please confirm',
+    'clarify'
+  ];
+  if (needsInput.some(k => t.includes(k))) return false;
+
+  const successHints = ['just placed', 'bought', 'sold', 'matched', 'order placed', 'bet placed', 'transaction hash'];
+  return successHints.some(k => t.includes(k));
+}
+
 async function cancelBankrJob(jobId) {
   const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
   const apiKey = rawKey.trim();
@@ -830,11 +903,17 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
       progressCb({ phase: 'status', jobId, status, statusDetails: statusMsg, response: poll.data?.response || null });
 
       if (status === 'completed') {
-        console.log(`[Bankr] Job ${jobId} completed successfully`, { elapsedSec, response: poll.data.response?.substring(0, 200) });
+        const responseText = String(poll.data?.response || '');
+        const confirmed = isExecutionResponseConfirmed(responseText);
+        console.log(`[Bankr] Job ${jobId} completed`, { elapsedSec, confirmed, response: responseText.slice(0, 200) });
         const st = loadAutoState();
         if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
+        if (!confirmed) {
+          appendEvent('TRADE_UNCONFIRMED', { jobId, elapsedSec, response: responseText.slice(0, 500) });
+          return { success: false, jobId, unconfirmed: true, error: 'Execution unconfirmed (Bankr completed but did not confirm fill)', response: responseText, elapsedSec };
+        }
         appendEvent('TRADE_FILLED', { jobId, status, elapsedSec });
-        return { success: true, jobId, response: poll.data.response, elapsedSec };
+        return { success: true, jobId, response: poll.data.response, elapsedSec, confirmed: true };
       }
       if (status === 'failed' || status === 'cancelled') {
         console.log(`[Bankr] Job ${jobId} ${status}`, { error: poll.data.error, response: poll.data.response });
@@ -853,6 +932,33 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
     const detail = err?.response?.data || err.message;
     return { success: false, error: `Bankr request error${status ? ` (${status})` : ''}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` };
   }
+}
+
+async function executeViaBankrWithRetries(edge, amount, progressCb = () => {}, control = {}, opts = {}) {
+  const maxAttempts = Number(opts.maxAttempts || 3);
+  const delays = [2000, 8000, 16000];
+  let last = { success: false, error: 'Unknown execution failure' };
+
+  for (let i = 0; i < maxAttempts; i++) {
+    const attempt = i + 1;
+    progressCb({ phase: 'attempt', attempt, message: `Execution attempt ${attempt}/${maxAttempts}` });
+
+    const result = await executeViaBankr(edge, amount, (u) => {
+      progressCb({ ...u, attempt, maxAttempts });
+    }, control);
+
+    if (result.success) return { ...result, attempt };
+
+    last = result;
+    const retryable = result.unconfirmed || /timeout|429|502|503|504|402/i.test(String(result.error || ''));
+    if (!retryable || attempt >= maxAttempts) break;
+
+    const waitMs = delays[Math.min(i, delays.length - 1)] || 16000;
+    progressCb({ phase: 'retry_backoff', attempt, message: `Retrying in ${Math.round(waitMs / 1000)}s...`, error: result.error });
+    await new Promise(r => setTimeout(r, waitMs));
+  }
+
+  return { ...last, attemptsTried: maxAttempts };
 }
 
 function tryParseJsonFromText(text) {
@@ -1150,21 +1256,49 @@ async function maybeAutoTrade() {
       continue;
     }
 
+    const live = await fetchLiveMarketMetrics(edge.id);
+    if (!live.success) {
+      addRationale(`Auto skip: ${edge.market} | live market fetch failed (${live.error}).`);
+      continue;
+    }
+
+    const ensembleProb = Number(edge.forecastProb || 0) / 100;
+    const marketProb = Number(live.marketProb || 0);
+    const liquidityRef = Math.max(Number(live.depthUsdApprox || 0), Number(live.liquidityNum || 0));
+    const liquidityFactor = Math.min(1.5, liquidityRef / 8000 || 0);
+    const dynamicEdge = (ensembleProb - marketProb) * liquidityFactor;
+    const dynamicEdgePct = Math.round(Math.abs(dynamicEdge) * 10000) / 100;
+    const dynamicDirection = dynamicEdge >= 0 ? 'BUY YES' : 'BUY NO';
+
+    if (dynamicEdgePct < 25 || Number(live.volumeNum || 0) < 20000 || liquidityRef < 3000 || Number(live.hoursToClose || 0) < 6) {
+      addRationale(`Auto skip: ${edge.market} | dynamic edge ${dynamicEdgePct}% | vol ${Math.round(live.volumeNum || 0)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)}.`);
+      continue;
+    }
+
+    const edgeForExecution = {
+      ...edge,
+      direction: dynamicDirection,
+      marketProb: Math.round(marketProb * 100),
+      dynamicEdge: dynamicEdgePct,
+      liquidityLive: Math.round(liquidityRef),
+      volumeLive: Math.round(live.volumeNum || 0)
+    };
+
     const amount = pickAmount(wallet);
-    addRationale(`Auto trade rationale: ${edge.market} | edge ${edge.edge}% | conf ${edge.overallConfidence || edge.confidence}% | spread ${edge.spreadPercent}% | slippage ${edge.slippageEstimatePercent}% | liq ${edge.liquidity || edge.volume}.`);
+    addRationale(`Auto trade rationale: ${edge.market} | dynamic edge ${dynamicEdgePct}% | conf ${edge.overallConfidence || edge.confidence}% | market ${(marketProb * 100).toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(live.volumeNum || 0)}.`);
     try {
-      const result = await executeViaBankr(edge, amount, (u) => {
+      const result = await executeViaBankrWithRetries(edgeForExecution, amount, (u) => {
         broadcast('bankr_status', { scope: 'auto', market: edge.market, ...u });
       });
       if (result.success) {
         recordPosition({
           marketId: edge.id,
           marketTitle: edge.market,
-          side: edge.direction,
+          side: edgeForExecution.direction,
           sizeUSD: amount,
-          edgePercent: edge.edge,
+          edgePercent: edgeForExecution.dynamicEdge || edge.edge,
           confidencePercent: edge.overallConfidence || edge.confidence,
-          entryYesProb: Number(edge.marketProb || 0) / 100,
+          entryYesProb: Number(edgeForExecution.marketProb || 0) / 100,
           source: 'auto'
         });
       }
@@ -1282,7 +1416,7 @@ wss.on('connection', ws => {
       ws.manualState.currentJobId = null;
 
       const amount = Number(market.amount || 5);
-      const result = await executeViaBankr(fakeEdge, amount, (u) => {
+      const result = await executeViaBankrWithRetries(fakeEdge, amount, (u) => {
         if (u?.jobId && u?.phase === 'submitted') ws.manualState.currentJobId = u.jobId;
         ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual', market: fakeEdge.market, ...u } }));
         addRationale(`Manual trade Bankr: ${u.message || u.status || u.phase}`);
