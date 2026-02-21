@@ -55,7 +55,7 @@ const SHADOW_MODE = String(process.env.SHADOW_MODE || 'true').toLowerCase() === 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
   minEdge: 8,
-  minConfidence: 40,
+  minConfidence: 65,
   maxSpreadPct: 20,
   maxSlippagePct: 5,
   minLiquidity: 150,
@@ -64,19 +64,35 @@ const AUTO_RULES = {
   maxConcurrent: 6
 };
 
-// REALISTIC-A Feb 21, 2026 ladder profile
-const LADDER_RULES = {
-  minDynamicEdge: 8.0,
+// REALISTIC-A Feb 21, 2026 — shadow unlock
+const TIER_A = {
+  minFinalEdge: 8.0,
+  minConfidence: 65,
   minLiq: 200,
   minVol: 800,
-  minHoursToClose: 4,
   maxModelStd: 6.0,
-  minModelSamples: 1,
+  minHoursToClose: 4,
+  minSamples: 3
+};
+
+const TIER_B = {
+  minFinalEdge: 15.0,
+  minConfidence: 70,
+  minLiq: 150,
+  minVol: 150,
+  maxModelStd: 7.0,
+  minHoursToClose: 4,
+  minSamples: 1
+};
+
+const AUTO_TRADING_ENABLED_BY_DEFAULT = String(process.env.AUTO_TRADING_ENABLED || 'false').toLowerCase() === 'true';
+
+const LADDER_RULES = {
   liqDivisor: 120,
   liqCap: 2.2
 };
 
-let autoTradingEnabled = false;
+let autoTradingEnabled = AUTO_TRADING_ENABLED_BY_DEFAULT;
 let autoLoop = null;
 let exitLoop = null;
 let scanInFlight = false;
@@ -236,19 +252,19 @@ function getAdaptiveRules() {
   const avgQualifying = recent.length ? (recent.reduce((s, x) => s + Number(x.qualifyingCount || 0), 0) / recent.length) : 0;
 
   const rules = {
-    minEdge: AUTO_RULES.minEdge,
-    minConfidence: AUTO_RULES.minConfidence,
-    regime: 'base'
+    minEdge: TIER_A.minFinalEdge,
+    minConfidence: TIER_A.minConfidence,
+    regime: 'realistic-a'
   };
 
   if (avgQualifying < 0.8) {
-    rules.minEdge = Math.max(22, AUTO_RULES.minEdge - 3);
-    rules.minConfidence = Math.max(78, AUTO_RULES.minConfidence - 2);
-    rules.regime = 'quiet-flex';
-  } else if (avgQualifying > 2.5) {
-    rules.minEdge = AUTO_RULES.minEdge + 2;
-    rules.minConfidence = AUTO_RULES.minConfidence + 2;
-    rules.regime = 'busy-tight';
+    rules.minEdge = Math.max(8, TIER_A.minFinalEdge - 1);
+    rules.minConfidence = Math.max(63, TIER_A.minConfidence - 2);
+    rules.regime = 'quiet-flex-a';
+  } else if (avgQualifying > 4.0) {
+    rules.minEdge = TIER_A.minFinalEdge + 2;
+    rules.minConfidence = TIER_A.minConfidence + 3;
+    rules.regime = 'busy-tight-a';
   }
 
   return rules;
@@ -783,6 +799,25 @@ function computeFinalEdgePct(ensembleProb, marketProb, liquidity, modelStd) {
   };
 }
 
+function qualifiesTier({
+  tier,
+  finalEdgePct,
+  confidence,
+  liquidityRef,
+  volumeRef,
+  hoursToClose,
+  modelStd,
+  modelSamples
+}) {
+  return Math.abs(Number(finalEdgePct || 0)) >= Number(tier.minFinalEdge || 0)
+    && Number(confidence || 0) >= Number(tier.minConfidence || 0)
+    && Number(liquidityRef || 0) >= Number(tier.minLiq || 0)
+    && Number(volumeRef || 0) >= Number(tier.minVol || 0)
+    && Number(hoursToClose || 0) >= Number(tier.minHoursToClose || 0)
+    && Number(modelStd || 999) <= Number(tier.maxModelStd || 999)
+    && Number(modelSamples || 0) >= Number(tier.minSamples || 0);
+}
+
 function parseClobTokenIds(raw) {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw.map(String);
@@ -1267,33 +1302,36 @@ async function reconcileExposureWithBankr() {
 }
 
 async function maybeAutoTrade() {
-  if (!autoTradingEnabled) return;
+  const shadowOnly = SHADOW_MODE && !autoTradingEnabled;
+  if (!autoTradingEnabled && !shadowOnly) return;
+
   const scan = await runQuickEdge();
   if (!scan.success) return;
 
   try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   const adaptive = getAdaptiveRules();
-  const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
-    Number(e.edge) >= adaptive.minEdge &&
-    Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
-    goodPrice(e)
+  const allEdges = (lastScan.allEdges || lastScan.edges || []);
+  const candidates = allEdges.filter(e =>
+    Number(e.edge || 0) >= Math.max(8, adaptive.minEdge - 2) &&
+    Number(e.overallConfidence || e.confidence || 0) >= Math.max(60, adaptive.minConfidence - 5)
   );
 
   if (!candidates.length) {
-    addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price gates (${adaptive.regime}).`);
+    addRationale(`Auto mode: no candidates passed prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)} (${adaptive.regime}).`);
     return;
   }
 
   const open = currentOpenPositions();
-  if (open >= AUTO_RULES.maxConcurrent) {
+  if (!shadowOnly && open >= AUTO_RULES.maxConcurrent) {
     addRationale(`Auto mode blocked: max concurrent positions reached (${open}/${AUTO_RULES.maxConcurrent}).`);
     return;
   }
 
   const wallet = parseWalletBalance();
-  const toRun = candidates.slice(0, Math.max(0, AUTO_RULES.maxConcurrent - open));
-  addRationale(`Auto regime: ${adaptive.regime} (gates ${adaptive.minEdge}/${adaptive.minConfidence}), candidates=${candidates.length}.`);
+  const maxRun = shadowOnly ? 20 : Math.max(0, AUTO_RULES.maxConcurrent - open);
+  const toRun = candidates.slice(0, maxRun);
+  addRationale(`Auto regime: ${adaptive.regime} (prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)}), candidates=${candidates.length}, running=${toRun.length}, shadowOnly=${shadowOnly}.`);
 
   for (const edge of toRun) {
     const reentry = evaluateReentry(edge);
@@ -1314,22 +1352,42 @@ async function maybeAutoTrade() {
     const volumeRef = Number(live.volumeNum || 0);
     const modelStd = Number(edge.modelStd || 999);
     const modelSamples = Number(edge.modelSamples || 0);
+    const confidencePct = Number(edge.overallConfidence || edge.confidence || 0);
 
     const { rawEdge, liqFactor, confScore, finalEdgePct } = computeFinalEdgePct(ensembleProbPct, marketProbPct, liquidityRef, modelStd);
     const dynamicDirection = finalEdgePct >= 0 ? 'BUY YES' : 'BUY NO';
 
-    if (Math.abs(finalEdgePct) < LADDER_RULES.minDynamicEdge ||
-        liquidityRef < LADDER_RULES.minLiq ||
-        volumeRef < LADDER_RULES.minVol ||
-        Number(live.hoursToClose || 0) < LADDER_RULES.minHoursToClose ||
-        modelStd > LADDER_RULES.maxModelStd ||
-        modelSamples < LADDER_RULES.minModelSamples) {
-      addRationale(`Auto skip: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (raw ${rawEdge.toFixed(2)} * liq ${liqFactor.toFixed(2)} * conf ${confScore.toFixed(2)}) | vol ${Math.round(volumeRef)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)} | std ${modelStd.toFixed(2)} | samples ${modelSamples}.`);
+    const tierA = qualifiesTier({
+      tier: TIER_A,
+      finalEdgePct,
+      confidence: confidencePct,
+      liquidityRef,
+      volumeRef,
+      hoursToClose: Number(live.hoursToClose || 0),
+      modelStd,
+      modelSamples
+    });
+
+    const tierB = !tierA && qualifiesTier({
+      tier: TIER_B,
+      finalEdgePct,
+      confidence: confidencePct,
+      liquidityRef,
+      volumeRef,
+      hoursToClose: Number(live.hoursToClose || 0),
+      modelStd,
+      modelSamples
+    });
+
+    if (!tierA && !tierB) {
+      addRationale(`Auto skip: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (raw ${rawEdge.toFixed(2)} * liq ${liqFactor.toFixed(2)} * conf ${confScore.toFixed(2)}) | conf ${confidencePct.toFixed(1)} | vol ${Math.round(volumeRef)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)} | std ${modelStd.toFixed(2)} | samples ${modelSamples}.`);
       continue;
     }
 
+    const tier = tierA ? 'TIER_A' : 'TIER_B';
     const edgeForExecution = {
       ...edge,
+      tier,
       direction: dynamicDirection,
       marketProb: Math.round(marketProbPct),
       dynamicEdge: Math.round(Math.abs(finalEdgePct) * 100) / 100,
@@ -1346,11 +1404,13 @@ async function maybeAutoTrade() {
     const scaled = Number((Math.abs(cappedEdge) / 22 * 1.5).toFixed(2));
     const amount = Math.max(1, Math.min(3.0, walletCap, scaled));
 
-    addRationale(`Auto trade rationale: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (capped ${cappedEdge.toFixed(2)}%) | raw ${rawEdge.toFixed(2)} | conf ${edge.overallConfidence || edge.confidence}% | market ${marketProbPct.toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(volumeRef)} | std ${modelStd.toFixed(2)}.`);
+    addRationale(`Auto trade rationale (${tier}): ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (capped ${cappedEdge.toFixed(2)}%) | raw ${rawEdge.toFixed(2)} | conf ${confidencePct}% | market ${marketProbPct.toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(volumeRef)} | std ${modelStd.toFixed(2)}.`);
 
-    if (SHADOW_MODE) {
+    if (SHADOW_MODE && (tierA || tierB)) {
+      const ts = new Date().toISOString();
       const shadowEntry = {
         mode: 'shadow',
+        tier,
         marketId: edge.id,
         market: edge.market,
         city: edge.city,
@@ -1366,10 +1426,19 @@ async function maybeAutoTrade() {
         liquidity: Math.round(liquidityRef),
         volume: Math.round(volumeRef),
         modelStd: Math.round(modelStd * 100) / 100,
-        modelSamples
+        modelSamples,
+        confidence: Math.round(confidencePct * 100) / 100
       };
       saveShadowTrade(shadowEntry);
-      addRationale(`[SHADOW ${new Date().toISOString()}] ${edgeForExecution.direction} $${amount.toFixed(2)} on #${edge.id} | ${edge.city} ${edge.date} | edge ${cappedEdge.toFixed(1)} | ens ${ensembleProbPct}% vs mkt ${marketProbPct.toFixed(1)}% | std ${modelStd.toFixed(2)} | ${String(edge.market).slice(0, 80)}`);
+      const shadowLine = `[SHADOW ${ts}] ${edgeForExecution.direction} $${amount.toFixed(2)} on #${edge.id} | ${edge.city} ${edge.date} | edge ${cappedEdge.toFixed(1)} | ens ${ensembleProbPct}% vs mkt ${marketProbPct.toFixed(1)}% | std ${modelStd.toFixed(2)} | ${String(edge.market).slice(0, 80)}`;
+      addRationale(shadowLine);
+      if (!autoTradingEnabled) console.log(shadowLine);
+      continue;
+    }
+
+    // Live execution (non-shadow) stays Tier A only.
+    if (!tierA) {
+      addRationale(`Live skip non-Tier-A candidate: ${edge.market} (${tier}).`);
       continue;
     }
 
@@ -1645,7 +1714,7 @@ wss.on('connection', ws => {
   });
 });
 
-setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
+setInterval(() => (autoTradingEnabled || SHADOW_MODE) && maybeAutoTrade(), AUTO_SCAN_MS);
 setInterval(() => refreshTicker(), 120000);
 setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
 
@@ -1672,5 +1741,8 @@ server.listen(PORT, HOST, async () => {
   await refreshTicker();
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
   await checkExits();
+  if (SHADOW_MODE || autoTradingEnabled) {
+    maybeAutoTrade().catch(e => addRationale(`Startup scan error: ${e.message}`));
+  }
   scheduleExitLoop();
 });
