@@ -34,18 +34,19 @@ try {
 }
 
 const CITY_COORDS = {
-  'atlanta': [33.7490, -84.3880, 'US'],
-  'london': [51.5074, -0.1278, 'UK'],
-  'buenos aires': [-34.6037, -58.3816, 'AR'],
+  // Station-first coordinates for resolution alignment
+  'atlanta': [33.6407, -84.4277, 'US'],      // KATL
+  'london': [51.4700, -0.4543, 'UK'],        // London airport reference
+  'buenos aires': [-34.8222, -58.5358, 'AR'],// SAEZ (Ezeiza)
   'dallas': [32.7767, -96.7970, 'US'],
-  'seattle': [47.6062, -122.3321, 'US'],
-  'wellington': [-41.2865, 174.7762, 'NZ'],
-  'miami': [25.7617, -80.1918, 'US'],
-  'seoul': [37.5665, 126.9780, 'KR'],
-  'new york city': [40.7128, -74.0060, 'US'],
-  'nyc': [40.7128, -74.0060, 'US'],
-  'ankara': [39.9334, 32.8597, 'TR'],
-  'chicago': [41.8781, -87.6298, 'US'],
+  'seattle': [47.4489, -122.3094, 'US'],
+  'wellington': [-41.3276, 174.8052, 'NZ'],
+  'miami': [25.7933, -80.2906, 'US'],        // KMIA
+  'seoul': [37.4691, 126.4505, 'KR'],
+  'new york city': [40.7939, -73.8722, 'US'], // KLGA
+  'nyc': [40.7939, -73.8722, 'US'],
+  'ankara': [40.1229, 32.9911, 'TR'],
+  'chicago': [41.9786, -87.9048, 'US'],      // KORD
   'toronto': [43.6532, -79.3832, 'CA'],
   'paris': [48.8566, 2.3522, 'FR'],
   'tokyo': [35.6762, 139.6503, 'JP'],
@@ -195,30 +196,46 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
   const seenIds = new Set();
 
   const eventPageSize = 200;
-  for (let page = 0; page < 10; page++) {
-    const offset = page * eventPageSize;
-    const response = await axios.get('https://gamma-api.polymarket.com/events', {
-      params: {
-        active: true,
-        closed: false,
-        archived: false,
-        tag_slug: 'weather',
-        limit: eventPageSize,
-        offset
-      },
-      timeout: 20000
-    });
+  const eventTags = ['temperature', 'weather'];
+  for (const tag of eventTags) {
+    for (let page = 0; page < 10; page++) {
+      const offset = page * eventPageSize;
+      const response = await axios.get('https://gamma-api.polymarket.com/events', {
+        params: {
+          active: true,
+          closed: false,
+          archived: false,
+          tag_slug: tag,
+          limit: eventPageSize,
+          offset
+        },
+        timeout: 20000
+      });
 
-    const events = Array.isArray(response.data) ? response.data : [];
-    for (const ev of events) {
-      const evTitle = ev.title || '';
-      for (const m of (ev.markets || [])) {
-        if (!m?.id || seenIds.has(String(m.id))) continue;
-        seenIds.add(String(m.id));
-        rawMarkets.push({ ...m, __eventTitle: evTitle, __eventSlug: ev.slug || '' });
+      const events = Array.isArray(response.data) ? response.data : [];
+      for (const ev of events) {
+        const evTitle = ev.title || '';
+        let evMarkets = Array.isArray(ev.markets) ? ev.markets : [];
+
+        // Gamma events API may omit nested markets; fetch by event_id when needed.
+        if (!evMarkets.length && ev.id) {
+          try {
+            const mRes = await axios.get('https://gamma-api.polymarket.com/markets', {
+              params: { active: true, closed: false, event_id: ev.id, limit: 500 },
+              timeout: 15000
+            });
+            evMarkets = Array.isArray(mRes.data) ? mRes.data : [];
+          } catch {}
+        }
+
+        for (const m of evMarkets) {
+          if (!m?.id || seenIds.has(String(m.id))) continue;
+          seenIds.add(String(m.id));
+          rawMarkets.push({ ...m, __eventTitle: evTitle, __eventSlug: ev.slug || '' });
+        }
       }
+      if (events.length < eventPageSize) break;
     }
-    if (events.length < eventPageSize) break;
   }
 
   // Broad sweep fallback only when event ingestion returns thin coverage.
@@ -294,20 +311,36 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
     const marketDate = market.endDate.split('T')[0];
 
-    let type = 'single';
+    let type = 'single_c';
     let threshold = 0;
-    const rangeMatch = question.match(/(\d+)-(\d+)[°\s]/);
-    const singleMatch = question.match(/(\d+)[°\s]/);
-    const aboveMatch = question.match(/(\d+)\+|[>](\d+)/);
+
+    const rangeMatch = compositeText.match(/(\d+)\s*[-–]\s*(\d+)(?:\s*°?\s*([fc]))?/i);
+    const belowMatch = compositeText.match(/(?:below|under|less than)\s*(\d+)(?:\s*°?\s*([fc]))?/i);
+    const aboveMatch = compositeText.match(/(?:above|over|or higher|at least)\s*(\d+)(?:\s*°?\s*([fc]))?|(\d+)\+|>(\d+)/i);
+    const exactMatch = compositeText.match(/(?:be|hit|reach|of)\s*(\d+)(?:\s*°?\s*([fc]))?/i) || compositeText.match(/(\d+)(?:\s*°?\s*([fc]))/i);
+
+    const cityCountry = CITY_COORDS[city]?.[2] || '';
+    const explicitF = /°\s*f|fahrenheit/.test(compositeText);
+    const explicitC = /°\s*c|celsius/.test(compositeText);
+    const inferredUnit = explicitF ? 'f' : (explicitC ? 'c' : (cityCountry === 'US' ? 'f' : 'c'));
 
     if (rangeMatch) {
-      type = 'range';
+      const u = (rangeMatch[3] || inferredUnit || 'c').toLowerCase();
+      type = u === 'f' ? 'range_f' : 'range_c';
       threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
+    } else if (belowMatch) {
+      const u = (belowMatch[2] || inferredUnit || 'c').toLowerCase();
+      type = u === 'f' ? 'below_f' : 'below_c';
+      threshold = parseInt(belowMatch[1], 10);
     } else if (aboveMatch) {
-      type = question.includes('°f') ? 'above_f' : 'above';
-      threshold = parseInt(aboveMatch[1] || aboveMatch[2], 10);
-    } else if (singleMatch) {
-      threshold = parseInt(singleMatch[1], 10);
+      const val = aboveMatch[1] || aboveMatch[3] || aboveMatch[4];
+      const unitHint = aboveMatch[2] || inferredUnit || 'c';
+      type = String(unitHint).toLowerCase() === 'f' ? 'above_f' : 'above_c';
+      threshold = parseInt(val, 10);
+    } else if (exactMatch) {
+      const u = (exactMatch[2] || inferredUnit || 'c').toLowerCase();
+      type = u === 'f' ? 'single_f' : 'single_c';
+      threshold = parseInt(exactMatch[1], 10);
     }
 
     allMarkets.push({
@@ -639,30 +672,65 @@ function normalCdf(x, mean, sigma) {
   return 0.5 * (1 + erf((x - mean) / (sigma * Math.sqrt(2))));
 }
 
-function calcEdge(forecast, market, midPrice, sigmaC = 2.0) {
-  let forecastProb = 0.5;
+function toCFromF(v) {
+  return (Number(v) - 32) * 5 / 9;
+}
 
-  if (market.type === 'range') {
-    const [min, max] = market.threshold.split('-').map(x => parseInt(x, 10));
-    const minC = (min - 32) * 5 / 9;
-    const maxC = (max - 32) * 5 / 9;
-    forecastProb = Math.max(0, Math.min(1, normalCdf(maxC, forecast, sigmaC) - normalCdf(minC, forecast, sigmaC)));
-  } else if (market.type === 'above_f') {
-    const targetC = (market.threshold - 32) * 5 / 9;
-    forecastProb = 1 - normalCdf(targetC, forecast, sigmaC);
-  } else if (market.type === 'above') {
-    forecastProb = 1 - normalCdf(market.threshold, forecast, sigmaC);
-  } else {
-    const low = market.threshold - 0.75;
-    const high = market.threshold + 0.75;
-    forecastProb = Math.max(0, Math.min(1, normalCdf(high, forecast, sigmaC) - normalCdf(low, forecast, sigmaC)));
+function getTargetRangeC(market) {
+  const t = market.type;
+  const thr = market.threshold;
+
+  if (t === 'range_f') {
+    const [minF, maxF] = String(thr).split('-').map(x => Number(x));
+    return { low: toCFromF(minF), high: toCFromF(maxF) };
   }
+  if (t === 'range_c') {
+    const [minC, maxC] = String(thr).split('-').map(x => Number(x));
+    return { low: minC, high: maxC };
+  }
+  if (t === 'above_f') return { low: toCFromF(Number(thr)), high: Infinity };
+  if (t === 'above_c' || t === 'above') return { low: Number(thr), high: Infinity };
+  if (t === 'below_f') return { low: -Infinity, high: toCFromF(Number(thr)) };
+  if (t === 'below_c') return { low: -Infinity, high: Number(thr) };
+  if (t === 'single_f') {
+    const c = toCFromF(Number(thr));
+    return { low: c - (0.5 * 5 / 9), high: c + (0.5 * 5 / 9) };
+  }
+
+  // default single_c
+  const c = Number(thr);
+  return { low: c - 0.5, high: c + 0.5 };
+}
+
+function calcEdge(ensemble, market, midPrice, sigmaC = 2.0) {
+  const range = getTargetRangeC(market);
+  const samples = (ensemble?.rawSources || [])
+    .map(s => Number(s?.forecast?.maxTemp ?? s?.forecast?.avgTemp))
+    .filter(v => Number.isFinite(v));
+
+  const mean = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : Number(ensemble?.avgTemp || 0);
+  const variance = samples.length > 1
+    ? samples.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / samples.length
+    : Math.pow(Number(ensemble?.modelSpread || sigmaC || 2) || 2, 2);
+  const std = Math.max(1.0, Math.sqrt(Math.max(variance, 0.01)));
+
+  const empirical = samples.length
+    ? samples.filter(v => v >= range.low && v < range.high).length / samples.length
+    : 0.5;
+
+  const normalProb = Math.max(0, Math.min(1, normalCdf(range.high, mean, std) - normalCdf(range.low, mean, std)));
+  // Blend empirical ensemble membership with smoothed normal probability.
+  let forecastProb = (0.65 * empirical) + (0.35 * normalProb);
+  forecastProb = Math.max(0.01, Math.min(0.99, forecastProb));
 
   const edge = Math.abs(forecastProb - midPrice);
   return {
     edge,
     forecastProb,
-    direction: forecastProb > midPrice ? 'BUY YES' : 'BUY NO'
+    direction: forecastProb > midPrice ? 'BUY YES' : 'BUY NO',
+    modelMean: mean,
+    modelStd: std,
+    sampleCount: samples.length
   };
 }
 
@@ -752,10 +820,10 @@ async function scan() {
         skippedDetails: showAll ? [] : undefined,
         ensemble: true,
         mlEnabled: useML,
-        message: 'No temperature markets resolving in >12h found right now'
+        message: `No temperature markets resolving in >${MIN_HOURS}h found right now`
       }, null, 2));
     } else {
-      console.log('❌ No temperature markets resolving in >12h found right now');
+      console.log(`❌ No temperature markets resolving in >${MIN_HOURS}h found right now`);
     }
     return [];
   }
@@ -805,7 +873,7 @@ async function scan() {
       : 2.4;
     const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
 
-    const { edge, forecastProb, direction } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC);
+    const { edge, forecastProb, direction, modelMean, modelStd, sampleCount } = calcEdge(forecast, market, midPrice, sigmaC);
     
     const edgePercent = Math.round(edge * 100);
     const marketProbPercent = Math.round(midPrice * 100);
@@ -861,6 +929,11 @@ async function scan() {
       goodPrice,
       evScore,
       sigmaC: Math.round(sigmaC * 100) / 100,
+      modelMean: Math.round(modelMean * 100) / 100,
+      modelStd: Math.round(modelStd * 100) / 100,
+      modelSamples: sampleCount,
+      marketType: market.type,
+      threshold: market.threshold,
       tier: 'TIER_C',
       qualifies12h: hoursToEnd > MIN_HOURS
     });
