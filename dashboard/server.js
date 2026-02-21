@@ -1432,7 +1432,7 @@ async function maybeAutoTrade() {
       saveShadowTrade(shadowEntry);
       const shadowLine = `[SHADOW ${ts}] ${edgeForExecution.direction} $${amount.toFixed(2)} on #${edge.id} | ${edge.city} ${edge.date} | edge ${cappedEdge.toFixed(1)} | ens ${ensembleProbPct}% vs mkt ${marketProbPct.toFixed(1)}% | std ${modelStd.toFixed(2)} | ${String(edge.market).slice(0, 80)}`;
       addRationale(shadowLine);
-      if (!autoTradingEnabled) console.log(shadowLine);
+      console.log(shadowLine);
       continue;
     }
 
@@ -1741,8 +1741,13 @@ server.listen(PORT, HOST, async () => {
   await refreshTicker();
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
   await checkExits();
+  console.log(`[STARTUP] SHADOW_MODE=${SHADOW_MODE} autoTradingEnabled=${autoTradingEnabled}`);
   if (SHADOW_MODE || autoTradingEnabled) {
-    maybeAutoTrade().catch(e => addRationale(`Startup scan error: ${e.message}`));
+    console.log('[STARTUP] Triggering initial shadow scan...');
+    maybeAutoTrade().catch(e => {
+      console.log(`[STARTUP] Scan error: ${e.message}`);
+      addRationale(`Startup scan error: ${e.message}`);
+    });
   }
   scheduleExitLoop();
 });
