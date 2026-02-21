@@ -71,7 +71,7 @@ const LADDER_RULES = {
   minVol: 800,
   minHoursToClose: 4,
   maxModelStd: 6.0,
-  minModelSamples: 3,
+  minModelSamples: 1,
   liqDivisor: 120,
   liqCap: 2.2
 };
