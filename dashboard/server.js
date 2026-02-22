@@ -1351,7 +1351,9 @@ async function maybeAutoTrade() {
   addRationale(`Auto regime: ${adaptive.regime} (prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)}), candidates=${candidates.length}, running=${toRun.length}, shadowOnly=${shadowOnly}.`);
   console.log(`[DEBUG ${new Date().toISOString()}] PREFILTER | total_all_edges:${allEdges.length} | candidates:${candidates.length} | running:${toRun.length} | regime:${adaptive.regime}`);
 
+  console.log('[AUTO] Starting candidate loop, count:', toRun.length);
   for (const edge of toRun) {
+    console.log('[AUTO] Processing candidate:', edge.id, edge.city);
     const reentry = evaluateReentry(edge);
     if (!reentry.allow) {
       addRationale(`Auto skip re-entry: ${edge.market} | ${reentry.reason}`);
