@@ -1314,11 +1314,9 @@ async function maybeAutoTrade() {
 
   try {
     console.log('[AUTO] Processing candidates...');
-    console.log('[AUTO] Calling reconcileExposureWithBankr...');
-    try { 
-      await reconcileExposureWithBankr(); 
-      console.log('[AUTO] Reconciliation done');
-    } catch (e) { console.log('[AUTO] Reconciliation error:', e.message); }
+    // Skip hanging reconcile for now - uncomment if needed
+    // console.log('[AUTO] Calling reconcileExposureWithBankr...');
+    // try { await reconcileExposureWithBankr(); console.log('[AUTO] Reconciliation done'); } catch (e) { console.log('[AUTO] Reconciliation error:', e.message); }
     
     console.log('[AUTO] Getting adaptive rules...');
 
