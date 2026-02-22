@@ -1323,6 +1323,7 @@ async function maybeAutoTrade() {
 
   if (!candidates.length) {
     addRationale(`Auto mode: no candidates passed prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)} (${adaptive.regime}).`);
+    console.log(`[DEBUG ${new Date().toISOString()}] PREFILTER_EMPTY | threshold_edge:${Math.max(8, adaptive.minEdge - 2)} | threshold_conf:${Math.max(60, adaptive.minConfidence - 5)} | regime:${adaptive.regime}`);
     return;
   }
 
@@ -1336,17 +1337,20 @@ async function maybeAutoTrade() {
   const maxRun = shadowOnly ? 20 : Math.max(0, AUTO_RULES.maxConcurrent - open);
   const toRun = candidates.slice(0, maxRun);
   addRationale(`Auto regime: ${adaptive.regime} (prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)}), candidates=${candidates.length}, running=${toRun.length}, shadowOnly=${shadowOnly}.`);
+  console.log(`[DEBUG ${new Date().toISOString()}] PREFILTER | total_all_edges:${allEdges.length} | candidates:${candidates.length} | running:${toRun.length} | regime:${adaptive.regime}`);
 
   for (const edge of toRun) {
     const reentry = evaluateReentry(edge);
     if (!reentry.allow) {
       addRationale(`Auto skip re-entry: ${edge.market} | ${reentry.reason}`);
+      console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${Number(edge.edge || 0).toFixed(1)} | ens:${Number(edge.forecastProb || 0).toFixed(0)}% | mkt:${Number(edge.marketProb || 0).toFixed(0)}% | liq:$${Math.round(Number(edge.liquidity || 0))} | vol:$${Math.round(Number(edge.volume || 0))} | std:${Number(edge.modelStd || 999).toFixed(1)} | samples:${Number(edge.modelSamples || 0)} | hours:${Math.round(Number(edge.hoursToEnd || 0))} | qualifies_TIER_B:false | failing_checks:[reentry_block:${String(reentry.reason || '').replace(/\s+/g, '_')}] | ${String(edge.market || '').slice(0, 90)}`);
       continue;
     }
 
     const live = await fetchLiveMarketMetrics(edge.id);
     if (!live.success) {
       addRationale(`Auto skip: ${edge.market} | live market fetch failed (${live.error}).`);
+      console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${Number(edge.edge || 0).toFixed(1)} | ens:${Number(edge.forecastProb || 0).toFixed(0)}% | mkt:${Number(edge.marketProb || 0).toFixed(0)}% | liq:$${Math.round(Number(edge.liquidity || 0))} | vol:$${Math.round(Number(edge.volume || 0))} | std:${Number(edge.modelStd || 999).toFixed(1)} | samples:${Number(edge.modelSamples || 0)} | hours:${Math.round(Number(edge.hoursToEnd || 0))} | qualifies_TIER_B:false | failing_checks:[live_fetch_failed:${String(live.error || '').replace(/\s+/g, '_')}] | ${String(edge.market || '').slice(0, 90)}`);
       continue;
     }
 
@@ -1394,7 +1398,7 @@ async function maybeAutoTrade() {
     if (modelStd > TIER_B.maxModelStd) failingChecks.push(`std>${TIER_B.maxModelStd}`);
     if (modelSamples < TIER_B.minSamples) failingChecks.push(`samples<${TIER_B.minSamples}`);
 
-    console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${finalEdgePct.toFixed(1)} | ens:${ensembleProbPct.toFixed(0)}% | mkt:${marketProbPct.toFixed(0)}% | liq:$${Math.round(liquidityRef)} | vol:$${Math.round(volumeRef)} | std:${modelStd.toFixed(1)} | samples:${modelSamples} | hours:${Math.round(live.hoursToClose || 0)} | TIER_B:${tierB ? 'PASS' : 'FAIL'} | failing:[${failingChecks.join(',')}] | ${String(edge.market || '').slice(0, 60)}`);
+    console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${finalEdgePct.toFixed(1)} | ens:${ensembleProbPct.toFixed(0)}% | mkt:${marketProbPct.toFixed(0)}% | liq:$${Math.round(liquidityRef)} | vol:$${Math.round(volumeRef)} | std:${modelStd.toFixed(1)} | samples:${modelSamples} | hours:${Math.round(live.hoursToClose || 0)} | qualifies_TIER_B:${tierB ? 'true' : 'false'} | failing_checks:[${failingChecks.join(',')}] | ${String(edge.market || '').slice(0, 90)}`);
 
     if (!tierA && !tierB) {
       addRationale(`Auto skip: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (raw ${rawEdge.toFixed(2)} * liq ${liqFactor.toFixed(2)} * conf ${confScore.toFixed(2)}) | conf ${confidencePct.toFixed(1)} | vol ${Math.round(volumeRef)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)} | std ${modelStd.toFixed(2)} | samples ${modelSamples}.`);
