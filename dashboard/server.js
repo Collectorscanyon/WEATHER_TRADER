@@ -1469,11 +1469,7 @@ async function maybeAutoTrade() {
       continue;
     }
 
-    // Live execution (non-shadow) stays Tier A only.
-    if (!tierA) {
-      addRationale(`Live skip non-Tier-A candidate: ${edge.market} (${tier}).`);
-      continue;
-    }
+    // Live execution enabled for Tier A + Tier B (Tier B unlocked for current launch profile).
 
     try {
       const result = await executeViaBankrWithRetries(edgeForExecution, amount, (u) => {
