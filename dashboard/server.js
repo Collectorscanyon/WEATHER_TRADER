@@ -1321,8 +1321,6 @@ async function maybeAutoTrade() {
   const allEdges = (lastScan.allEdges || lastScan.edges || []);
   console.log('[AUTO] allEdges count:', allEdges.length);
 
-  const adaptive = getAdaptiveRules();
-  const allEdges = (lastScan.allEdges || lastScan.edges || []);
   const candidates = allEdges.filter(e =>
     Number(e.edge || 0) >= Math.max(8, adaptive.minEdge - 2) &&
     Number(e.overallConfidence || e.confidence || 0) >= Math.max(60, adaptive.minConfidence - 5)
