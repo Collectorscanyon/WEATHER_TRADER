@@ -1773,18 +1773,23 @@ function scheduleExitLoop() {
 
 server.listen(PORT, HOST, async () => {
   console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
-  addRationale(`Dashboard server started. cwd=${process.cwd()} root=${ROOT} QUICK_EDGE=${QUICK_EDGE}`);
-  await reconcilePendingJobsOnStartup();
-  await refreshTicker();
-  await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
-  await checkExits();
   console.log(`[STARTUP] SHADOW_MODE=${SHADOW_MODE} autoTradingEnabled=${autoTradingEnabled}`);
+  
+  // Skip hanging reconciliations - run them in background
+  setTimeout(() => {
+    reconcilePendingJobsOnStartup().catch(e => console.log('[STARTUP] reconcilePendingJobs error:', e.message));
+    refreshTicker().catch(e => console.log('[STARTUP] refreshTicker error:', e.message));
+    reconcileExposureWithBankr().catch(e => console.log('[STARTUP] reconcileExposure error:', e.message));
+    checkExits().catch(e => console.log('[STARTUP] checkExits error:', e.message));
+  }, 5000);
+  
   if (SHADOW_MODE || autoTradingEnabled) {
-    console.log('[STARTUP] Triggering initial shadow scan...');
-    maybeAutoTrade().catch(e => {
-      console.log(`[STARTUP] Scan error: ${e.message}`);
-      addRationale(`Startup scan error: ${e.message}`);
-    });
+    console.log('[STARTUP] Triggering initial scan in 3s...');
+    setTimeout(() => {
+      maybeAutoTrade().catch(e => {
+        console.log(`[STARTUP] Scan error: ${e.message}`);
+      });
+    }, 3000);
   }
   scheduleExitLoop();
 });
