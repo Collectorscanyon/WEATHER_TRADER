@@ -85,7 +85,7 @@ const TIER_B = {
   minSamples: 1
 };
 
-const AUTO_TRADING_ENABLED_BY_DEFAULT = String(process.env.AUTO_TRADING_ENABLED || 'false').toLowerCase() === 'true';
+const AUTO_TRADING_ENABLED_BY_DEFAULT = String(process.env.AUTO_TRADING_ENABLED || 'true').toLowerCase() === 'true';
 
 const LADDER_RULES = {
   liqDivisor: 120,
