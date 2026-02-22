@@ -50,7 +50,7 @@ const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
 const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
 const SHADOW_LOG_FILE = path.join(STATE_DIR, 'shadow-log.jsonl');
-const SHADOW_MODE = String(process.env.SHADOW_MODE || 'true').toLowerCase() === 'true';
+const SHADOW_MODE = String(process.env.SHADOW_MODE || 'false').toLowerCase() === 'true';
 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
