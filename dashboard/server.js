@@ -1314,7 +1314,12 @@ async function maybeAutoTrade() {
 
   try {
     console.log('[AUTO] Processing candidates...');
-    try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
+    try { await reconcileExposureWithBankr(); } catch (e) { console.log('[AUTO] Reconciliation error:', e.message); }
+
+  const adaptive = getAdaptiveRules();
+  console.log('[AUTO] Adaptive rules:', JSON.stringify(adaptive));
+  const allEdges = (lastScan.allEdges || lastScan.edges || []);
+  console.log('[AUTO] allEdges count:', allEdges.length);
 
   const adaptive = getAdaptiveRules();
   const allEdges = (lastScan.allEdges || lastScan.edges || []);
@@ -1322,6 +1327,7 @@ async function maybeAutoTrade() {
     Number(e.edge || 0) >= Math.max(8, adaptive.minEdge - 2) &&
     Number(e.overallConfidence || e.confidence || 0) >= Math.max(60, adaptive.minConfidence - 5)
   );
+  console.log('[AUTO] Candidates after prefilter:', candidates.length);
 
   if (!candidates.length) {
     addRationale(`Auto mode: no candidates passed prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)} (${adaptive.regime}).`);
