@@ -85,7 +85,7 @@ const TIER_B = {
   minSamples: 1
 };
 
-const AUTO_TRADING_ENABLED_BY_DEFAULT = String(process.env.AUTO_TRADING_ENABLED || 'true').toLowerCase() === 'true';
+const AUTO_TRADING_ENABLED_BY_DEFAULT = String(process.env.AUTO_TRADING_ENABLED || 'false').toLowerCase() === 'true';
 
 const LADDER_RULES = {
   liqDivisor: 120,
@@ -96,6 +96,8 @@ let autoTradingEnabled = AUTO_TRADING_ENABLED_BY_DEFAULT;
 let autoLoop = null;
 let exitLoop = null;
 let scanInFlight = false;
+const recentJobIds = new Set();
+const MAX_RECENT_JOBS = 50;
 let exitCheckInFlight = false;
 let lastScan = loadJson(LAST_SCAN_FILE, { timestamp: null, edges: [], allEdges: [], summary: {} });
 let edgeHistory = loadJson(EDGE_HISTORY_FILE, []);
@@ -788,6 +790,16 @@ function getConfidenceScore(modelStd) {
   return 0.6;
 }
 
+function isJobDuplicate(jobId) {
+  if (recentJobIds.has(jobId)) return true;
+  recentJobIds.add(jobId);
+  if (recentJobIds.size > MAX_RECENT_JOBS) {
+    const oldest = recentJobIds.values().next().value;
+    if (oldest) recentJobIds.delete(oldest);
+  }
+  return false;
+}
+
 function computeFinalEdgePct(ensembleProb, marketProb, liquidity, modelStd) {
   const rawEdge = Number(ensembleProb || 0) - Number(marketProb || 0); // percentage points
   const liqFactor = getLiquidityFactor(liquidity);
@@ -941,6 +953,13 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
     }
 
     const jobId = submit.data.jobId;
+    
+    // Skip if this job was recently submitted (dedup)
+    if (isJobDuplicate(jobId)) {
+      console.log(`[Bankr] Skipping duplicate job ${jobId}`);
+      return { success: false, error: 'Duplicate job submission prevented', jobId };
+    }
+    
     const autoState = loadAutoState();
     autoState.pendingJobs = autoState.pendingJobs || {};
     autoState.pendingJobs[jobId] = {
@@ -956,9 +975,9 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
     appendEvent('TRADE_SUBMITTED', { jobId, marketId: edge.id, market: edge.market, direction: edge.direction, amount });
     progressCb({ phase: 'submitted', jobId, message: `Bankr job submitted: ${jobId}` });
 
-    const maxPolls = 15; // up to ~15 minutes
+    const maxPolls = 30; // up to ~30 minutes (increased from 15)
     const startTime = Date.now();
-    console.log(`[Bankr] Job ${jobId} - starting poll (max ${maxPolls} attempts, 15min timeout)`);
+    console.log(`[Bankr] Job ${jobId} - starting poll (max ${maxPolls} attempts, ~${Math.round(maxPolls*60/60)}min timeout)`);
     
     for (let i = 0; i < maxPolls; i++) {
       const elapsedSec = Math.round((Date.now() - startTime) / 1000);
