@@ -1312,7 +1312,9 @@ async function maybeAutoTrade() {
   console.log('[AUTO] Scan done, success:', scan.success);
   if (!scan.success) return;
 
-  try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
+  try {
+    console.log('[AUTO] Processing candidates...');
+    try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   const adaptive = getAdaptiveRules();
   const allEdges = (lastScan.allEdges || lastScan.edges || []);
@@ -1484,6 +1486,10 @@ async function maybeAutoTrade() {
     } catch (e) {
       addRationale(`Auto trade exception: ${edge.market} (${e.message})`);
     }
+  }
+  } catch (err) {
+    console.log('[AUTO] ERROR in maybeAutoTrade:', err.message, err.stack);
+    addRationale(`maybeAutoTrade error: ${err.message}`);
   }
 }
 
