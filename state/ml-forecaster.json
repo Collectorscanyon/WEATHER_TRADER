@@ -1,0 +1,227 @@
+{
+  "cityBiasCorrections": {
+    "nyc": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "new_york": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "new_york_city": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "seattle": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "buenos_aires": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "atlanta": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "dallas": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "chicago": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "miami": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "london": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "wellington": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "toronto": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "seoul": {
+      "tempOffset": 0,
+      "confidenceAdj": 1,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    }
+  },
+  "sourcePerformance": {
+    "ecmwf": {
+      "predictions": 0,
+      "totalError": 0,
+      "mae": 2,
+      "reliability": 0.9,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "open_meteo": {
+      "predictions": 0,
+      "totalError": 0,
+      "mae": 2.5,
+      "reliability": 0.75,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "noaa": {
+      "predictions": 0,
+      "totalError": 0,
+      "mae": 2,
+      "reliability": 0.85,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    },
+    "wttr_in": {
+      "predictions": 0,
+      "totalError": 0,
+      "mae": 3,
+      "reliability": 0.65,
+      "lastUpdated": "2026-02-12T21:00:00Z"
+    }
+  },
+  "modelVersion": "1.0.0",
+  "initialized": "2026-02-12T21:00:00Z",
+  "note": "Default initialization - will learn from live market resolutions",
+  "trainedWeights": {
+    "cityBiases": {
+      "buenos aires": {
+        "sampleSize": 1,
+        "accuracy": 1,
+        "wins": 1,
+        "losses": 0,
+        "lastUpdated": "2026-02-27T15:58:08.721Z",
+        "adjustment": 1.5
+      },
+      "chicago": {
+        "sampleSize": 4,
+        "accuracy": 0.5,
+        "wins": 2,
+        "losses": 2,
+        "lastUpdated": "2026-02-27T15:58:08.721Z",
+        "adjustment": 1
+      },
+      "new york": {
+        "sampleSize": 1,
+        "accuracy": 1,
+        "wins": 1,
+        "losses": 0,
+        "lastUpdated": "2026-02-27T15:58:08.721Z",
+        "adjustment": 1.5
+      },
+      "atlanta": {
+        "sampleSize": 7,
+        "accuracy": 0.42857142857142855,
+        "wins": 3,
+        "losses": 4,
+        "lastUpdated": "2026-02-27T15:58:08.721Z",
+        "adjustment": 0.93
+      },
+      "wellington": {
+        "sampleSize": 1,
+        "accuracy": 1,
+        "wins": 1,
+        "losses": 0,
+        "lastUpdated": "2026-02-27T15:58:08.721Z",
+        "adjustment": 1.5
+      }
+    },
+    "sourceAccuracy": {
+      "open-meteo": {
+        "sampleSize": 11,
+        "accuracy": 0.45454545454545453,
+        "wins": 5,
+        "losses": 6,
+        "lastUpdated": "2026-02-27T15:58:08.721Z",
+        "adjustment": 0.95
+      },
+      "unknown": {
+        "sampleSize": 3,
+        "accuracy": 1,
+        "wins": 3,
+        "losses": 0,
+        "lastUpdated": "2026-02-27T15:58:08.721Z",
+        "adjustment": 1.5
+      }
+    },
+    "bucketPerformance": {
+      "warm": {
+        "sampleSize": 5,
+        "accuracy": 0.6,
+        "wins": 3,
+        "losses": 2,
+        "adjustment": 1.1
+      },
+      "cool": {
+        "sampleSize": 2,
+        "accuracy": 0.5,
+        "wins": 1,
+        "losses": 1,
+        "adjustment": 1
+      },
+      "hot": {
+        "sampleSize": 4,
+        "accuracy": 0.25,
+        "wins": 1,
+        "losses": 3,
+        "adjustment": 0.75
+      },
+      "temp_warm": {
+        "sampleSize": 5,
+        "accuracy": 0.6,
+        "wins": 3,
+        "losses": 2,
+        "type": "temperature",
+        "adjustment": 1.1
+      },
+      "temp_cool": {
+        "sampleSize": 2,
+        "accuracy": 0.5,
+        "wins": 1,
+        "losses": 1,
+        "type": "temperature",
+        "adjustment": 1
+      },
+      "temp_hot": {
+        "sampleSize": 4,
+        "accuracy": 0.25,
+        "wins": 1,
+        "losses": 3,
+        "type": "temperature",
+        "adjustment": 0.75
+      },
+      "temp_unknown": {
+        "sampleSize": 3,
+        "accuracy": 1,
+        "wins": 3,
+        "losses": 0,
+        "type": "temperature",
+        "adjustment": 1.5
+      }
+    }
+  },
+  "lastTrainingRun": "2026-02-27T15:58:08.720Z",
+  "trainingWindowDays": 90,
+  "globalCalibration": {
+    "fallbackMultiplier": 1,
+    "fallbackConfidence": 0.75,
+    "description": "Used when city/source has no trained data",
+    "derivedFrom": "average of known cities with 3+ samples"
+  }
+}

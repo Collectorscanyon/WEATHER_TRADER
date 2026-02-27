@@ -1,0 +1,1072 @@
+{
+  "records": [
+    {
+      "marketId": "1368911",
+      "title": "Will the highest temperature in Buenos Aires be 28°C on February 14?",
+      "fullTitle": "Will the highest temperature in Buenos Aires be 28°C on February 14?",
+      "city": "buenos aires",
+      "forecastDate": "2026-02-14",
+      "marketResolved": false,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "predictedPrecip": null,
+        "confidence": 0.86,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 5,
+        "edgePercent": 26,
+        "pnlPercent": 100
+      },
+      "outcome": {
+        "actualTemp": 26.6,
+        "actualTempSource": "open-meteo-archive",
+        "actualPrecip": null,
+        "winningOutcome": "No",
+        "manuallyResolved": true
+      },
+      "error": null,
+      "result": "WIN",
+      "id": "rec_1771235725300_zubecevwa",
+      "createdAt": "2026-02-16T09:55:25.300Z",
+      "updatedAt": "2026-02-27T15:58:05.079Z"
+    },
+    {
+      "marketId": "1369020",
+      "title": "Will the highest temperature in Chicago be between 48-49°F on February 14?",
+      "fullTitle": "Will the highest temperature in Chicago be between 48-49°F on February 14?",
+      "city": "chicago",
+      "forecastDate": "2026-02-14",
+      "marketResolved": false,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "predictedPrecip": null,
+        "confidence": 0.83,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 5,
+        "edgePercent": 32,
+        "pnlPercent": -100
+      },
+      "outcome": {
+        "actualTemp": 9.1,
+        "actualTempSource": "open-meteo-archive",
+        "actualPrecip": null,
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "error": null,
+      "result": "LOSS",
+      "id": "rec_1771235725478_kjn7fzq7v",
+      "createdAt": "2026-02-16T09:55:25.478Z",
+      "updatedAt": "2026-02-27T15:58:05.745Z"
+    },
+    {
+      "marketId": "1368984",
+      "title": "Will the highest temperature in New York City be between 44-45°F on February 14?",
+      "fullTitle": "Will the highest temperature in New York City be between 44-45°F on February 14?",
+      "city": "new york",
+      "forecastDate": "2026-02-14",
+      "marketResolved": false,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "predictedPrecip": null,
+        "confidence": 0.92,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 5,
+        "edgePercent": 32,
+        "pnlPercent": 100
+      },
+      "outcome": {
+        "actualTemp": 3.8,
+        "actualTempSource": "open-meteo-archive",
+        "actualPrecip": null,
+        "winningOutcome": "No",
+        "manuallyResolved": true
+      },
+      "error": null,
+      "result": "WIN",
+      "id": "rec_1771235725655_33y44sfjz",
+      "createdAt": "2026-02-16T09:55:25.655Z",
+      "updatedAt": "2026-02-27T15:58:06.418Z"
+    },
+    {
+      "marketId": "atl-6817-feb",
+      "title": "Will the highest temperature in Atlanta be between 68-69°F on February 17?",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 2,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 68.5,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 5.27,
+      "tradePnlPct": 263.46,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_nmcak5faj",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "atl-6818-feb",
+      "title": "Will the highest temperature in Atlanta be 68°F or higher on February 18?",
+      "city": "atlanta",
+      "forecastDate": "2026-02-18",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 2,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 68,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.64,
+      "tradePnlPct": 31.88,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_hyxs481jx",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "atl-7017-feb",
+      "title": "Will the highest temperature in Atlanta be between 70-71°F on February 17?",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 2,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 69,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "No",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.37,
+      "tradePnlPct": 18.35,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_709wc8wls",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "atl-6818-feb-no",
+      "title": "Will the highest temperature in Atlanta be 68°F or higher on February 18?",
+      "city": "atlanta",
+      "forecastDate": "2026-02-18",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 2.04,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 68,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -1.17,
+      "tradePnlPct": -58.32,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_18i9pobh4",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "atl-7017-feb-yes",
+      "title": "Will the highest temperature in Atlanta be between 70-71°F on February 17?",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 2,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 69,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "No",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -1.67,
+      "tradePnlPct": -83.33,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_ywldjsg3k",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "atl-6817-feb-no",
+      "title": "Will the highest temperature in Atlanta be between 68-69°F on February 17?",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 2,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 68.5,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -1.85,
+      "tradePnlPct": -92.57,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_33umobzun",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "atl-7217-feb",
+      "title": "Will the highest temperature in Atlanta be 72°F or higher on February 17?",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 1,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 71,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "No",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -0.96,
+      "tradePnlPct": -96.2,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_e8pzywhf8",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "chi-5417-feb",
+      "title": "Will the highest temperature in Chicago be 54°F or higher on February 17?",
+      "city": "chicago",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 2,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-17T22:05:55.742Z",
+        "actualTemp": 54,
+        "actualTempSource": "imputed-from-winner",
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -2,
+      "tradePnlPct": -99.91,
+      "source": "bankr-import",
+      "id": "rec_1771365955742_k2bbmjcz5",
+      "createdAt": "2026-02-17T22:05:55.742Z"
+    },
+    {
+      "marketId": "atlanta-2026-02-17-68°F+",
+      "title": "atlanta 68°F+ 2026-02-17",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-18T20:57:21.081Z",
+        "actualTemp": null,
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 5.69,
+      "tradePnlPct": 284.62,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771448241081_kwgn1niy7",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "atlanta-2026-02-18-68°F+",
+      "title": "atlanta 68°F+ 2026-02-18",
+      "city": "atlanta",
+      "forecastDate": "2026-02-18",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-18T20:57:21.081Z",
+        "actualTemp": null,
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.9,
+      "tradePnlPct": 44.85,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771448241081_146k3bk6d",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "atlanta-2026-02-17-68-69°F",
+      "title": "atlanta 68-69°F 2026-02-17",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-18T20:57:21.081Z",
+        "actualTemp": null,
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -2,
+      "tradePnlPct": -100,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771448241081_kvc0unxzs",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "atlanta-2026-02-17-70-71°F",
+      "title": "atlanta 70-71°F 2026-02-17",
+      "city": "atlanta",
+      "forecastDate": "2026-02-17",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-18T20:57:21.081Z",
+        "actualTemp": null,
+        "winningOutcome": "No",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.53,
+      "tradePnlPct": 26.58,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771448241081_9k78w3n23",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "chicago-2026-02-19-40-41°F",
+      "title": "chicago 40-41°F 2026-02-19",
+      "city": "chicago",
+      "forecastDate": "2026-02-19",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-18T20:57:21.081Z",
+        "actualTemp": null,
+        "winningOutcome": "Yes",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 1.87,
+      "tradePnlPct": 93.33,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771448241081_s44i2bz44",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "chicago-2026-02-19-70-71°F",
+      "title": "chicago 70-71°F 2026-02-19",
+      "city": "chicago",
+      "forecastDate": "2026-02-19",
+      "marketResolved": false,
+      "marketClosed": false,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": null,
+        "actualTemp": null,
+        "winningOutcome": null,
+        "manuallyResolved": false
+      },
+      "result": "LOSS",
+      "tradePnl": -0.2,
+      "tradePnlPct": -10.13,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771448241081_27k8lv85a",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "seattle-2026-02-28-precip",
+      "title": "seattle precip 2026-02-28",
+      "city": "seattle",
+      "forecastDate": "2026-02-28",
+      "marketResolved": false,
+      "marketClosed": false,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": null,
+        "actualTemp": null,
+        "winningOutcome": null,
+        "manuallyResolved": false
+      },
+      "result": "WIN",
+      "tradePnl": 32.07,
+      "tradePnlPct": 80.19,
+      "source": "bankr-import",
+      "type": "precipitation",
+      "id": "rec_1771448241081_mmuzdx6s0",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "new york-2026-02-28-precip",
+      "title": "new york precip 2026-02-28",
+      "city": "new york",
+      "forecastDate": "2026-02-28",
+      "marketResolved": false,
+      "marketClosed": false,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "open-meteo"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": null,
+        "actualTemp": null,
+        "winningOutcome": null,
+        "manuallyResolved": false
+      },
+      "result": "WIN",
+      "tradePnl": 12.71,
+      "tradePnlPct": 62.75,
+      "source": "bankr-import",
+      "type": "precipitation",
+      "id": "rec_1771448241081_hr60uolt3",
+      "createdAt": "2026-02-18T20:57:21.081Z"
+    },
+    {
+      "marketId": "atlanta-2026-02-22-5657F",
+      "title": "atlanta 56-57°F 2026-02-22",
+      "city": "atlanta",
+      "forecastDate": "2026-02-22",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 2.0007099999999998,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.9,
+      "tradePnlPct": 44.9,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_92pfonc02",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-21C",
+      "title": "wellington 21°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 2.9993990000000004,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "YES",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 3.11,
+      "tradePnlPct": 103.7,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_jqu7fn3fn",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-21C",
+      "title": "wellington 21°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 3.0016000000000003,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "YES",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -3,
+      "tradePnlPct": -100,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_ney5uftfe",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-20C",
+      "title": "wellington 20°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 7.81302,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 2.04,
+      "tradePnlPct": 26.1,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_k65krqr0t",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-20C",
+      "title": "wellington 20°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 5.268503000000001,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -5.27,
+      "tradePnlPct": -100,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_qo20uv369",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-19C",
+      "title": "wellington 19°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 6.002102000000001,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.98,
+      "tradePnlPct": 16.3,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_qujqqo2zs",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-19C",
+      "title": "wellington 19°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 5.997304,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -6,
+      "tradePnlPct": -100,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_ona6i14g0",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-18C",
+      "title": "wellington 18°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 3.002,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.16,
+      "tradePnlPct": 5.26,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_nlwuvtmfg",
+      "createdAt": "2026-02-23T22:11:23.336Z"
+    },
+    {
+      "marketId": "wellington-2026-02-23-18C",
+      "title": "wellington 18°C 2026-02-23",
+      "city": "wellington",
+      "forecastDate": "2026-02-23",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 2.999244,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.336Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -3,
+      "tradePnlPct": -100,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683336_o1x029jtb",
+      "createdAt": "2026-02-23T22:11:23.337Z"
+    },
+    {
+      "marketId": "miami-2026-02-22-8687F",
+      "title": "miami 86-87°F 2026-02-22",
+      "city": "miami",
+      "forecastDate": "2026-02-22",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 2.0021999999999998,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.337Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.82,
+      "tradePnlPct": 40.8,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683337_ko85s5qh6",
+      "createdAt": "2026-02-23T22:11:23.337Z"
+    },
+    {
+      "marketId": "miami-2026-02-22-8687F",
+      "title": "miami 86-87°F 2026-02-22",
+      "city": "miami",
+      "forecastDate": "2026-02-22",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 2.0017739999999997,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.337Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -2,
+      "tradePnlPct": -100,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683337_npsn4owz9",
+      "createdAt": "2026-02-23T22:11:23.337Z"
+    },
+    {
+      "marketId": "chicago-2026-02-22-3233F",
+      "title": "chicago 32-33°F 2026-02-22",
+      "city": "chicago",
+      "forecastDate": "2026-02-22",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 2.0025,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.337Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "tradePnl": 0.67,
+      "tradePnlPct": 33.3,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683337_9g0738fbf",
+      "createdAt": "2026-02-23T22:11:23.337Z"
+    },
+    {
+      "marketId": "chicago-2026-02-22-3233F",
+      "title": "chicago 32-33°F 2026-02-22",
+      "city": "chicago",
+      "forecastDate": "2026-02-22",
+      "marketResolved": true,
+      "marketClosed": true,
+      "forecast": {
+        "predictedTemp": null,
+        "confidence": 0.8,
+        "source": "bankr-import"
+      },
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 1.9986400000000002,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-23T22:11:23.337Z",
+        "actualTemp": null,
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "LOSS",
+      "tradePnl": -2,
+      "tradePnlPct": -100,
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1771884683337_z1p4vhmnm",
+      "createdAt": "2026-02-23T22:11:23.337Z"
+    },
+    {
+      "marketId": "chi-3637f-2026-02-26",
+      "title": "chicago 36-37°f 2026-02-26",
+      "city": "chicago",
+      "forecastDate": "2026-02-26",
+      "marketResolved": true,
+      "marketClosed": true,
+      "trade": {
+        "action": "BUY NO",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-26T22:08:25.076Z",
+        "winningOutcome": "NO",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1772143705076_zeex4o2g8",
+      "createdAt": "2026-02-26T22:08:25.076Z"
+    },
+    {
+      "marketId": "wel-22corhigher-2026-02-26",
+      "title": "wellington 22°c or higher 2026-02-26",
+      "city": "wellington",
+      "forecastDate": "2026-02-26",
+      "marketResolved": true,
+      "marketClosed": true,
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-26T22:08:25.080Z",
+        "winningOutcome": "YES",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1772143705080_ilxel245u",
+      "createdAt": "2026-02-26T22:08:25.080Z"
+    },
+    {
+      "marketId": "chi-3637f-2026-02-26",
+      "title": "chicago 36-37°f 2026-02-26",
+      "city": "chicago",
+      "forecastDate": "2026-02-26",
+      "marketResolved": true,
+      "marketClosed": true,
+      "trade": {
+        "action": "BUY YES",
+        "sizeUSD": 0,
+        "edgePercent": null
+      },
+      "outcome": {
+        "resolvedAt": "2026-02-26T22:08:25.080Z",
+        "winningOutcome": "YES",
+        "manuallyResolved": true
+      },
+      "result": "WIN",
+      "source": "bankr-import",
+      "type": "temperature",
+      "id": "rec_1772143705080_p5kj9al8x",
+      "createdAt": "2026-02-26T22:08:25.080Z"
+    }
+  ],
+  "lastUpdated": "2026-02-27T15:58:06.418Z"
+}

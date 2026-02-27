@@ -1,0 +1,62 @@
+{
+  "trades": [
+    {
+      "marketId": "1368911",
+      "marketTitle": "Buenos Aires 28°C Feb 14",
+      "action": "BUY NO",
+      "sizeUSD": 5,
+      "edgePercent": 26,
+      "confidencePercent": 86,
+      "status": "filled",
+      "source": "auto",
+      "timestamp": "2026-02-13T08:26:00.304Z"
+    },
+    {
+      "marketId": "1369020",
+      "marketTitle": "Chicago 48-49°F Feb 14",
+      "action": "BUY NO",
+      "sizeUSD": 5,
+      "edgePercent": 32,
+      "confidencePercent": 83,
+      "status": "filled",
+      "source": "auto",
+      "timestamp": "2026-02-13T09:51:03.235Z"
+    },
+    {
+      "marketId": "1368984",
+      "marketTitle": "NYC 44-45°F Feb 14",
+      "action": "BUY NO",
+      "sizeUSD": 5,
+      "edgePercent": 32,
+      "confidencePercent": 92,
+      "status": "filled",
+      "source": "auto",
+      "timestamp": "2026-02-13T12:11:40.121Z"
+    },
+    {
+      "marketId": "1368984",
+      "marketTitle": "NYC 44-45°F Feb 14",
+      "action": "EXIT",
+      "sizeUSD": 5,
+      "edgePercent": 39,
+      "confidencePercent": null,
+      "status": "closed",
+      "source": "auto-exit",
+      "reason": "Exited due to SL: -10.4% < -10%",
+      "pnlPercent": -10.447761194029844,
+      "timestamp": "2026-02-13T13:07:21.397Z"
+    },
+    {
+      "marketId": "1368984",
+      "marketTitle": "NYC 44-45°F Feb 14",
+      "action": "BUY NO",
+      "sizeUSD": 5,
+      "edgePercent": 38,
+      "confidencePercent": 92,
+      "status": "filled",
+      "source": "auto",
+      "timestamp": "2026-02-13T14:02:19.591Z"
+    }
+  ],
+  "startDate": "2026-02-10"
+}

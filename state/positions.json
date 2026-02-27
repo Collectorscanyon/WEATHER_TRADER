@@ -1,0 +1,28 @@
+{
+  "positions": [
+    {
+      "marketId": "1368984",
+      "marketTitle": "NYC 44-45°F Feb 14",
+      "action": "BUY NO",
+      "sizeUSD": 5,
+      "edgePercent": 32,
+      "confidencePercent": 92,
+      "entryYesProb": 0.33,
+      "status": "closed",
+      "source": "auto",
+      "timestamp": "2026-02-13T12:11:40.121Z",
+      "closedAt": "2026-02-13T13:07:21.397Z",
+      "exitReason": "Exited due to SL: -10.4% < -10%",
+      "pnlPercent": -10.447761194029844
+    }
+  ],
+  "summary": {
+    "totalDeployed": 0,
+    "totalRealizedPnL": 0,
+    "totalUnrealizedPnL": 0,
+    "totalReturnPercent": 0,
+    "bankrollRemaining": 200,
+    "lastUpdated": "2026-02-16T06:12:18.728Z",
+    "bankrollBase": 200
+  }
+}
