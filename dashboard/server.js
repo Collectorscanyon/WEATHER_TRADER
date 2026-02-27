@@ -1004,6 +1004,71 @@ async function reconcileExposureWithBankr() {
   }
 }
 
+// P1 FIX: Clear stuck positions function
+async function clearStuckPositions() {
+  addRationale('=== STARTING STUCK POSITION CLEAR ===');
+  const allPositions = loadPositions();
+  const positions = allPositions.positions || [];
+  
+  const stuckStates = ['exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'];
+  const stuckPositions = positions.filter(p => stuckStates.includes(String(p.status || '').toLowerCase()));
+  
+  if (stuckPositions.length === 0) {
+    addRationale('No stuck positions found.');
+    return { cleared: 0, errors: 0 };
+  }
+  
+  addRationale(`Found ${stuckPositions.length} stuck position(s) to verify...`);
+  
+  let cleared = 0;
+  let errors = 0;
+  
+  for (const pos of stuckPositions) {
+    addRationale(`Verifying stuck position: ${pos.marketTitle || pos.marketId} (${pos.status})`);
+    
+    const prompt = `Is market ID ${pos.marketId} currently open or closed? Reply EXACTLY: "OPEN" or "CLOSED"`;
+    const result = await runBankrPrompt(prompt, () => {}, { maxPolls: 4, pollMs: 15000, attempts: 2, backoffBaseMs: 15000 });
+    
+    if (!result.success) {
+      addRationale(`  ⚠️ Bankr query failed: ${result.error}`);
+      errors++;
+      continue;
+    }
+    
+    const response = result.response.toUpperCase();
+    if (response.includes('CLOSED')) {
+      pos.status = 'closed_verified';
+      pos.closedAt = new Date().toISOString();
+      pos.exitReason = pos.exitReason || 'Auto-cleared (verified closed)';
+      pos.verificationNote = 'Cleared via stuck position cleanup';
+      cleared++;
+      addRationale(`  ✅ Marked as closed_verified: ${pos.marketId}`);
+    } else if (response.includes('OPEN')) {
+      pos.status = 'open';
+      pos.exitReason = 'Reset for retry (exit failed)';
+      cleared++;
+      addRationale(`  🔄 Reset to open (will retry exit): ${pos.marketId}`);
+    } else {
+      addRationale(`  ⚠️ Unclear response: ${response.substring(0, 50)}`);
+      errors++;
+    }
+  }
+  
+  savePositions(allPositions);
+  
+  if (reconciliationState?.mismatches) {
+    const stillStuck = stuckPositions.filter(p => p.status !== 'closed_verified').map(p => p.marketId);
+    for (const id of stillStuck) {
+      delete reconciliationState.mismatches[id];
+    }
+    atomicWriteJson(RECON_FILE, reconciliationState);
+  }
+  
+  addRationale(`=== STUCK POSITION CLEAR COMPLETE: ${cleared} cleared, ${errors} errors ===`);
+  return { cleared, errors };
+}
+
+
 async function maybeAutoTrade() {
   if (!autoTradingEnabled) return;
   const scan = await runQuickEdge();
