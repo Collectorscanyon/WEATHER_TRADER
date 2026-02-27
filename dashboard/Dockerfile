@@ -5,5 +5,5 @@ RUN npm install --omit=dev
 COPY dashboard/package*.json ./dashboard/
 RUN cd dashboard && npm install --omit=dev
 COPY . .
-EXPOSE 8080
+EXPOSE 10000
 CMD ["node", "dashboard/server.js"]
