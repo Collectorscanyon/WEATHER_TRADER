@@ -6,39 +6,13 @@ const { spawn } = require('child_process');
 const axios = require('axios');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: true, quiet: true });
 
-const PORT = Number(process.env.DASHBOARD_PORT || process.env.PORT || 3000);
-const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
-const ROOT = path.resolve(process.cwd(), '..');
+const PORT = Number(process.env.DASHBOARD_PORT || 3000);
+const HOST = process.env.DASHBOARD_HOST || '127.0.0.1';
+const ROOT = path.join(__dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const LOGS_DIR = path.join(ROOT, 'logs');
 const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
-
-function resolveQuickEdgePath() {
-  const envPath = process.env.QUICK_EDGE_PATH;
-  // Check multiple possible locations for quick-edge.js
-  const candidates = [
-    envPath,
-    path.resolve(process.cwd(), 'quick-edge.js'),
-    path.resolve(process.cwd(), '..', 'quick-edge.js'),
-    path.resolve(__dirname, '..', 'quick-edge.js'),
-    path.resolve(__dirname, 'quick-edge.js'),
-    '/app/quick-edge.js',
-    '/opt/render/project/src/quick-edge.js'
-  ].filter(Boolean);
-
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) {
-        console.log(`[QuickEdge] Found at: ${p}`);
-        return p;
-      }
-    } catch {}
-  }
-  console.log(`[QuickEdge] WARNING: Could not find quick-edge.js, tried:`, candidates);
-  return candidates[0] || '/app/quick-edge.js';
-}
-
-const QUICK_EDGE = resolveQuickEdgePath();
+const QUICK_EDGE = path.join(ROOT, 'quick-edge.js');
 const POSITIONS_FILE = path.join(STATE_DIR, 'positions.json');
 const TRADE_HISTORY_FILE = path.join(STATE_DIR, 'trade-history.json');
 const AUTO_STATE_FILE = path.join(STATE_DIR, 'auto-trader-state.json');
@@ -49,55 +23,23 @@ const MARKET_WATCH_FILE = path.join(STATE_DIR, 'market-watch.json');
 const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
 const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
-const SHADOW_LOG_FILE = path.join(STATE_DIR, 'shadow-log.jsonl');
-const SHADOW_MODE = String(process.env.SHADOW_MODE || 'false').toLowerCase() === 'true';
 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
-  minEdge: 8,
-  minConfidence: 65,
+  minEdge: 25,
+  minConfidence: 80,
   maxSpreadPct: 20,
   maxSlippagePct: 5,
-  minLiquidity: 150,
-  sizePct: 0.5,
-  maxPerTrade: 3,
+  minLiquidity: 500,
+  sizePct: 1,
+  maxPerTrade: 5,
   maxConcurrent: 6
 };
 
-// REALISTIC-A Feb 21, 2026 — shadow unlock
-const TIER_A = {
-  minFinalEdge: 8.0,
-  minConfidence: 65,
-  minLiq: 200,
-  minVol: 800,
-  maxModelStd: 6.0,
-  minHoursToClose: 4,
-  minSamples: 3
-};
-
-const TIER_B = {
-  minFinalEdge: 15.0,
-  minConfidence: 70,
-  minLiq: 150,
-  minVol: 150,
-  maxModelStd: 7.0,
-  minHoursToClose: 4,
-  minSamples: 1
-};
-
-const AUTO_TRADING_ENABLED_BY_DEFAULT = String(process.env.AUTO_TRADING_ENABLED || 'false').toLowerCase() === 'true';
-
-const LADDER_RULES = {
-  liqDivisor: 120,
-  liqCap: 2.2
-};
-
-let autoTradingEnabled = AUTO_TRADING_ENABLED_BY_DEFAULT;
+let autoTradingEnabled = false;
 let autoLoop = null;
 let exitLoop = null;
 let scanInFlight = false;
-const recentJobIds = new Set();
-const MAX_RECENT_JOBS = 50;
 let exitCheckInFlight = false;
 let lastScan = loadJson(LAST_SCAN_FILE, { timestamp: null, edges: [], allEdges: [], summary: {} });
 let edgeHistory = loadJson(EDGE_HISTORY_FILE, []);
@@ -138,12 +80,6 @@ function appendEvent(type, data = {}) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const event = { ts: new Date().toISOString(), type, ...data };
   fs.appendFileSync(EVENTS_FILE, JSON.stringify(event) + '\n');
-}
-
-function saveShadowTrade(data = {}) {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const row = { ts: new Date().toISOString(), ...data };
-  fs.appendFileSync(SHADOW_LOG_FILE, JSON.stringify(row) + '\n');
 }
 
 function saveMarketWatch() {
@@ -254,19 +190,19 @@ function getAdaptiveRules() {
   const avgQualifying = recent.length ? (recent.reduce((s, x) => s + Number(x.qualifyingCount || 0), 0) / recent.length) : 0;
 
   const rules = {
-    minEdge: TIER_A.minFinalEdge,
-    minConfidence: TIER_A.minConfidence,
-    regime: 'realistic-a'
+    minEdge: AUTO_RULES.minEdge,
+    minConfidence: AUTO_RULES.minConfidence,
+    regime: 'base'
   };
 
   if (avgQualifying < 0.8) {
-    rules.minEdge = Math.max(8, TIER_A.minFinalEdge - 1);
-    rules.minConfidence = Math.max(63, TIER_A.minConfidence - 2);
-    rules.regime = 'quiet-flex-a';
-  } else if (avgQualifying > 4.0) {
-    rules.minEdge = TIER_A.minFinalEdge + 2;
-    rules.minConfidence = TIER_A.minConfidence + 3;
-    rules.regime = 'busy-tight-a';
+    rules.minEdge = Math.max(22, AUTO_RULES.minEdge - 3);
+    rules.minConfidence = Math.max(78, AUTO_RULES.minConfidence - 2);
+    rules.regime = 'quiet-flex';
+  } else if (avgQualifying > 2.5) {
+    rules.minEdge = AUTO_RULES.minEdge + 2;
+    rules.minConfidence = AUTO_RULES.minConfidence + 2;
+    rules.regime = 'busy-tight';
   }
 
   return rules;
@@ -388,6 +324,27 @@ function recordPosition({ marketId, marketTitle, side, sizeUSD, edgePercent, con
 function parseWalletBalance() {
   const state = loadAutoState();
   return Number(state.walletBalanceUsd || 1000);
+}
+
+// Check actual Bankr balance before trading
+async function getBankrRealBalance() {
+  const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
+  const apiKey = rawKey.trim();
+  if (!apiKey || !apiKey.startsWith('bk_')) return null;
+  const baseUrl = 'https://api.bankr.bot';
+  try {
+    const res = await axios.get(`${baseUrl}/agent/balance`, { headers: { 'x-api-key': apiKey }, timeout: 15000 });
+    const data = res.data;
+    if (data?.balance) return Number(data.balance);
+    if (data?.usdc !== undefined) return Number(data.usdc);
+    const txt = JSON.stringify(data);
+    const m = txt.match(/(\d+\.?\d*)\s*(?:USDC|usdc)/);
+    if (m) return Number(m[1]);
+    return null;
+  } catch (e) {
+    console.log('[Bankr] Balance check failed:', e.message);
+    return null;
+  }
 }
 
 function currentOpenPositions() {
@@ -518,7 +475,7 @@ async function executeExitViaBankr(position, reason, progressCb = () => {}) {
     direction: `BUY ${reverse}`
   };
 
-  return executeViaBankrWithRetries(promptEdge, Number(position.sizeUSD || 1), progressCb);
+  return executeViaBankr(promptEdge, Number(position.sizeUSD || 1), progressCb);
 }
 
 async function checkExits() {
@@ -693,17 +650,15 @@ function broadcast(type, data) {
 }
 
 async function runQuickEdge() {
-  console.log('[SCAN] runQuickEdge called, scanInFlight=', scanInFlight);
   if (scanInFlight) return { success: false, error: 'Scan already running' };
   scanInFlight = true;
   addRationale('Scan started (dynamic >12h temperature markets).');
-  console.log('[SCAN] Starting quick-edge subprocess...');
 
   return await new Promise((resolve) => {
-    const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT });
+    const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } });
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), 420000);
+    const timer = setTimeout(() => { addRationale('Scan timeout (600s) — killing child process.'); child.kill('SIGTERM'); setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000); }, 600000);
 
     child.stdout.on('data', d => stdout += d.toString());
     child.stderr.on('data', d => stderr += d.toString());
@@ -711,10 +666,10 @@ async function runQuickEdge() {
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       scanInFlight = false;
-      if (code !== 0) {
-        const errText = stderr || `exit ${code}${signal ? ` signal ${signal}` : ''}`;
-        addRationale(`Scan failed: ${errText}`);
-        return resolve({ success: false, error: errText, output: stdout });
+      if (code !== 0 || signal) {
+        const reason = signal ? `killed by ${signal} (likely OOM or timeout)` : (stderr.slice(0, 200) || `exit ${code}`);
+        addRationale(`Scan failed: ${reason}`);
+        return resolve({ success: false, error: reason, output: stdout });
       }
       try {
         const data = JSON.parse(stdout);
@@ -777,175 +732,23 @@ function pickAmount(walletBalance) {
   return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
 }
 
-function getLiquidityFactor(liquidity) {
-  const liq = Math.max(0, Number(liquidity || 0));
-  if (!liq) return 0;
-  return Math.min(LADDER_RULES.liqCap, Math.sqrt(liq / LADDER_RULES.liqDivisor));
-}
-
-function getConfidenceScore(modelStd) {
-  const std = Number(modelStd || 999);
-  if (std <= 3.0) return 1.3;
-  if (std <= 5.0) return 1.0;
-  return 0.6;
-}
-
-function isJobDuplicate(jobId) {
-  if (recentJobIds.has(jobId)) return true;
-  recentJobIds.add(jobId);
-  if (recentJobIds.size > MAX_RECENT_JOBS) {
-    const oldest = recentJobIds.values().next().value;
-    if (oldest) recentJobIds.delete(oldest);
-  }
-  return false;
-}
-
-function computeFinalEdgePct(ensembleProb, marketProb, liquidity, modelStd) {
-  const rawEdge = Number(ensembleProb || 0) - Number(marketProb || 0); // percentage points
-  const liqFactor = getLiquidityFactor(liquidity);
-  const confScore = getConfidenceScore(modelStd);
-  const dynamicEdge = rawEdge * liqFactor * confScore;
-  return {
-    rawEdge,
-    liqFactor,
-    confScore,
-    finalEdgePct: dynamicEdge
-  };
-}
-
-function qualifiesTier({
-  tier,
-  finalEdgePct,
-  confidence,
-  liquidityRef,
-  volumeRef,
-  hoursToClose,
-  modelStd,
-  modelSamples
-}) {
-  return Math.abs(Number(finalEdgePct || 0)) >= Number(tier.minFinalEdge || 0)
-    && Number(confidence || 0) >= Number(tier.minConfidence || 0)
-    && Number(liquidityRef || 0) >= Number(tier.minLiq || 0)
-    && Number(volumeRef || 0) >= Number(tier.minVol || 0)
-    && Number(hoursToClose || 0) >= Number(tier.minHoursToClose || 0)
-    && Number(modelStd || 999) <= Number(tier.maxModelStd || 999)
-    && Number(modelSamples || 0) >= Number(tier.minSamples || 0);
-}
-
-function parseClobTokenIds(raw) {
-  if (!raw) return [];
-  if (Array.isArray(raw)) return raw.map(String);
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.map(String);
-    } catch {}
-    return raw.split(',').map(s => s.trim()).filter(Boolean);
-  }
-  return [];
-}
-
-async function fetchLiveMarketMetrics(marketId) {
-  try {
-    const marketRes = await axios.get(`https://gamma-api.polymarket.com/markets/${marketId}`, { timeout: 12000 });
-    const m = marketRes.data || {};
-    const tokenIds = parseClobTokenIds(m.clobTokenIds);
-    const yesToken = tokenIds[0];
-    if (!yesToken) return { success: false, error: 'Missing CLOB token IDs' };
-
-    const [priceRes, bookRes] = await Promise.all([
-      axios.get(`https://clob.polymarket.com/price?token_id=${encodeURIComponent(yesToken)}&side=BUY`, { timeout: 12000 }),
-      axios.get(`https://clob.polymarket.com/book?token_id=${encodeURIComponent(yesToken)}`, { timeout: 12000 })
-    ]);
-
-    const marketProb = Number(priceRes.data?.price || 0);
-    const bids = Array.isArray(bookRes.data?.bids) ? bookRes.data.bids : [];
-    const asks = Array.isArray(bookRes.data?.asks) ? bookRes.data.asks : [];
-
-    const nearBids = bids.filter(b => Number(b.price || 0) >= Math.max(0, marketProb - 0.05));
-    const nearAsks = asks.filter(a => Number(a.price || 1) <= Math.min(1, marketProb + 0.05));
-    const depthShares = [...nearBids, ...nearAsks].reduce((acc, r) => acc + Number(r.size || 0), 0);
-    const depthUsdApprox = depthShares * 100; // rough $ notional proxy (1 share ~= $1 payout)
-
-    const end = new Date(m.endDate || m.end || m.resolutionDate || Date.now());
-    const hoursToClose = Math.max(0, (end.getTime() - Date.now()) / 3600000);
-
-    return {
-      success: true,
-      marketProb,
-      yesToken,
-      depthUsdApprox,
-      liquidityNum: Number(m.liquidityNum || m.liquidity || 0),
-      volumeNum: Number(m.volumeNum || m.volume || 0),
-      hoursToClose,
-      question: m.question || ''
-    };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-}
-
-function isExecutionResponseConfirmed(responseText = '') {
-  const t = String(responseText || '').toLowerCase();
-  if (!t) return false;
-
-  const needsInput = [
-    'would you like',
-    'which side',
-    'couldn\'t find',
-    'cannot find',
-    'can\'t find',
-    'need more',
-    'please confirm',
-    'clarify'
-  ];
-  if (needsInput.some(k => t.includes(k))) return false;
-
-  const successHints = ['just placed', 'bought', 'sold', 'matched', 'order placed', 'bet placed', 'transaction hash'];
-  return successHints.some(k => t.includes(k));
-}
-
-async function cancelBankrJob(jobId) {
-  const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
-  const apiKey = rawKey.trim();
-  if (!apiKey || !jobId) return { success: false, error: 'Missing api key or jobId' };
-  const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
-  const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
-
-  const attempts = [
-    () => axios.post(`${baseUrl}/agent/job/${jobId}/cancel`, {}, { headers: { 'x-api-key': apiKey }, timeout: 15000 }),
-    () => axios.post(`${baseUrl}/agent/job/${jobId}/abort`, {}, { headers: { 'x-api-key': apiKey }, timeout: 15000 }),
-    () => axios.delete(`${baseUrl}/agent/job/${jobId}`, { headers: { 'x-api-key': apiKey }, timeout: 15000 })
-  ];
-
-  for (const fn of attempts) {
-    try {
-      const r = await fn();
-      return { success: true, raw: r.data || null };
-    } catch {}
-  }
-  return { success: false, error: 'Cancel endpoint not accepted by provider' };
-}
-
-async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}) {
+async function executeViaBankr(edge, amount, progressCb = () => {}) {
   try {
     const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
-    console.log('[Bankr] Execute, key prefix:', rawKey.substring(0, 15), 'full length:', rawKey.length);
     const apiKey = rawKey.trim();
     if (!apiKey || apiKey === 'your-bankr-api-key-here' || !apiKey.startsWith('bk_')) {
       return { success: false, error: 'Invalid/missing Bankr API key in environment' };
     }
 
-    const baseUrlRaw = process.env.BANKRBOT_API_URL || process.env.BANKR_API_URL || 'https://api.bankr.bot';
+    const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
     const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
-    console.log('[Bankr] Execute using baseUrl:', baseUrl);
 
     const side = edge.direction.includes('YES') ? 'YES' : 'NO';
-    const prompt = `Buy ${side} on Polymarket market ${edge.id} for $${amount}. Market: ${edge.market}`;
+    const prompt = `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${edge.id}).`;
 
     progressCb({ phase: 'submit', message: 'Submitting job to Bankr...' });
     const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
-      headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
     });
 
     if (!submit.data?.success || !submit.data?.jobId) {
@@ -953,13 +756,6 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
     }
 
     const jobId = submit.data.jobId;
-    
-    // Skip if this job was recently submitted (dedup)
-    if (isJobDuplicate(jobId)) {
-      console.log(`[Bankr] Skipping duplicate job ${jobId}`);
-      return { success: false, error: 'Duplicate job submission prevented', jobId };
-    }
-    
     const autoState = loadAutoState();
     autoState.pendingJobs = autoState.pendingJobs || {};
     autoState.pendingJobs[jobId] = {
@@ -975,50 +771,26 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
     appendEvent('TRADE_SUBMITTED', { jobId, marketId: edge.id, market: edge.market, direction: edge.direction, amount });
     progressCb({ phase: 'submitted', jobId, message: `Bankr job submitted: ${jobId}` });
 
-    const maxPolls = 30; // up to ~30 minutes (increased from 15)
-    const startTime = Date.now();
-    console.log(`[Bankr] Job ${jobId} - starting poll (max ${maxPolls} attempts, ~${Math.round(maxPolls*60/60)}min timeout)`);
-    
+    const maxPolls = 30;
+    const pollInterval = 10000; // 10s per poll, ~5min total
     for (let i = 0; i < maxPolls; i++) {
-      const elapsedSec = Math.round((Date.now() - startTime) / 1000);
-      const msg = `Bankr job ${jobId} still pending — attempt ${i + 1}/${maxPolls} (${elapsedSec}s elapsed)`;
-      console.log(`[Bankr] ${msg}`);
-      progressCb({ phase: 'polling', jobId, attempt: i + 1, maxAttempts: maxPolls, elapsedSec, message: msg });
-
-      if (typeof control.isCancelled === 'function' && control.isCancelled()) {
-        const cancelRes = await cancelBankrJob(jobId);
-        const st = loadAutoState();
-        if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
-        appendEvent('TRADE_CANCEL_REQUESTED', { jobId, marketId: edge.id, cancelSuccess: cancelRes.success, cancelError: cancelRes.error || null });
-        return { success: false, cancelled: true, jobId, error: cancelRes.success ? 'Cancelled by user' : `Cancel requested (provider uncertain): ${cancelRes.error}` };
-      }
-
-      await new Promise(r => setTimeout(r, 60000)); // poll once per minute
+      await new Promise(r => setTimeout(r, pollInterval));
+      progressCb({ phase: 'polling', jobId, attempt: i + 1, message: `Polling Bankr job (${i + 1}/${maxPolls})...` });
 
       const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-        headers: { 'x-api-key': apiKey }, timeout: 15000
+        headers: { 'X-API-Key': apiKey }, timeout: 15000
       });
 
       const status = poll.data?.status;
-      const statusMsg = poll.data?.statusUpdates?.[poll.data?.statusUpdates?.length - 1]?.message || 'no details';
-      console.log(`[Bankr] Job ${jobId} status: ${status}`, { attempt: i + 1, elapsedSec, statusDetails: statusMsg });
-      progressCb({ phase: 'status', jobId, status, statusDetails: statusMsg, response: poll.data?.response || null });
+      progressCb({ phase: 'status', jobId, status, response: poll.data?.response || null });
 
       if (status === 'completed') {
-        const responseText = String(poll.data?.response || '');
-        const confirmed = isExecutionResponseConfirmed(responseText);
-        console.log(`[Bankr] Job ${jobId} completed`, { elapsedSec, confirmed, response: responseText.slice(0, 200) });
         const st = loadAutoState();
         if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
-        if (!confirmed) {
-          appendEvent('TRADE_UNCONFIRMED', { jobId, elapsedSec, response: responseText.slice(0, 500) });
-          return { success: false, jobId, unconfirmed: true, error: 'Execution unconfirmed (Bankr completed but did not confirm fill)', response: responseText, elapsedSec };
-        }
-        appendEvent('TRADE_FILLED', { jobId, status, elapsedSec });
-        return { success: true, jobId, response: poll.data.response, elapsedSec, confirmed: true };
+        appendEvent('TRADE_FILLED', { jobId, status });
+        return { success: true, jobId, response: poll.data.response };
       }
       if (status === 'failed' || status === 'cancelled') {
-        console.log(`[Bankr] Job ${jobId} ${status}`, { error: poll.data.error, response: poll.data.response });
         const st = loadAutoState();
         if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
         appendEvent('TRADE_FAILED', { jobId, status, error: poll.data.error || status });
@@ -1026,128 +798,12 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, control = {}
       }
     }
 
-    const totalElapsed = Math.round((Date.now() - startTime) / 1000);
-    console.log(`[Bankr] Job ${jobId} timed out after ${totalElapsed}s (${maxPolls} attempts)`);
-    return { success: false, error: `Bankr job poll timeout (~${Math.round(totalElapsed/60)}m at 60s polling interval)` };
+    return { success: false, error: 'Bankr job poll timeout (~5min at 10s polling interval)' };
   } catch (err) {
     const status = err?.response?.status;
     const detail = err?.response?.data || err.message;
     return { success: false, error: `Bankr request error${status ? ` (${status})` : ''}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` };
   }
-}
-
-async function executeViaBankrWithRetries(edge, amount, progressCb = () => {}, control = {}, opts = {}) {
-  const maxAttempts = Number(opts.maxAttempts || 3);
-  const delays = [2000, 8000, 16000];
-  let last = { success: false, error: 'Unknown execution failure' };
-
-  for (let i = 0; i < maxAttempts; i++) {
-    const attempt = i + 1;
-    progressCb({ phase: 'attempt', attempt, message: `Execution attempt ${attempt}/${maxAttempts}` });
-
-    const result = await executeViaBankr(edge, amount, (u) => {
-      progressCb({ ...u, attempt, maxAttempts });
-    }, control);
-
-    if (result.success) return { ...result, attempt };
-
-    last = result;
-    const retryable = result.unconfirmed || /timeout|429|502|503|504|402/i.test(String(result.error || ''));
-    if (!retryable || attempt >= maxAttempts) break;
-
-    const waitMs = delays[Math.min(i, delays.length - 1)] || 16000;
-    progressCb({ phase: 'retry_backoff', attempt, message: `Retrying in ${Math.round(waitMs / 1000)}s...`, error: result.error });
-    await new Promise(r => setTimeout(r, waitMs));
-  }
-
-  return { ...last, attemptsTried: maxAttempts };
-}
-
-function tryParseJsonFromText(text) {
-  if (!text) return null;
-  const s = String(text);
-  // Try direct JSON first
-  try { return JSON.parse(s); } catch {}
-  // Try to extract first JSON array/object block
-  const startObj = s.indexOf('{');
-  const startArr = s.indexOf('[');
-  const start = (startArr !== -1 && (startArr < startObj || startObj === -1)) ? startArr : startObj;
-  if (start === -1) return null;
-  for (let end = s.length; end > start; end--) {
-    const chunk = s.slice(start, end);
-    try { return JSON.parse(chunk); } catch {}
-  }
-  return null;
-}
-
-async function loadPositionsFromBankr(progressCb = () => {}) {
-  // Debug: Log what key is being used
-  const bankrBotKey = process.env.BANKRBOT_API_KEY || 'NOT_SET';
-  const bankrKey = process.env.BANKR_API_KEY || 'NOT_SET';
-  console.log('[Bankr] Env vars - BANKRBOT_API_KEY:', bankrBotKey.substring(0, 15), '| BANKR_API_KEY:', bankrKey.substring(0, 15));
-  const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
-  console.log('[Bankr] Loading positions, key prefix:', rawKey.substring(0, 15), 'full length:', rawKey.length);
-  
-  const prompt = [
-    'Return ONLY machine-parseable data. No prose.',
-    '',
-    'Task: list ALL currently OPEN Polymarket positions in this wallet (any category).',
-    'If you can identify weather/temperature positions, include them; otherwise include everything and we will filter.',
-    '',
-    'Output format (strict):',
-    'OPEN_POSITIONS_JSON:',
-    '{"positions":[',
-    '  {"marketId":"<id>","marketTitle":"<string>","side":"YES|NO|BUY YES|BUY NO",',
-    '   "sizeUSD":<number>,"shares":<number|null>,"avgEntryPrice":<number 0-1|null>,"currentPrice":<number 0-1|null>,',
-    '   "pnlUsd":<number|null>,"pnlPercent":<number|null>}',
-    ']}',
-    '',
-    'Rules:',
-    '- If you cannot compute pnl or prices, set them to null.',
-    '- sizeUSD should be the current notional exposure in USD if available; otherwise estimate.',
-    '- Do not include closed positions.',
-    '- End with the JSON object only after the OPEN_POSITIONS_JSON: label.'
-  ].join('\n');
-
-  const r = await runBankrPrompt(prompt, progressCb, { attempts: 2, maxPolls: 12, pollMs: 60000, backoffBaseMs: 1500 });
-  if (!r.success) return r;
-
-  const rawText = String(r.response || r.text || r.output || r.result || '');
-  const afterLabel = rawText.includes('OPEN_POSITIONS_JSON:') ? rawText.split('OPEN_POSITIONS_JSON:').slice(1).join('OPEN_POSITIONS_JSON:') : rawText;
-  const parsed = tryParseJsonFromText(afterLabel);
-  const positions = parsed?.positions || (Array.isArray(parsed) ? parsed : []);
-  const cleaned = Array.isArray(positions) ? positions
-    .filter(p => p && (p.marketId || p.id || p.conditionId))
-    .map(p => {
-      const shares = (p.shares == null ? null : Number(p.shares));
-      let currentPrice = (p.currentPrice == null ? null : Number(p.currentPrice));
-      let sizeUSD = (p.sizeUSD == null ? null : Number(p.sizeUSD));
-      const avgEntryPrice = (p.avgEntryPrice == null ? null : Number(p.avgEntryPrice));
-
-      // Treat 0 as "unknown" when the position clearly exists
-      if (currentPrice === 0 && shares && shares > 0 && avgEntryPrice && avgEntryPrice > 0) currentPrice = null;
-      if (sizeUSD === 0 && shares && shares > 0) sizeUSD = null;
-
-      return {
-        marketId: String(p.conditionId || p.marketId || p.id),
-        conditionId: p.conditionId ? String(p.conditionId) : null,
-        gammaMarketId: p.gammaMarketId == null ? null : String(p.gammaMarketId),
-        marketTitle: p.marketTitle || p.title || p.market || null,
-        side: p.side || p.direction || null,
-        shares,
-        avgEntryPrice,
-        entryPrice: (p.entryPrice == null ? null : Number(p.entryPrice)),
-        currentPrice,
-        sizeUSD,
-        pnlUsd: (p.pnlUsd == null ? null : Number(p.pnlUsd)),
-        pnlPercent: (p.pnlPercent == null ? null : Number(p.pnlPercent)),
-        endDate: p.endDate || p.endsAt || p.end || null,
-        date: (p.endDate ? String(p.endDate).split('T')[0] : null)
-      };
-    })
-    : [];
-
-  return { success: true, positions: cleaned };
 }
 
 async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
@@ -1167,7 +823,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
     try {
       progressCb({ phase: 'submit', attempt, message: `Submitting Bankr verification query (attempt ${attempt}/${attempts})...` });
       const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
-        headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+        headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
       });
       if (!submit.data?.success || !submit.data?.jobId) {
         if (attempt === attempts) return { success: false, error: 'Bankr verification submit failed' };
@@ -1176,7 +832,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
         for (let i = 0; i < maxPolls; i++) {
           await new Promise(r => setTimeout(r, pollMs));
           const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-            headers: { 'x-api-key': apiKey }, timeout: 20000
+            headers: { 'X-API-Key': apiKey }, timeout: 20000
           });
           const status = poll.data?.status;
           progressCb({ phase: 'status', status, jobId, attempt, message: `Verification poll ${i + 1}/${maxPolls}: ${status}` });
@@ -1240,10 +896,10 @@ function extractMarketIds(text = '') {
     if (n) ids.add(String(n[1]));
   });
 
-  // last-resort fallback
-  if (!ids.size) {
-    (t.match(/\b\d{6,10}\b/g) || []).forEach(x => ids.add(String(x)));
-  }
+  // last-resort fallback — DISABLED: too aggressive, grabs random numbers and causes false mismatches
+  // if (!ids.size) {
+  //   (t.match(/\b\d{6,10}\b/g) || []).forEach(x => ids.add(String(x)));
+  // }
 
   const hasStructured = /OPEN_MARKET_IDS\s*:/i.test(t);
   const explicitNone = /OPEN_MARKET_IDS\s*:\s*NONE/i.test(t);
@@ -1251,7 +907,32 @@ function extractMarketIds(text = '') {
 }
 
 async function reconcileExposureWithBankr() {
-  const localPositions = (loadPositions().positions || []);
+  // Auto-expire stale positions (endDate passed over 6 hours ago)
+  const allPositions = loadPositions();
+  const now = new Date();
+  let staleCount = 0;
+  if (Array.isArray(allPositions.positions)) {
+    for (const p of allPositions.positions) {
+      if (!['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase())) continue;
+      // Check if market has expired (endDate in the past by >6 hours)
+      const endDate = p.endDate || p.marketEndDate;
+      if (endDate) {
+        const end = new Date(endDate);
+        if ((now - end) > 6 * 60 * 60 * 1000) {
+          p.status = 'expired';
+          p.closedAt = now.toISOString();
+          p.closeReason = 'auto-expired (market ended 6+ hours ago)';
+          staleCount++;
+        }
+      }
+    }
+    if (staleCount > 0) {
+      savePositions(allPositions);
+      addRationale(`Auto-expired ${staleCount} stale position(s) with past endDate.`);
+    }
+  }
+
+  const localPositions = (allPositions.positions || []);
   const localOpen = localPositions
     .filter(p => ['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase()))
     .map(p => String(p.marketId));
@@ -1323,186 +1004,67 @@ async function reconcileExposureWithBankr() {
 }
 
 async function maybeAutoTrade() {
-  const shadowOnly = SHADOW_MODE && !autoTradingEnabled;
-  if (!autoTradingEnabled && !shadowOnly) return;
-  console.log('[AUTO] Starting scan...');
-
+  if (!autoTradingEnabled) return;
   const scan = await runQuickEdge();
-  console.log('[AUTO] Scan done, success:', scan.success);
   if (!scan.success) return;
 
-  try {
-    console.log('[AUTO] Processing candidates...');
-    // Skip hanging reconcile for now - uncomment if needed
-    // console.log('[AUTO] Calling reconcileExposureWithBankr...');
-    // try { await reconcileExposureWithBankr(); console.log('[AUTO] Reconciliation done'); } catch (e) { console.log('[AUTO] Reconciliation error:', e.message); }
-    
-    console.log('[AUTO] Getting adaptive rules...');
+  try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   const adaptive = getAdaptiveRules();
-  console.log('[AUTO] Adaptive rules:', JSON.stringify(adaptive));
-  const allEdges = (lastScan.allEdges || lastScan.edges || []);
-  console.log('[AUTO] allEdges count:', allEdges.length);
-
-  const candidates = allEdges.filter(e =>
-    Number(e.edge || 0) >= Math.max(8, adaptive.minEdge - 2) &&
-    Number(e.overallConfidence || e.confidence || 0) >= Math.max(60, adaptive.minConfidence - 5)
+  const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
+    Number(e.edge) >= adaptive.minEdge &&
+    Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
+    goodPrice(e)
   );
-  console.log('[AUTO] Candidates after prefilter:', candidates.length);
 
   if (!candidates.length) {
-    addRationale(`Auto mode: no candidates passed prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)} (${adaptive.regime}).`);
-    console.log(`[DEBUG ${new Date().toISOString()}] PREFILTER_EMPTY | threshold_edge:${Math.max(8, adaptive.minEdge - 2)} | threshold_conf:${Math.max(60, adaptive.minConfidence - 5)} | regime:${adaptive.regime}`);
+    addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price gates (${adaptive.regime}).`);
     return;
   }
 
   const open = currentOpenPositions();
-  if (!shadowOnly && open >= AUTO_RULES.maxConcurrent) {
+  if (open >= AUTO_RULES.maxConcurrent) {
     addRationale(`Auto mode blocked: max concurrent positions reached (${open}/${AUTO_RULES.maxConcurrent}).`);
     return;
   }
 
   const wallet = parseWalletBalance();
-  const maxRun = shadowOnly ? 20 : Math.max(0, AUTO_RULES.maxConcurrent - open);
-  const toRun = candidates.slice(0, maxRun);
-  addRationale(`Auto regime: ${adaptive.regime} (prefilter ${Math.max(8, adaptive.minEdge - 2)}/${Math.max(60, adaptive.minConfidence - 5)}), candidates=${candidates.length}, running=${toRun.length}, shadowOnly=${shadowOnly}.`);
-  console.log(`[DEBUG ${new Date().toISOString()}] PREFILTER | total_all_edges:${allEdges.length} | candidates:${candidates.length} | running:${toRun.length} | regime:${adaptive.regime}`);
+  
+  // Check actual Bankr balance before trading
+  const realBalance = await getBankrRealBalance();
+  if (realBalance !== null && realBalance < 1) {
+    addRationale(`⚠️ Auto-trading PAUSED: Bankr balance $${realBalance.toFixed(2)} < $1 minimum. Need funding to resume.`);
+    return;
+  }
+  if (realBalance !== null) {
+    addRationale(`Bankr balance check: $${realBalance.toFixed(2)} (local: $${wallet.toFixed(2)})`);
+  }
+  
+  const toRun = candidates.slice(0, Math.max(0, AUTO_RULES.maxConcurrent - open));
+  addRationale(`Auto regime: ${adaptive.regime} (gates ${adaptive.minEdge}/${adaptive.minConfidence}), candidates=${candidates.length}.`);
 
-  console.log('[AUTO] Starting candidate loop, count:', toRun.length);
   for (const edge of toRun) {
-    console.log('[AUTO] Processing candidate:', edge.id, edge.city);
     const reentry = evaluateReentry(edge);
     if (!reentry.allow) {
       addRationale(`Auto skip re-entry: ${edge.market} | ${reentry.reason}`);
-      console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${Number(edge.edge || 0).toFixed(1)} | ens:${Number(edge.forecastProb || 0).toFixed(0)}% | mkt:${Number(edge.marketProb || 0).toFixed(0)}% | liq:$${Math.round(Number(edge.liquidity || 0))} | vol:$${Math.round(Number(edge.volume || 0))} | std:${Number(edge.modelStd || 999).toFixed(1)} | samples:${Number(edge.modelSamples || 0)} | hours:${Math.round(Number(edge.hoursToEnd || 0))} | qualifies_TIER_B:false | failing_checks:[reentry_block:${String(reentry.reason || '').replace(/\s+/g, '_')}] | ${String(edge.market || '').slice(0, 90)}`);
       continue;
     }
 
-    const live = await fetchLiveMarketMetrics(edge.id);
-    if (!live.success) {
-      addRationale(`Auto skip: ${edge.market} | live market fetch failed (${live.error}).`);
-      console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${Number(edge.edge || 0).toFixed(1)} | ens:${Number(edge.forecastProb || 0).toFixed(0)}% | mkt:${Number(edge.marketProb || 0).toFixed(0)}% | liq:$${Math.round(Number(edge.liquidity || 0))} | vol:$${Math.round(Number(edge.volume || 0))} | std:${Number(edge.modelStd || 999).toFixed(1)} | samples:${Number(edge.modelSamples || 0)} | hours:${Math.round(Number(edge.hoursToEnd || 0))} | qualifies_TIER_B:false | failing_checks:[live_fetch_failed:${String(live.error || '').replace(/\s+/g, '_')}] | ${String(edge.market || '').slice(0, 90)}`);
-      continue;
-    }
-
-    const ensembleProbPct = Number(edge.forecastProb || 0);
-    const marketProbPct = Number(live.marketProb || 0) * 100;
-    const liquidityRef = Math.max(Number(live.depthUsdApprox || 0), Number(live.liquidityNum || 0));
-    const volumeRef = Number(live.volumeNum || 0);
-    const modelStd = Number(edge.modelStd || 999);
-    const modelSamples = Number(edge.modelSamples || 0);
-    const confidencePct = Number(edge.overallConfidence || edge.confidence || 0);
-
-    const { rawEdge, liqFactor, confScore, finalEdgePct } = computeFinalEdgePct(ensembleProbPct, marketProbPct, liquidityRef, modelStd);
-    const dynamicDirection = finalEdgePct >= 0 ? 'BUY YES' : 'BUY NO';
-
-    // Debug: Log ALL candidates with full metrics
-    const tierA = qualifiesTier({
-      tier: TIER_A,
-      finalEdgePct,
-      confidence: confidencePct,
-      liquidityRef,
-      volumeRef,
-      hoursToClose: Number(live.hoursToClose || 0),
-      modelStd,
-      modelSamples
-    });
-
-    const tierB = !tierA && qualifiesTier({
-      tier: TIER_B,
-      finalEdgePct,
-      confidence: confidencePct,
-      liquidityRef,
-      volumeRef,
-      hoursToClose: Number(live.hoursToClose || 0),
-      modelStd,
-      modelSamples
-    });
-
-    // Build failing checks list
-    const failingChecks = [];
-    if (Math.abs(finalEdgePct) < TIER_B.minFinalEdge) failingChecks.push(`edge<${TIER_B.minFinalEdge}`);
-    if (confidencePct < TIER_B.minConfidence) failingChecks.push(`conf<${TIER_B.minConfidence}`);
-    if (liquidityRef < TIER_B.minLiq) failingChecks.push(`liq<${TIER_B.minLiq}`);
-    if (volumeRef < TIER_B.minVol) failingChecks.push(`vol<${TIER_B.minVol}`);
-    if (Number(live.hoursToClose || 0) < TIER_B.minHoursToClose) failingChecks.push(`hrs<${TIER_B.minHoursToClose}`);
-    if (modelStd > TIER_B.maxModelStd) failingChecks.push(`std>${TIER_B.maxModelStd}`);
-    if (modelSamples < TIER_B.minSamples) failingChecks.push(`samples<${TIER_B.minSamples}`);
-
-    console.log(`[DEBUG ${new Date().toISOString()}] CANDIDATE | ${edge.id} | ${edge.city || 'unknown'} | ${edge.date || '?'} | edge:${finalEdgePct.toFixed(1)} | ens:${ensembleProbPct.toFixed(0)}% | mkt:${marketProbPct.toFixed(0)}% | liq:$${Math.round(liquidityRef)} | vol:$${Math.round(volumeRef)} | std:${modelStd.toFixed(1)} | samples:${modelSamples} | hours:${Math.round(live.hoursToClose || 0)} | qualifies_TIER_B:${tierB ? 'true' : 'false'} | failing_checks:[${failingChecks.join(',')}] | ${String(edge.market || '').slice(0, 90)}`);
-
-    if (!tierA && !tierB) {
-      addRationale(`Auto skip: ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (raw ${rawEdge.toFixed(2)} * liq ${liqFactor.toFixed(2)} * conf ${confScore.toFixed(2)}) | conf ${confidencePct.toFixed(1)} | vol ${Math.round(volumeRef)} | liq ${Math.round(liquidityRef)} | hrs ${Math.round(live.hoursToClose || 0)} | std ${modelStd.toFixed(2)} | samples ${modelSamples}.`);
-      continue;
-    }
-
-    const tier = tierA ? 'TIER_A' : 'TIER_B';
-    const edgeForExecution = {
-      ...edge,
-      tier,
-      direction: dynamicDirection,
-      marketProb: Math.round(marketProbPct),
-      dynamicEdge: Math.round(Math.abs(finalEdgePct) * 100) / 100,
-      finalEdge: Math.round(finalEdgePct * 100) / 100,
-      rawEdge: Math.round(rawEdge * 100) / 100,
-      liquidityFactor: Math.round(liqFactor * 100) / 100,
-      confidenceScore: Math.round(confScore * 100) / 100,
-      liquidityLive: Math.round(liquidityRef),
-      volumeLive: Math.round(volumeRef)
-    };
-
-    const cappedEdge = Math.max(-55, Math.min(55, finalEdgePct));
-    const walletCap = Math.max(1, Number((wallet * 0.005).toFixed(2)));
-    const scaled = Number((Math.abs(cappedEdge) / 22 * 1.5).toFixed(2));
-    const amount = Math.max(1, Math.min(3.0, walletCap, scaled));
-
-    addRationale(`Auto trade rationale (${tier}): ${edge.market} | final edge ${finalEdgePct.toFixed(2)}% (capped ${cappedEdge.toFixed(2)}%) | raw ${rawEdge.toFixed(2)} | conf ${confidencePct}% | market ${marketProbPct.toFixed(1)} | liq ${Math.round(liquidityRef)} | vol ${Math.round(volumeRef)} | std ${modelStd.toFixed(2)}.`);
-
-    if (SHADOW_MODE && (tierA || tierB)) {
-      const ts = new Date().toISOString();
-      const shadowEntry = {
-        mode: 'shadow',
-        tier,
-        marketId: edge.id,
-        market: edge.market,
-        city: edge.city,
-        date: edge.date,
-        hoursToClose: Number(live.hoursToClose || edge.hoursToEnd || 0),
-        direction: edgeForExecution.direction,
-        amount,
-        ensembleProb: ensembleProbPct,
-        marketProb: Math.round(marketProbPct * 100) / 100,
-        rawEdge: Math.round(rawEdge * 100) / 100,
-        finalEdge: Math.round(finalEdgePct * 100) / 100,
-        cappedEdge: Math.round(cappedEdge * 100) / 100,
-        liquidity: Math.round(liquidityRef),
-        volume: Math.round(volumeRef),
-        modelStd: Math.round(modelStd * 100) / 100,
-        modelSamples,
-        confidence: Math.round(confidencePct * 100) / 100
-      };
-      saveShadowTrade(shadowEntry);
-      const shadowLine = `[SHADOW ${ts}] ${edgeForExecution.direction} $${amount.toFixed(2)} on #${edge.id} | ${edge.city} ${edge.date} | edge ${cappedEdge.toFixed(1)} | ens ${ensembleProbPct}% vs mkt ${marketProbPct.toFixed(1)}% | std ${modelStd.toFixed(2)} | ${String(edge.market).slice(0, 80)}`;
-      addRationale(shadowLine);
-      console.log(shadowLine);
-      continue;
-    }
-
-    // Live execution enabled for Tier A + Tier B (Tier B unlocked for current launch profile).
-
+    const amount = pickAmount(wallet);
+    addRationale(`Auto trade rationale: ${edge.market} | edge ${edge.edge}% | conf ${edge.overallConfidence || edge.confidence}% | spread ${edge.spreadPercent}% | slippage ${edge.slippageEstimatePercent}% | liq ${edge.liquidity || edge.volume}.`);
     try {
-      const result = await executeViaBankrWithRetries(edgeForExecution, amount, (u) => {
+      const result = await executeViaBankr(edge, amount, (u) => {
         broadcast('bankr_status', { scope: 'auto', market: edge.market, ...u });
       });
       if (result.success) {
         recordPosition({
           marketId: edge.id,
           marketTitle: edge.market,
-          side: edgeForExecution.direction,
+          side: edge.direction,
           sizeUSD: amount,
-          edgePercent: edgeForExecution.dynamicEdge || edge.edge,
+          edgePercent: edge.edge,
           confidencePercent: edge.overallConfidence || edge.confidence,
-          entryYesProb: Number(edgeForExecution.marketProb || 0) / 100,
+          entryYesProb: Number(edge.marketProb || 0) / 100,
           source: 'auto'
         });
       }
@@ -1511,10 +1073,6 @@ async function maybeAutoTrade() {
     } catch (e) {
       addRationale(`Auto trade exception: ${edge.market} (${e.message})`);
     }
-  }
-  } catch (err) {
-    console.log('[AUTO] ERROR in maybeAutoTrade:', err.message, err.stack);
-    addRationale(`maybeAutoTrade error: ${err.message}`);
   }
 }
 
@@ -1536,7 +1094,7 @@ async function reconcilePendingJobsOnStartup() {
   for (const jobId of jobIds) {
     try {
       const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-        headers: { 'x-api-key': apiKey }, timeout: 15000
+        headers: { 'X-API-Key': apiKey }, timeout: 15000
       });
       const status = poll.data?.status;
       if (status === 'completed' || status === 'failed' || status === 'cancelled') {
@@ -1579,7 +1137,6 @@ async function refreshTicker() {
 }
 
 wss.on('connection', ws => {
-  ws.manualState = { inFlight: false, cancelRequested: false, currentJobId: null };
   ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
   ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
   ws.send(JSON.stringify({ type: 'config', data: loadConfig() }));
@@ -1607,11 +1164,6 @@ wss.on('connection', ws => {
     }
 
     if (cmd.type === 'manual_trade') {
-      if (ws.manualState?.inFlight) {
-        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'Manual trade already in-flight. Cancel or wait.' } }));
-        return;
-      }
-
       const market = cmd.data || {};
       const fakeEdge = {
         id: market.marketId,
@@ -1619,17 +1171,10 @@ wss.on('connection', ws => {
         direction: (market.outcome || 'yes').toUpperCase() === 'YES' ? 'BUY YES' : 'BUY NO'
       };
 
-      ws.manualState.inFlight = true;
-      ws.manualState.cancelRequested = false;
-      ws.manualState.currentJobId = null;
-
       const amount = Number(market.amount || 5);
-      const result = await executeViaBankrWithRetries(fakeEdge, amount, (u) => {
-        if (u?.jobId && u?.phase === 'submitted') ws.manualState.currentJobId = u.jobId;
+      const result = await executeViaBankr(fakeEdge, amount, (u) => {
         ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual', market: fakeEdge.market, ...u } }));
         addRationale(`Manual trade Bankr: ${u.message || u.status || u.phase}`);
-      }, {
-        isCancelled: () => !!ws.manualState?.cancelRequested
       });
 
       if (result.success) {
@@ -1645,128 +1190,12 @@ wss.on('connection', ws => {
         });
       }
 
-      ws.manualState.inFlight = false;
-      ws.manualState.cancelRequested = false;
-      ws.manualState.currentJobId = null;
       ws.send(JSON.stringify({ type: 'trade_result', data: result }));
-    }
-
-    if (cmd.type === 'manual_cancel') {
-      if (!ws.manualState?.inFlight) {
-        ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: false, error: 'No in-flight manual trade' } }));
-        return;
-      }
-      ws.manualState.cancelRequested = true;
-      const jobId = cmd.data?.jobId || ws.manualState.currentJobId || null;
-      if (jobId) {
-        const r = await cancelBankrJob(jobId);
-        ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: r.success, error: r.error || null, jobId } }));
-      } else {
-        ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: true, error: null, note: 'Cancel flag set; awaiting job id from submit phase' } }));
-      }
-    }
-
-    if (cmd.type === 'load_bankr_positions') {
-      addRationale('Loading current positions from Bankr…');
-      const result = await loadPositionsFromBankr((u)=>{
-        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
-      });
-      if (result.success) {
-        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: result.positions } }));
-        addRationale(`Loaded ${result.positions.length} position(s) from Bankr.`);
-      } else {
-        addRationale(`Bankr positions load failed: ${result.error}`);
-        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [] } }));
-      }
-    }
-
-    if (cmd.type === 'close_selected_positions') {
-      const items = cmd.data?.positions || [];
-      if (!Array.isArray(items) || items.length === 0) {
-        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: 'No positions provided' } }));
-        return;
-      }
-
-      const results = [];
-      for (const it of items) {
-        const title = String(it.marketTitle || '').trim();
-        const side = String(it.side || '').trim().toUpperCase();
-        const pct = Math.max(1, Math.min(100, Number(it.percent || 100)));
-        if (!title) {
-          results.push({ success: false, error: 'Missing marketTitle' });
-          continue;
-        }
-
-        const closePrompt = `close "${title}" ${side} ${pct}%`;
-        addRationale(`Batch close: ${title} | side=${side} | ${pct}%`);
-
-        const r = await runBankrPrompt(closePrompt, (u) => {
-          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'batch-close', market: title, ...u } }));
-        }, { attempts: 1, maxPolls: 12, pollMs: 60000 });
-
-        results.push({ marketTitle: title, side, percent: pct, success: !!r.success, error: r.error || null });
-      }
-
-      ws.send(JSON.stringify({ type: 'exit_result', data: { success: true, results } }));
-    }
-
-    if (cmd.type === 'manual_exit') {
-      const data = cmd.data || {};
-      const openPos = (loadPositions().positions || []).find(p => String(p.marketId) === String(data.marketId) && String(p.status || '').toLowerCase() === 'open');
-      if (!openPos) {
-        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: 'No open position found for market id' } }));
-        return;
-      }
-
-      const reason = data.reason || 'Manual exit';
-      updatePositionLifecycle(openPos, {
-        status: 'exit_requested',
-        verificationStatus: 'pending',
-        exitReason: reason,
-        plannedExitAt: new Date().toISOString()
-      });
-
-      const result = await executeExitViaBankr({ ...openPos, sizeUSD: Number(data.amount || openPos.sizeUSD || 5) }, reason, (u) => {
-        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit', market: openPos.marketTitle || openPos.marketId, ...u } }));
-      });
-
-      if (!result.success) {
-        updatePositionLifecycle(openPos, { status: 'open', verificationStatus: 'failed', verificationNote: `Manual exit submit failed: ${result.error}` });
-        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: result.error } }));
-        return;
-      }
-
-      updatePositionLifecycle(openPos, {
-        status: 'close_pending_verification',
-        verificationStatus: 'pending',
-        closeRequestJobId: result.jobId || null,
-        closeSubmittedAt: new Date().toISOString()
-      });
-
-      const verify = await verifyPositionClosedWithBankr(openPos, (u) => {
-        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit-verify', market: openPos.marketTitle || openPos.marketId, ...u } }));
-      });
-
-      if (verify.verified) {
-        closePositionRecord(openPos, reason, openPos.pnlPercent ?? null, { verificationNote: verify.reason });
-        recordTradeHistory({ marketId: openPos.marketId, marketTitle: openPos.marketTitle, action: 'EXIT', sizeUSD: data.amount || openPos.sizeUSD, status: 'closed_verified', source: 'manual-exit', reason, verification: verify.reason });
-        appendEvent('POSITION_CLOSED_VERIFIED', { marketId: openPos.marketId, reason, verification: verify.reason, source: 'manual-exit' });
-        ws.send(JSON.stringify({ type: 'exit_result', data: { success: true, verification: verify.reason } }));
-      } else {
-        updatePositionLifecycle(openPos, {
-          status: 'close_unverified',
-          verificationStatus: 'unverified',
-          verificationNote: verify.reason,
-          closeVerificationCheckedAt: new Date().toISOString()
-        });
-        appendEvent('POSITION_CLOSE_UNVERIFIED', { marketId: openPos.marketId, reason, verify: verify.reason, source: 'manual-exit' });
-        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: `Unverified close: ${verify.reason}` } }));
-      }
     }
   });
 });
 
-setInterval(() => (autoTradingEnabled || SHADOW_MODE) && maybeAutoTrade(), AUTO_SCAN_MS);
+setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
 setInterval(() => refreshTicker(), 120000);
 setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
 
@@ -1788,23 +1217,10 @@ function scheduleExitLoop() {
 
 server.listen(PORT, HOST, async () => {
   console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
-  console.log(`[STARTUP] SHADOW_MODE=${SHADOW_MODE} autoTradingEnabled=${autoTradingEnabled}`);
-  
-  // Skip hanging reconciliations - run them in background
-  setTimeout(() => {
-    reconcilePendingJobsOnStartup().catch(e => console.log('[STARTUP] reconcilePendingJobs error:', e.message));
-    refreshTicker().catch(e => console.log('[STARTUP] refreshTicker error:', e.message));
-    reconcileExposureWithBankr().catch(e => console.log('[STARTUP] reconcileExposure error:', e.message));
-    checkExits().catch(e => console.log('[STARTUP] checkExits error:', e.message));
-  }, 5000);
-  
-  if (SHADOW_MODE || autoTradingEnabled) {
-    console.log('[STARTUP] Triggering initial scan in 3s...');
-    setTimeout(() => {
-      maybeAutoTrade().catch(e => {
-        console.log(`[STARTUP] Scan error: ${e.message}`);
-      });
-    }, 3000);
-  }
+  addRationale('Dashboard server started.');
+  await reconcilePendingJobsOnStartup();
+  await refreshTicker();
+  await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
+  await checkExits();
   scheduleExitLoop();
 });
