@@ -69,6 +69,12 @@ function loadJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
+// Load ML model data at startup
+let mlModel = loadJson(path.join(STATE_DIR, 'ml-forecaster.json'), { trainedWeights: { cityBiases: {} }, modelVersion: '1.0.0' });
+let trainingData = loadJson(path.join(STATE_DIR, 'training-data.json'), { records: [] });
+console.log(`ML Model loaded: ${Object.keys(mlModel.trainedWeights?.cityBiases || {}).length} cities`);
+console.log(`Training data: ${trainingData.records?.length || 0} records`);
+
 function atomicWriteJson(file, payload) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
