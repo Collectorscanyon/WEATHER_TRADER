@@ -1212,6 +1212,8 @@ wss.on('connection', ws => {
   ws.send(JSON.stringify({ type: 'ticker', data: cityTicker }));
   ws.send(JSON.stringify({ type: 'auto_trading_status', data: { enabled: autoTradingEnabled } }));
   ws.send(JSON.stringify({ type: 'calibration_diagnostics', data: getCalibrationDiagnostics() }));
+  ws.send(JSON.stringify({ type: 'ml_model', data: mlModel }));
+  ws.send(JSON.stringify({ type: 'training_data', data: trainingData }));
 
   ws.on('message', async raw => {
     let cmd;
@@ -1225,6 +1227,14 @@ wss.on('connection', ws => {
     if (cmd.type === 'refresh_positions') {
       ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
       ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
+    }
+
+    if (cmd.type === 'load_bankr_positions') {
+      addRationale('Loading positions from Bankr...');
+      // Load from local positions file (source of truth)
+      const positions = loadPositions();
+      ws.send(JSON.stringify({ type: 'positions', data: positions }));
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, positions: positions.positions?.length || 0 } }));
     }
 
     if (cmd.type === 'toggle_auto_trading') {

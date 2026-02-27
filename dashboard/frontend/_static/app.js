@@ -55,6 +55,8 @@ ws.onmessage=(ev)=>{
   if(msg.type==='ticker') updateTicker(msg.data);
   if(msg.type==='edges') updateEdges(msg.data);
   if(msg.type==='calibration_diagnostics') updateCalibration(msg.data);
+  if(msg.type==='ml_model') { console.log('ML Model received:', msg.data); window.mlModel = msg.data; }
+  if(msg.type==='training_data') { console.log('Training data received:', msg.data); window.trainingData = msg.data; }
   if(msg.type==='new_markets_alert'){
     const el=document.getElementById('alerts');
     el.classList.remove('hidden');
@@ -64,6 +66,7 @@ ws.onmessage=(ev)=>{
 
 document.getElementById('run-scan').onclick=()=>ws.send(JSON.stringify({type:'run_scan'}));
 document.getElementById('refresh-positions').onclick=()=>ws.send(JSON.stringify({type:'refresh_positions'}));
+document.getElementById('load-bankr-positions').onclick=()=>ws.send(JSON.stringify({type:'load_bankr_positions'}));
 document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
 document.getElementById('execute-trade').onclick=()=>ws.send(JSON.stringify({type:'manual_trade',data:{marketId:document.getElementById('manual-market-id').value,marketTitle:document.getElementById('manual-market-title').value,outcome:document.getElementById('manual-outcome').value,amount:Number(document.getElementById('manual-amount').value||5)}}));
 
