@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WeatherClaw Elite Dashboard</title>
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="manifest" href="/manifest.json" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="h-full bg-slate-950 text-slate-100">
+  <div class="max-w-7xl mx-auto p-3 sm:p-4 space-y-4">
+    <header class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <h1 class="text-xl sm:text-2xl font-bold">🌦️ WeatherClaw Elite</h1>
+        <p id="last-update" class="text-xs text-slate-400">Waiting for data…</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="run-scan" class="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-sm font-semibold">Scan</button>
+        <button id="refresh-positions" class="px-3 py-2 rounded-lg bg-slate-600 hover:bg-slate-500 text-sm font-semibold">↻ Positions</button>
+        <label class="px-3 py-2 rounded-lg bg-slate-800 text-sm flex items-center gap-2"><input id="auto-trading-toggle" type="checkbox"/> Auto</label>
+      </div>
+    </header>
+
+    <div id="alerts" class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200 hidden"></div>
+
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div class="lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-4">
+        <h2 class="font-semibold mb-2">Edge / Confidence / Qualifiers</h2>
+        <canvas id="edgeChart" height="120"></canvas>
+      </div>
+      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+        <h2 class="font-semibold mb-2">Live Ticker</h2>
+        <div id="ticker" class="text-sm text-slate-300">Loading…</div>
+      </div>
+    </section>
+
+    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4 overflow-auto">
+      <h2 class="font-semibold mb-2">Positions</h2>
+      <table class="w-full text-xs sm:text-sm"><thead class="text-slate-400"><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Exit</th><th>PnL%</th><th>Status</th></tr></thead><tbody id="positions-body"></tbody></table>
+    </section>
+
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+        <h2 class="font-semibold mb-2">Manual Trade</h2>
+        <div class="grid grid-cols-2 gap-2 text-sm">
+          <input id="manual-market-id" class="bg-slate-800 p-2 rounded" placeholder="Market ID"/>
+          <input id="manual-amount" class="bg-slate-800 p-2 rounded" type="number" value="5"/>
+          <input id="manual-market-title" class="bg-slate-800 p-2 rounded col-span-2" placeholder="Market title"/>
+          <select id="manual-outcome" class="bg-slate-800 p-2 rounded"><option value="yes">YES</option><option value="no">NO</option></select>
+          <button id="execute-trade" class="bg-emerald-600 hover:bg-emerald-500 p-2 rounded">Submit</button>
+        </div>
+      </div>
+      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+        <h2 class="font-semibold mb-2">Rationale / Alerts</h2>
+        <div id="log-container" class="text-xs text-slate-300 space-y-1 max-h-56 overflow-auto"></div>
+      </div>
+    </section>
+
+    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+      <h2 class="font-semibold mb-3">Calibration Diagnostics</h2>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-3">
+        <div class="bg-slate-800 p-2 rounded">Impact: <span id="cal-impact">0</span></div>
+        <div class="bg-slate-800 p-2 rounded">MAE Δ: <span id="cal-mae">0</span></div>
+        <div class="bg-slate-800 p-2 rounded">Cities: <span id="cal-cities">0</span></div>
+        <div class="bg-slate-800 p-2 rounded">Samples: <span id="cal-samples">0</span></div>
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div><canvas id="calImpactChart" height="120"></canvas></div>
+        <div><canvas id="sourceChart" height="120"></canvas></div>
+      </div>
+      <div class="overflow-auto mt-3">
+        <table class="w-full text-xs"><thead class="text-slate-400"><tr><th>City</th><th>Samples</th><th>Pre</th><th>Δ</th><th>Post</th><th>MAE</th><th>Notes</th></tr></thead><tbody id="cal-body"></tbody></table>
+      </div>
+    </section>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

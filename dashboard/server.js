@@ -1222,6 +1222,11 @@ wss.on('connection', ws => {
       ws.send(JSON.stringify({ type: 'command_result', data: result }));
     }
 
+    if (cmd.type === 'refresh_positions') {
+      ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
+      ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
+    }
+
     if (cmd.type === 'toggle_auto_trading') {
       autoTradingEnabled = !!cmd.data?.enabled;
       broadcast('auto_trading_status', { enabled: autoTradingEnabled });
