@@ -854,8 +854,9 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
 }
 
 async function verifyPositionClosedWithBankr(position, progressCb = () => {}) {
+  // FIXED: Verification timeout - was 1 attempt/60s max, now 3 attempts/9min max
   const prompt = `Return my currently OPEN Polymarket weather positions with market IDs and PnL. If market ID ${position.marketId} is open, explicitly say OPEN:${position.marketId}. If not open, say CLOSED:${position.marketId}.`;
-  const result = await runBankrPrompt(prompt, progressCb);
+  const result = await runBankrPrompt(prompt, progressCb, { maxPolls: 12, pollMs: 15000, attempts: 3, backoffBaseMs: 30000 });
   if (!result.success) return { verified: false, reason: `Bankr verify failed: ${result.error}` };
 
   const txt = result.response.toUpperCase();
