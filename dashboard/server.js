@@ -645,6 +645,9 @@ const server = http.createServer((req, res) => {
   if (req.url === '/api/history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(edgeHistory.slice(-400)));
   if (req.url === '/api/ticker') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(cityTicker));
   if (req.url === '/api/calibration') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(getCalibrationDiagnostics()));
+  if (req.url === '/api/positions') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(loadPositions()));
+  if (req.url === '/api/ml-model') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mlModel));
+  if (req.url === '/api/training-data') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(trainingData));
   res.writeHead(404).end('Not found');
 });
 
