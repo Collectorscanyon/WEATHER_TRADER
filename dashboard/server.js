@@ -649,7 +649,12 @@ async function checkExits() {
 function writeStatic(req, res, file, contentType) {
   fs.readFile(file, (err, data) => {
     if (err) return res.writeHead(500).end('Error');
-    res.writeHead(200, { 'Content-Type': contentType });
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+      'Pragma': 'no-cache',
+      'Expires': '0'
+    });
     res.end(data);
   });
 }
