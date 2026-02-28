@@ -47,6 +47,24 @@ function updateCalibration(diag){
 }
 
 initCharts();
+// Load data via API on page load
+async function loadDashboardData() {
+  try {
+    const [posRes, mlRes, trainRes] = await Promise.all([
+      fetch('/api/positions', { headers: { 'Authorization': 'Basic ' + btoa('perry:5151') } }),
+      fetch('/api/ml-model', { headers: { 'Authorization': 'Basic ' + btoa('perry:5151') } }),
+      fetch('/api/training-data', { headers: { 'Authorization': 'Basic ' + btoa('perry:5151') } })
+    ]);
+    const positions = await posRes.json();
+    const mlModel = await mlRes.json();
+    const trainingData = await trainRes.json();
+    updatePositions(positions);
+    console.log('ML Model loaded:', mlModel);
+    console.log('Training data loaded:', trainingData);
+  } catch(e) { console.error('Load error:', e); }
+}
+loadDashboardData();
+
 ws.onmessage=(ev)=>{
   const msg=JSON.parse(ev.data);
   setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
