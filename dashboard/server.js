@@ -1355,6 +1355,8 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'load_bankr_positions') {
       addRationale('Loading positions...');
+      
+      // Step 1: Return local positions immediately (fast)
       const all = loadPositions();
       const uiPositions = (all.positions || [])
         .filter(p => ['open','exit_requested','exit_submitted','close_pending_verification','close_unverified','closed_verified','closed','expired'].includes(String(p.status || '').toLowerCase()))
@@ -1373,8 +1375,17 @@ wss.on('connection', ws => {
           dateBucket: p.dateBucket || (p.timestamp ? String(p.timestamp).slice(0, 10) : null),
           timestamp: p.timestamp || null
         }));
-      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: uiPositions } }));
-      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: uiPositions.length } }));
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: uiPositions, source: 'local' } }));
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: uiPositions.length, note: 'Fetching from Bankr in background...' } }));
+      
+      // Step 2: Run reconcile in background and update when done
+      reconcileExposureWithBankr().then(() => {
+        const updated = getUiOpenPositions();
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: updated, source: 'bankr' } }));
+        addRationale(`Bankr reconcile complete: ${updated.length} total positions`);
+      }).catch(e => {
+        addRationale(`Bankr reconcile failed: ${e.message}`);
+      });
     }
 
     if (cmd.type === 'toggle_auto_trading') {
