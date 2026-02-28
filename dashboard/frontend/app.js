@@ -211,12 +211,15 @@ ws.onmessage=(ev)=>{
   if(msg.type==='positions') updatePositions(msg.data);
   if(msg.type==='bankr_positions') {
     setLoadPositionsLoading(false);
+    const count = msg.data?.positions?.length || 0;
+    const err = msg.data?.error;
+    const el=document.getElementById('alerts');
+    el.classList.remove('hidden');
+    el.textContent = err ? `Error: ${err}` : `Loaded ${count} position(s) from Bankr`;
     try {
       updateBankrPositions(msg.data);
     } catch(e) {
       console.error('Error rendering positions:', e);
-      const el=document.getElementById('alerts');
-      el.classList.remove('hidden');
       el.textContent='Error rendering positions. Check console.';
     }
   }
@@ -225,10 +228,13 @@ ws.onmessage=(ev)=>{
   if(msg.type==='scan_results') updateScanList(msg.data);
   if(msg.type==='command_result') {
     if (msg.data?.scope === 'load_bankr_positions') {
-      setLoadPositionsLoading(false);
-      const el=document.getElementById('alerts');
-      el.classList.remove('hidden');
-      el.textContent = `Loaded ${Number(msg.data?.count||0)} position(s).`;
+      // Loading stays true until bankr_positions arrives
+      if (msg.data?.success === false) {
+        setLoadPositionsLoading(false);
+        const el=document.getElementById('alerts');
+        el.classList.remove('hidden');
+        el.textContent = `Failed: ${msg.data?.error||'unknown'}`;
+      }
     } else {
       setScanLoading(false);
       const el=document.getElementById('alerts');
@@ -291,6 +297,13 @@ ws.onmessage=(ev)=>{
       btn.disabled = false;
       btn.classList.remove('opacity-60', 'cursor-not-allowed');
       btn.textContent = 'Submit Buy';
+    }
+  }
+  if(msg.type==='bankr_status') {
+    if (msg.data?.scope === 'load-positions') {
+      const el=document.getElementById('alerts');
+      el.classList.remove('hidden');
+      el.textContent = msg.data?.message || 'Fetching positions...';
     }
   }
   if(msg.type==='close_selected_result') {

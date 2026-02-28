@@ -1354,38 +1354,57 @@ wss.on('connection', ws => {
     }
 
     if (cmd.type === 'load_bankr_positions') {
-      addRationale('Loading positions...');
+      addRationale('Fetching positions from Bankr...');
+      ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: 'Querying Bankr for open positions...' } }));
       
-      // Step 1: Return local positions immediately (fast)
-      const all = loadPositions();
-      const uiPositions = (all.positions || [])
-        .filter(p => ['open','exit_requested','exit_submitted','close_pending_verification','close_unverified','closed_verified','closed','expired'].includes(String(p.status || '').toLowerCase()))
-        .map(p => ({
-          marketId: String(p.marketId || ''),
-          marketTitle: p.marketTitle || `Market ${p.marketId || ''}`,
-          side: p.action || '-',
-          action: p.action || '-',
-          sizeUSD: Number(p.sizeUSD || 0) || null,
-          shares: p.shares != null ? Number(p.shares) : null,
-          entryPrice: p.entryYesProb != null ? Number(p.entryYesProb) : null,
-          currentPrice: p.currentPrice != null ? Number(p.currentPrice) : null,
-          pnlPercent: p.pnlPercent != null ? Number(p.pnlPercent) : null,
-          pnlUsd: p.pnlUsd != null ? Number(p.pnlUsd) : null,
-          status: p.status || 'open',
-          dateBucket: p.dateBucket || (p.timestamp ? String(p.timestamp).slice(0, 10) : null),
-          timestamp: p.timestamp || null
+      try {
+        // Query Bankr directly for open positions
+        const prompt = 'List ONLY my currently OPEN Polymarket weather positions. Return EXACTLY one line: OPEN_MARKET_IDS: <comma-separated IDs>. If none, return: OPEN_MARKET_IDS: NONE';
+        const result = await runBankrPrompt(prompt, (u) => {
+          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
+        }, { maxPolls: 12, pollMs: 15000, attempts: 3, backoffBaseMs: 30000 });
+        
+        if (!result.success) {
+          ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: result.error } }));
+          ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: result.error } }));
+          return;
+        }
+        
+        // Parse market IDs from response
+        const extracted = extractMarketIds(result.response);
+        const marketIds = extracted.ids || [];
+        
+        addRationale(`Bankr reports ${marketIds.length} open position(s): ${marketIds.join(', ') || 'none'}`);
+        
+        // Build position objects from market IDs
+        const positions = marketIds.map(id => ({
+          marketId: String(id),
+          marketTitle: `Open Position ${id}`,
+          side: 'UNKNOWN',
+          action: 'UNKNOWN',
+          sizeUSD: null,
+          shares: null,
+          entryPrice: null,
+          currentPrice: null,
+          pnlPercent: null,
+          pnlUsd: null,
+          status: 'open',
+          dateBucket: null,
+          timestamp: null,
+          source: 'bankr'
         }));
-      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: uiPositions, source: 'local' } }));
-      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: uiPositions.length, note: 'Fetching from Bankr in background...' } }));
-      
-      // Step 2: Run reconcile in background and update when done
-      reconcileExposureWithBankr().then(() => {
-        const updated = getUiOpenPositions();
-        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: updated, source: 'bankr' } }));
-        addRationale(`Bankr reconcile complete: ${updated.length} total positions`);
-      }).catch(e => {
-        addRationale(`Bankr reconcile failed: ${e.message}`);
-      });
+        
+        // Update reconciliation state
+        reconciliationState.openBankr = marketIds;
+        
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions, source: 'bankr', count: positions.length } }));
+        ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length } }));
+        
+      } catch (e) {
+        addRationale(`Load positions error: ${e.message}`);
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: e.message } }));
+        ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: e.message } }));
+      }
     }
 
     if (cmd.type === 'toggle_auto_trading') {
