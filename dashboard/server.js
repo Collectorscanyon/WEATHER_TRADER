@@ -116,37 +116,89 @@ function updateSourceReliabilityFromEdges(edges = []) {
 }
 
 function getCalibrationDiagnostics() {
-  const cityRows = Object.entries(calibrationState.byCity || {}).map(([city, v]) => {
-    const winRate = v.n ? (v.wins / v.n) : 0.5;
-    const delta = Math.round((winRate - 0.5) * 20);
-    const pre = 70;
-    const post = Math.max(1, Math.min(99, pre + delta));
-    return {
-      city,
-      bucketExample: `${city}|NO`,
-      samples: v.n,
-      preConfidence: pre,
-      calibrationDelta: delta,
-      postConfidence: post,
-      mae: Math.abs(Number(v.avgPnl || 0)) / 10,
-      notes: delta >= 0 ? `Stable bias +${delta}` : `Penalty ${delta}`
-    };
-  }).sort((a, b) => b.samples - a.samples);
+  const calCities = calibrationState.byCity || {};
+  const trainedCities = mlModel?.trainedWeights?.cityBiases || {};
+  const trainedSources = mlModel?.trainedWeights?.sourceAccuracy || {};
+  const hasCalibration = Object.keys(calCities).length > 0;
 
-  const sourceRows = Object.entries(sourceReliability.sources || {}).map(([source, v]) => ({
-    source,
-    samples: v.samples,
-    mae: v.avgMae,
-    weight: v.weight
-  })).sort((a, b) => a.mae - b.mae);
+  let cityRows;
+  let sourceRows;
+  let totalSamples;
 
-  const avgDelta = cityRows.length ? (cityRows.reduce((s, r) => s + Number(r.calibrationDelta || 0), 0) / cityRows.length) : 0;
+  if (hasCalibration) {
+    cityRows = Object.entries(calCities).map(([city, v]) => {
+      const winRate = v.n ? (v.wins / v.n) : 0.5;
+      const delta = Math.round((winRate - 0.5) * 20);
+      const pre = 70;
+      const post = Math.max(1, Math.min(99, pre + delta));
+      return {
+        city,
+        bucketExample: `${city}|NO`,
+        samples: v.n,
+        preConfidence: pre,
+        calibrationDelta: delta,
+        postConfidence: post,
+        mae: Math.abs(Number(v.avgPnl || 0)) / 10,
+        notes: delta >= 0 ? `Stable bias +${delta}` : `Penalty ${delta}`
+      };
+    }).sort((a, b) => b.samples - a.samples);
+
+    sourceRows = Object.entries(sourceReliability.sources || {}).map(([source, v]) => ({
+      source,
+      samples: v.samples,
+      mae: v.avgMae,
+      weight: v.weight
+    })).sort((a, b) => a.mae - b.mae);
+
+    totalSamples = Number(calibrationState.totalClosed || 0);
+  } else {
+    cityRows = Object.entries(trainedCities).map(([city, v]) => {
+      const samples = Number(v.sampleSize || v.samples || 0);
+      const accuracy = Number(v.accuracy ?? 0.5);
+      const adj = Number(v.adjustment || 1);
+      const delta = Math.round((adj - 1) * 100);
+      const pre = 70;
+      const post = Math.max(1, Math.min(99, pre + delta));
+      return {
+        city,
+        bucketExample: `${city}|NO`,
+        samples,
+        preConfidence: pre,
+        calibrationDelta: delta,
+        postConfidence: post,
+        mae: Number((1 - Math.max(0, Math.min(1, accuracy))).toFixed(3)),
+        notes: `${Math.round(accuracy * 100)}% accuracy | x${adj}`
+      };
+    }).sort((a, b) => b.samples - a.samples);
+
+    sourceRows = Object.entries(trainedSources).map(([source, v]) => {
+      const samples = Number(v.sampleSize || v.samples || 0);
+      const accuracy = Number(v.accuracy ?? 0.5);
+      const adj = Number(v.adjustment || 1);
+      return {
+        source,
+        samples,
+        mae: Number((1 - Math.max(0, Math.min(1, accuracy))).toFixed(3)),
+        weight: Number(adj.toFixed(3))
+      };
+    }).sort((a, b) => b.samples - a.samples);
+
+    const resolved = (trainingData?.records || []).filter(r => r?.marketClosed && r?.outcome).length;
+    totalSamples = Number(resolved || trainingData?.records?.length || 0);
+  }
+
+  const avgDelta = cityRows.length
+    ? (cityRows.reduce((sum, r) => sum + Number(r.calibrationDelta || 0), 0) / cityRows.length)
+    : 0;
+
   return {
     overview: {
       confidenceImpact: Number(avgDelta.toFixed(2)),
-      maeReduction: sourceRows.length ? Number((Math.max(0, 2.8 - (sourceRows.reduce((s, r) => s + r.mae, 0) / sourceRows.length))).toFixed(2)) : 0,
+      maeReduction: sourceRows.length
+        ? Number((Math.max(0, 1 - (sourceRows.reduce((s, r) => s + Number(r.mae || 0), 0) / sourceRows.length))).toFixed(3))
+        : 0,
       activeCities: cityRows.length,
-      totalSamples: Number(calibrationState.totalClosed || 0)
+      totalSamples
     },
     perCity: cityRows,
     sourceReliability: sourceRows,
@@ -154,7 +206,7 @@ function getCalibrationDiagnostics() {
       timestamp: p.timestamp,
       pre: Number((p.topConfidence || 0) - avgDelta),
       post: Number(p.topConfidence || 0),
-      samples: Number(calibrationState.totalClosed || 0)
+      samples: totalSamples
     }))
   };
 }
@@ -1211,8 +1263,66 @@ async function refreshTicker() {
   broadcast('ticker', cityTicker);
 }
 
+const ACTIVE_POSITION_STATUSES = new Set(['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified']);
+
+function normalizePositionForUi(p = {}) {
+  const sizeUSD = Number(p.sizeUSD || 0);
+  const pnlPercent = p.pnlPercent != null ? Number(p.pnlPercent) : null;
+  const pnlUsd = pnlPercent != null && sizeUSD > 0 ? Number(((sizeUSD * pnlPercent) / 100).toFixed(2)) : null;
+  return {
+    marketId: String(p.marketId || p.conditionId || ''),
+    marketTitle: p.marketTitle || p.market || `Market ${p.marketId || ''}`,
+    side: p.side || p.action || '-',
+    action: p.action || p.side || '-',
+    sizeUSD: sizeUSD || null,
+    shares: p.shares != null ? Number(p.shares) : null,
+    entryPrice: p.entryPrice != null ? Number(p.entryPrice) : (p.entryYesProb != null ? Number(p.entryYesProb) : null),
+    currentPrice: p.currentPrice != null ? Number(p.currentPrice) : null,
+    pnlPercent,
+    pnlUsd,
+    status: p.status || 'open',
+    dateBucket: p.dateBucket || (p.timestamp ? String(p.timestamp).slice(0, 10) : null),
+    timestamp: p.timestamp || null
+  };
+}
+
+function getUiOpenPositions() {
+  const local = (loadPositions().positions || [])
+    .filter(p => ACTIVE_POSITION_STATUSES.has(String(p.status || '').toLowerCase()))
+    .map(normalizePositionForUi);
+
+  const byId = new Map(local.map(p => [String(p.marketId), p]));
+  const bankrOpen = reconciliationState?.openBankr || [];
+  for (const id of bankrOpen) {
+    const sid = String(id);
+    if (!byId.has(sid)) {
+      byId.set(sid, {
+        marketId: sid,
+        marketTitle: `Bankr Open Position ${sid}`,
+        side: 'UNKNOWN',
+        action: 'UNKNOWN',
+        sizeUSD: null,
+        shares: null,
+        entryPrice: null,
+        currentPrice: null,
+        pnlPercent: null,
+        pnlUsd: null,
+        status: 'open',
+        dateBucket: null,
+        timestamp: null
+      });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function reverseDirectionFromAction(action = '') {
+  return String(action).toUpperCase().includes('YES') ? 'BUY NO' : 'BUY YES';
+}
+
 wss.on('connection', ws => {
   ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
+  ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
   ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
   ws.send(JSON.stringify({ type: 'config', data: loadConfig() }));
   ws.send(JSON.stringify({ type: 'log', data: rationaleLogs.slice(-80) }));
@@ -1240,10 +1350,14 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'load_bankr_positions') {
       addRationale('Loading positions from Bankr...');
-      // Load from local positions file (source of truth)
-      const positions = loadPositions();
-      ws.send(JSON.stringify({ type: 'positions', data: positions }));
-      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, positions: positions.positions?.length || 0 } }));
+      try {
+        await reconcileExposureWithBankr();
+      } catch (e) {
+        addRationale(`Load positions reconcile warning: ${e.message}`);
+      }
+      const uiPositions = getUiOpenPositions();
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: uiPositions } }));
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: uiPositions.length } }));
     }
 
     if (cmd.type === 'toggle_auto_trading') {
@@ -1281,6 +1395,99 @@ wss.on('connection', ws => {
       }
 
       ws.send(JSON.stringify({ type: 'trade_result', data: result }));
+      if (result.success) {
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
+      }
+    }
+
+    if (cmd.type === 'close_selected_positions') {
+      const selected = cmd.data?.positions || [];
+      if (!Array.isArray(selected) || !selected.length) {
+        ws.send(JSON.stringify({ type: 'close_selected_result', data: { success: false, error: 'No positions selected' } }));
+        return;
+      }
+
+      const allLocal = loadPositions().positions || [];
+      const results = [];
+
+      for (const item of selected) {
+        const marketId = String(item.marketId || '');
+        const pct = Math.max(1, Math.min(100, Number(item.percent || 100)));
+        const localPos = allLocal
+          .filter(p => String(p.marketId) === marketId)
+          .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
+
+        const marketTitle = item.marketTitle || localPos?.marketTitle || `Market ${marketId}`;
+        const closeDirection = reverseDirectionFromAction(localPos?.action || item.side || 'BUY YES');
+        const baseSize = Number(localPos?.sizeUSD || 5);
+        const amount = Number(Math.max(1, (baseSize * pct / 100)).toFixed(2));
+
+        updatePositionLifecycle(localPos || { marketId, timestamp: localPos?.timestamp }, {
+          status: 'exit_requested',
+          exitReason: `Manual close requested (${pct}%)`,
+          requestedClosePercent: pct,
+          plannedExitAt: new Date().toISOString()
+        });
+
+        const result = await executeViaBankr({ id: marketId, market: marketTitle, direction: closeDirection }, amount, (u) => {
+          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-close', market: marketTitle, ...u } }));
+        });
+
+        if (result.success) {
+          if (localPos) {
+            updatePositionLifecycle(localPos, {
+              status: 'close_pending_verification',
+              closeRequestJobId: result.jobId || null,
+              closeSubmittedAt: new Date().toISOString(),
+              verificationStatus: 'pending'
+            });
+          }
+        } else if (localPos) {
+          updatePositionLifecycle(localPos, {
+            status: 'open',
+            verificationStatus: 'failed',
+            verificationNote: `Manual close submit failed: ${result.error}`
+          });
+        }
+
+        results.push({ marketId, success: !!result.success, error: result.error || null, jobId: result.jobId || null, percent: pct });
+      }
+
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
+      ws.send(JSON.stringify({ type: 'close_selected_result', data: { success: results.some(r => r.success), results } }));
+    }
+
+    if (cmd.type === 'manual_exit') {
+      const payload = cmd.data || {};
+      const marketId = String(payload.marketId || '');
+      const amount = Number(payload.amount || 5);
+      const allLocal = loadPositions().positions || [];
+      const localPos = allLocal
+        .filter(p => String(p.marketId) === marketId)
+        .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
+      const title = payload.marketTitle || localPos?.marketTitle || `Market ${marketId}`;
+      const direction = reverseDirectionFromAction(localPos?.action || payload.side || 'BUY YES');
+
+      const result = await executeViaBankr({ id: marketId, market: title, direction }, amount, (u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit', market: title, ...u } }));
+      });
+
+      if (result.success && localPos) {
+        updatePositionLifecycle(localPos, {
+          status: 'close_pending_verification',
+          closeRequestJobId: result.jobId || null,
+          closeSubmittedAt: new Date().toISOString(),
+          verificationStatus: 'pending',
+          exitReason: payload.reason || 'Manual exit'
+        });
+      }
+
+      ws.send(JSON.stringify({ type: 'exit_result', data: result }));
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
+    }
+
+    if (cmd.type === 'manual_cancel') {
+      ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: false, error: 'Bankr job cancel is not supported by this dashboard yet.' } }));
     }
   });
 });

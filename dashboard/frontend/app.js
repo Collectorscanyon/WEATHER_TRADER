@@ -224,11 +224,18 @@ ws.onmessage=(ev)=>{
   if(msg.type==='ticker') updateTicker(msg.data);
   if(msg.type==='scan_results') updateScanList(msg.data);
   if(msg.type==='command_result') {
-    setScanLoading(false);
-    const el=document.getElementById('alerts');
-    if(msg.data?.success===false){
+    if (msg.data?.scope === 'load_bankr_positions') {
+      setLoadPositionsLoading(false);
+      const el=document.getElementById('alerts');
       el.classList.remove('hidden');
-      el.textContent = `⚠️ Scan failed: ${msg.data?.error||'unknown'}`;
+      el.textContent = `Loaded ${Number(msg.data?.count||0)} position(s).`;
+    } else {
+      setScanLoading(false);
+      const el=document.getElementById('alerts');
+      if(msg.data?.success===false){
+        el.classList.remove('hidden');
+        el.textContent = `⚠️ Scan failed: ${msg.data?.error||'unknown'}`;
+      }
     }
   }
   if(msg.type==='edges') updateEdges(msg.data);
@@ -286,6 +293,22 @@ ws.onmessage=(ev)=>{
       btn.textContent = 'Submit Buy';
     }
   }
+  if(msg.type==='close_selected_result') {
+    const el=document.getElementById('alerts');
+    el.classList.remove('hidden');
+    const results = msg.data?.results || [];
+    const ok = results.filter(r=>r.success).length;
+    const fail = results.length - ok;
+    el.textContent = fail ? `Closed ${ok} position(s); ${fail} failed.` : `Closed ${ok} position(s).`;
+    setLoadPositionsLoading(false);
+  }
+  if(msg.type==='ml_model') {
+    window.latestMlModel = msg.data;
+  }
+  if(msg.type==='training_data') {
+    window.latestTrainingData = msg.data;
+  }
+
   if(msg.type==='new_markets_alert'){
     const el=document.getElementById('alerts');
     el.classList.remove('hidden');
