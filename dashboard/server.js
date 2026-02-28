@@ -1354,13 +1354,25 @@ wss.on('connection', ws => {
     }
 
     if (cmd.type === 'load_bankr_positions') {
-      addRationale('Loading positions from Bankr...');
-      try {
-        await reconcileExposureWithBankr();
-      } catch (e) {
-        addRationale(`Load positions reconcile warning: ${e.message}`);
-      }
-      const uiPositions = getUiOpenPositions();
+      addRationale('Loading positions...');
+      const all = loadPositions();
+      const uiPositions = (all.positions || [])
+        .filter(p => ['open','exit_requested','exit_submitted','close_pending_verification','close_unverified','closed_verified','closed','expired'].includes(String(p.status || '').toLowerCase()))
+        .map(p => ({
+          marketId: String(p.marketId || ''),
+          marketTitle: p.marketTitle || `Market ${p.marketId || ''}`,
+          side: p.action || '-',
+          action: p.action || '-',
+          sizeUSD: Number(p.sizeUSD || 0) || null,
+          shares: p.shares != null ? Number(p.shares) : null,
+          entryPrice: p.entryYesProb != null ? Number(p.entryYesProb) : null,
+          currentPrice: p.currentPrice != null ? Number(p.currentPrice) : null,
+          pnlPercent: p.pnlPercent != null ? Number(p.pnlPercent) : null,
+          pnlUsd: p.pnlUsd != null ? Number(p.pnlUsd) : null,
+          status: p.status || 'open',
+          dateBucket: p.dateBucket || (p.timestamp ? String(p.timestamp).slice(0, 10) : null),
+          timestamp: p.timestamp || null
+        }));
       ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: uiPositions } }));
       ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: uiPositions.length } }));
     }
