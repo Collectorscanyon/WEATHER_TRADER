@@ -37,6 +37,38 @@ const AUTO_RULES = {
   maxConcurrent: 6
 };
 
+const EXPECTED_WEATHER_SOURCES = ['ECMWF', 'Open-Meteo', 'NOAA', 'NOAA NWS', 'NOAA (GFS)', 'Xweather', 'wttr.in'];
+const WEATHER_MARKET_RE = /(temperature|°c|°f|precip|rain|snow|inches|weather|humidity|wind|storm|heat|cold|freez|airport)/i;
+
+function isWeatherMarketTitle(title = '') {
+  return WEATHER_MARKET_RE.test(String(title || ''));
+}
+
+function isGenericPositionTitle(title = '') {
+  return /^open\s+position\s+\d{4,}$/i.test(String(title || '').trim()) || /^position\s+\d{4,}$/i.test(String(title || '').trim());
+}
+
+function normalizeBankrPosition(pos = {}, source = 'bankr') {
+  const marketId = String(
+    pos.marketId ?? pos.market_id ?? pos.id ?? pos.conditionId ?? pos.condition_id ?? pos.market ?? ''
+  ).trim();
+  const marketTitle = String(pos.marketTitle ?? pos.title ?? pos.question ?? pos.market ?? `Open Position ${marketId}`).trim();
+  return {
+    marketId,
+    marketTitle,
+    side: String(pos.side ?? pos.outcome ?? pos.direction ?? pos.action ?? 'UNKNOWN').toUpperCase(),
+    action: String(pos.action ?? pos.side ?? pos.outcome ?? pos.direction ?? 'UNKNOWN').toUpperCase(),
+    sizeUSD: pos.sizeUSD != null ? Number(pos.sizeUSD) : (pos.size_usd != null ? Number(pos.size_usd) : (pos.size != null ? Number(pos.size) : (pos.amount != null ? Number(pos.amount) : null))),
+    shares: pos.shares != null ? Number(pos.shares) : (pos.qty != null ? Number(pos.qty) : null),
+    entryPrice: pos.entryPrice ?? pos.entry_price ?? pos.avgEntryPrice ?? pos.avg_entry_price ?? null,
+    currentPrice: pos.currentPrice ?? pos.current_price ?? pos.curPrice ?? null,
+    pnlPercent: pos.pnlPercent ?? pos.pnl_percent ?? pos.returnPercent ?? null,
+    pnlUsd: pos.pnlUsd ?? pos.pnl_usd ?? pos.pnl ?? null,
+    status: 'open',
+    source
+  };
+}
+
 let autoTradingEnabled = false;
 let autoLoop = null;
 let exitLoop = null;
@@ -108,6 +140,12 @@ function saveBankrOpenCache() {
 
 function updateSourceReliabilityFromEdges(edges = []) {
   sourceReliability.sources = sourceReliability.sources || {};
+  for (const src of EXPECTED_WEATHER_SOURCES) {
+    if (!sourceReliability.sources[src]) {
+      sourceReliability.sources[src] = { samples: 0, avgMae: 0, weight: 0 };
+    }
+  }
+
   for (const e of edges) {
     const srcs = String(e.sources || '').split(',').map(s => s.trim()).filter(Boolean);
     const proxyMae = Number(e.sigmaC || 0);
@@ -120,6 +158,7 @@ function updateSourceReliabilityFromEdges(edges = []) {
       sourceReliability.sources[s] = cur;
     }
   }
+
   sourceReliability.updatedAt = new Date().toISOString();
   atomicWriteJson(SOURCE_RELIABILITY_FILE, sourceReliability);
 }
@@ -152,12 +191,16 @@ function getCalibrationDiagnostics() {
       };
     }).sort((a, b) => b.samples - a.samples);
 
-    sourceRows = Object.entries(sourceReliability.sources || {}).map(([source, v]) => ({
+    const mergedSources = { ...(sourceReliability.sources || {}) };
+    for (const src of EXPECTED_WEATHER_SOURCES) {
+      if (!mergedSources[src]) mergedSources[src] = { samples: 0, avgMae: 0, weight: 0 };
+    }
+    sourceRows = Object.entries(mergedSources).map(([source, v]) => ({
       source,
-      samples: v.samples,
-      mae: v.avgMae,
-      weight: v.weight
-    })).sort((a, b) => a.mae - b.mae);
+      samples: Number(v.samples || 0),
+      mae: Number(v.avgMae || 0),
+      weight: Number(v.weight || 0)
+    })).sort((a, b) => (Number(b.samples || 0) - Number(a.samples || 0)) || (Number(a.mae || 0) - Number(b.mae || 0)));
 
     totalSamples = Number(calibrationState.totalClosed || 0);
   } else {
@@ -180,7 +223,11 @@ function getCalibrationDiagnostics() {
       };
     }).sort((a, b) => b.samples - a.samples);
 
-    sourceRows = Object.entries(trainedSources).map(([source, v]) => {
+    const mergedTrained = { ...trainedSources };
+    for (const src of EXPECTED_WEATHER_SOURCES) {
+      if (!mergedTrained[src]) mergedTrained[src] = { samples: 0, accuracy: 0.5, adjustment: 1 };
+    }
+    sourceRows = Object.entries(mergedTrained).map(([source, v]) => {
       const samples = Number(v.sampleSize || v.samples || 0);
       const accuracy = Number(v.accuracy ?? 0.5);
       const adj = Number(v.adjustment || 1);
@@ -1045,21 +1092,32 @@ async function verifyPositionClosedWithBankr(position, progressCb = () => {}) {
 }
 
 
-function extractMarketIds(text = '') {
+function extractBankrOpenPayload(text = '') {
   const t = String(text || '');
   const ids = new Set();
   let reliable = false;
+  let positions = [];
 
-  // Preferred JSON format: {"open_market_ids":["123", "456"]}
   const jsonMatch = t.match(/\{[\s\S]*\}/);
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[0]);
+
       const arr = parsed?.open_market_ids;
       if (Array.isArray(arr)) {
         arr.map(x => String(x)).forEach(x => {
-          if (/^\d{5,12}$/.test(x)) ids.add(x);
+          if (/^\d{4,12}$/.test(x)) ids.add(x);
         });
+        reliable = true;
+      }
+
+      const rich = parsed?.open_weather_positions || parsed?.open_positions || parsed?.positions;
+      if (Array.isArray(rich)) {
+        positions = rich
+          .map(p => normalizeBankrPosition(p, 'bankr'))
+          .filter(p => /^\d{4,12}$/.test(String(p.marketId || '')))
+          .filter(p => isWeatherMarketTitle(p.marketTitle) || isGenericPositionTitle(p.marketTitle));
+        for (const p of positions) ids.add(String(p.marketId));
         reliable = true;
       }
     } catch {}
@@ -1071,19 +1129,20 @@ function extractMarketIds(text = '') {
     const v = block[1].trim();
     reliable = true;
     if (!/^none$/i.test(v)) {
-      (v.match(/\d{5,12}/g) || []).forEach(x => ids.add(String(x)));
+      (v.match(/\d{4,12}/g) || []).forEach(x => ids.add(String(x)));
     }
   }
 
-
-  (t.match(/OPEN\s*:\s*(\d{5,12})/gi) || []).forEach(m => {
-    const n = m.match(/(\d{5,12})/);
-    if (n) ids.add(String(n[1]));
-    reliable = true;
+  (t.match(/OPEN\s*:\s*(\d{4,12})/gi) || []).forEach(m => {
+    const n = m.match(/(\d{4,12})/);
+    if (n) {
+      ids.add(String(n[1]));
+      reliable = true;
+    }
   });
 
-  (t.match(/market\s*id\s*[:#-]?\s*(\d{5,12})/gi) || []).forEach(m => {
-    const n = m.match(/(\d{5,12})/);
+  (t.match(/market\s*id\s*[:#-]?\s*(\d{4,12})/gi) || []).forEach(m => {
+    const n = m.match(/(\d{4,12})/);
     if (n) {
       ids.add(String(n[1]));
       reliable = true;
@@ -1094,11 +1153,9 @@ function extractMarketIds(text = '') {
     reliable = true;
   }
 
-  if (!reliable && ids.size > 0) {
-    reliable = true;
-  }
+  if (!reliable && ids.size > 0) reliable = true;
 
-  return { ids: Array.from(ids), reliable };
+  return { ids: Array.from(ids), positions, reliable };
 }
 
 // ── Fast-path: try Bankr direct portfolio/positions API ──
@@ -1132,26 +1189,13 @@ async function getBankrDirectPositions(progressCb = () => {}) {
       }
 
       if (positions !== null) {
-        // Extract market IDs from position objects
-        const ids = positions
-          .map(p => String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''))
-          .filter(id => /^\d{4,}$/.test(id));
-        // Also store rich position data if available
-        const richPositions = positions.map(p => ({
-          marketId: String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''),
-          marketTitle: p.marketTitle || p.title || p.market || p.question || `Position ${p.marketId || p.market_id || p.id || ''}`,
-          side: p.side || p.outcome || p.action || p.direction || 'UNKNOWN',
-          action: p.action || p.side || p.outcome || p.direction || 'UNKNOWN',
-          sizeUSD: p.sizeUSD != null ? Number(p.sizeUSD) : (p.size != null ? Number(p.size) : (p.amount != null ? Number(p.amount) : null)),
-          shares: p.shares != null ? Number(p.shares) : null,
-          entryPrice: p.entryPrice ?? p.entry_price ?? p.avgEntryPrice ?? p.avg_entry_price ?? null,
-          currentPrice: p.currentPrice ?? p.current_price ?? p.curPrice ?? null,
-          pnlPercent: p.pnlPercent ?? p.pnl_percent ?? p.returnPercent ?? null,
-          pnlUsd: p.pnlUsd ?? p.pnl_usd ?? p.pnl ?? null,
-          status: 'open',
-          source: 'bankr-direct'
-        }));
-        addRationale(`Direct Bankr API returned ${ids.length} position(s) via ${ep.split('/').pop()}.`);
+        const richPositions = positions
+          .map(p => normalizeBankrPosition(p, 'bankr-direct'))
+          .filter(p => /^\d{4,}$/.test(String(p.marketId || '')))
+          .filter(p => isWeatherMarketTitle(p.marketTitle) || isGenericPositionTitle(p.marketTitle));
+
+        const ids = richPositions.map(p => String(p.marketId));
+        addRationale(`Direct Bankr API returned ${ids.length} weather position(s) via ${ep.split('/').pop()}.`);
         return { ids, reliable: true, positions: richPositions, source: 'direct-api' };
       }
     } catch (e) {
@@ -1177,7 +1221,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
 
   // Avoid duplicate in-flight requests.
   // Re-use any in-flight sync (background OR user-initiated) to prevent creating multiple Bankr jobs.
-  if (bankrSyncInFlight) return bankrSyncInFlight;
+  if (bankrSyncInFlight && !opts._userInitiated) return bankrSyncInFlight;
 
   const syncPromise = (async () => {
     // ── FAST PATH: Direct API ──
@@ -1203,12 +1247,11 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     // ── SLOW PATH: Prompt-based ──
     progressCb({ phase: 'prompt-fallback', message: 'Direct API unavailable, using Bankr prompt...' });
     const prompt = [
-      'List ALL of my currently OPEN positions on Polymarket.',
-      'Include every open position regardless of category.',
-      'Return EXACTLY JSON on a single line:',
-      '{"open_market_ids":["<id>","<id>"]}',
-      'If none are open, return: {"open_market_ids":[]}',
-      'Do not include any other text.'
+      'List ONLY my currently OPEN WEATHER positions on Polymarket.',
+      'Exclude sports, politics, crypto, and any non-weather markets.',
+      'Return EXACTLY this JSON on one line with no extra text:',
+      '{"open_market_ids":["<id>"],"open_weather_positions":[{"market_id":"<id>","title":"<title>","side":"YES|NO","shares":0,"size_usd":0}]}',
+      'If none are open return: {"open_market_ids":[],"open_weather_positions":[]}'
     ].join(' ');
 
     const result = await runBankrPrompt(prompt, (u) => {
@@ -1216,10 +1259,10 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       if (u.jobId) addRationale(`Bankr positions job: ${u.jobId} (${u.status || u.phase || 'querying'})`);
       progressCb(u);
     }, {
-      maxPolls: Number(opts.maxPolls || 13),
-      pollMs: Number(opts.pollMs || 20000),
-      attempts: Number(opts.attempts || 1),
-      backoffBaseMs: Number(opts.backoffBaseMs || 20000)
+      maxPolls: Number(opts.maxPolls || 10),
+      pollMs: Number(opts.pollMs || 12000),
+      attempts: Number(opts.attempts || 2),
+      backoffBaseMs: Number(opts.backoffBaseMs || 8000)
     });
 
     if (!result.success) {
@@ -1230,7 +1273,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       return { success: false, error: result.error };
     }
 
-    const parsed = extractMarketIds(result.response || '');
+    const parsed = extractBankrOpenPayload(result.response || '');
     const usable = parsed.reliable || (parsed.ids || []).length > 0;
     if (!usable) {
       if (Array.isArray(bankrOpenCache?.ids)) {
@@ -1243,13 +1286,14 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       ids: parsed.ids,
       fetchedAt: new Date().toISOString(),
       reliable: !!parsed.reliable,
-      raw: String(result.response || '').slice(0, 500)
+      raw: String(result.response || '').slice(0, 500),
+      richPositions: parsed.positions || []
     };
     saveBankrOpenCache();
     const rawSnippet = String(result.response || '').slice(0, 300).replace(/[\n\r]+/g, ' ');
     addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open. Raw: ${rawSnippet}`);
 
-    return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
+    return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr', richPositions: parsed.positions || [] };
   })();
 
   // Always set the singleton to prevent duplicate jobs
@@ -1635,7 +1679,7 @@ async function emitBankrPositions(ws, opts = {}) {
   ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: force ? 'Refreshing positions from Bankr...' : 'Loading positions from Bankr...' } }));
 
   // Apply a master timeout (260s) to prevent infinite spinner — Bankr jobs can take up to 3 min
-  const TIMEOUT_MS = 260000;
+  const TIMEOUT_MS = userInitiated ? 90000 : 260000;
   let synced;
   try {
     synced = await Promise.race([
@@ -1644,13 +1688,13 @@ async function emitBankrPositions(ws, opts = {}) {
       }, {
         force,
         maxAgeMs: force ? 0 : 120000,
-        maxPolls: 13,
-        pollMs: 20000,
-        attempts: 1,
-        backoffBaseMs: 20000,
+        maxPolls: userInitiated ? 7 : 10,
+        pollMs: userInitiated ? 10000 : 12000,
+        attempts: userInitiated ? 1 : 2,
+        backoffBaseMs: userInitiated ? 6000 : 8000,
         _userInitiated: userInitiated
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Bankr position load timed out (260s)')), TIMEOUT_MS))
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`Bankr position load timed out (${Math.round(TIMEOUT_MS/1000)}s)`)), TIMEOUT_MS))
     ]);
   } catch (timeoutErr) {
     // On timeout, try returning stale cache
@@ -1766,21 +1810,14 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'load_bankr_positions') {
       const now = Date.now();
-      // Block if a sync is already in-flight OR if clicked within 15s
-      if (bankrSyncInFlight) {
-        addRationale('[Load Positions] Bankr sync already in progress — attaching to existing job.');
-        await emitBankrPositions(ws, { force: false, userInitiated: true });
-        return;
-      }
-      if (now - (ws._lastBankrLoadAt || 0) < 15000) {
-        addRationale('[Load Positions] Debounced — last load was <15s ago.');
+      if (now - (ws._lastBankrLoadAt || 0) < 3000) {
+        addRationale('[Load Positions] Debounced — last load was <3s ago.');
         return;
       }
       ws._lastBankrLoadAt = now;
 
-      // Always force refresh on user button click for reliable results
       const force = true;
-      addRationale(`[Load Positions] User-triggered fetch from Bankr (force=${force})...`);
+      addRationale('[Load Positions] User-triggered fetch from Bankr (weather positions only).');
       await emitBankrPositions(ws, { force, userInitiated: true });
     }
 
