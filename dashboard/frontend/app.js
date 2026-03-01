@@ -334,11 +334,15 @@ ws.onmessage=(ev)=>{
     }
   }
   if(msg.type==='bankr_status') {
-    if (msg.data?.scope === 'load-positions') {
+    const scope = msg.data?.scope || '';
+    if (scope === 'load-positions' || scope === 'manual-close' || scope === 'manual-close-verify' || scope === 'manual-exit' || scope === 'manual-exit-verify') {
       const el=document.getElementById('alerts');
       el.classList.remove('hidden');
       const jobNote = msg.data?.jobId ? ` [Job: ${String(msg.data.jobId).slice(-8)}]` : '';
-      el.textContent = (msg.data?.message || 'Fetching positions...') + jobNote;
+      const phase = msg.data?.phase ? ` (${msg.data.phase})` : '';
+      const market = msg.data?.market ? ` ${msg.data.market}` : '';
+      const base = msg.data?.message || msg.data?.status || 'Working with Bankr...';
+      el.textContent = `${base}${phase}${market}${jobNote}`;
     }
   }
   if(msg.type==='close_selected_result') {
@@ -348,7 +352,12 @@ ws.onmessage=(ev)=>{
     const ok = results.filter(r=>r.success).length;
     const fail = results.length - ok;
     el.textContent = fail ? `Closed ${ok} position(s); ${fail} failed.` : `Closed ${ok} position(s).`;
-    setLoadPositionsLoading(false);
+    setCloseSelectedLoading(false);
+    if (_closeSelTimeout) { clearTimeout(_closeSelTimeout); _closeSelTimeout = null; }
+    // Refresh positions after close attempt
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({type:'load_bankr_positions', data:{ force:true }}));
+    }
   }
   if(msg.type==='ml_model') {
     window.latestMlModel = msg.data;
@@ -392,16 +401,18 @@ try {
   }
 } catch(e) {}
 
-function setLoadPositionsLoading(loading){
-  const btn=document.getElementById('load-bankr-positions');
+function setCloseSelectedLoading(loading){
+  const btn=document.getElementById('close-selected');
   if(!btn) return;
   btn.disabled=loading;
   btn.classList.toggle('opacity-60', loading);
   btn.classList.toggle('cursor-not-allowed', loading);
   btn.innerHTML=loading
-    ? '<span class="inline-block w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin mr-2"></span>Loading…'
-    : 'Load Current Positions';
+    ? '<span class="inline-block w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin mr-2"></span>Closing…'
+    : 'Close Selected';
 }
+
+let _closeSelTimeout = null;
 
 let _posLoadTimeout = null;
 
@@ -423,6 +434,11 @@ document.getElementById('load-bankr-positions').onclick=()=>{
 };
 
 document.getElementById('close-selected').onclick=()=>{
+  if (ws.readyState !== WebSocket.OPEN) {
+    showAlert('Close selected unavailable: WebSocket not connected. Refresh dashboard.');
+    return;
+  }
+
   const selected=[...document.querySelectorAll('.pos-select:checked')];
   const payload = selected.map(cb=>{
     const mid = cb.dataset.mid;
@@ -430,10 +446,20 @@ document.getElementById('close-selected').onclick=()=>{
     const pct = Math.max(1, Math.min(100, Number(pctEl?.value || 100)));
     return { marketId: mid, marketTitle: cb.dataset.title || '', side: cb.dataset.side || '', percent: pct };
   });
+
   if(!payload.length) {
     const el=document.getElementById('alerts'); el.classList.remove('hidden'); el.textContent='Select at least one position to close.';
     return;
   }
+
+  setCloseSelectedLoading(true);
+  showAlert(`Submitting close for ${payload.length} position(s)...`);
+  if (_closeSelTimeout) clearTimeout(_closeSelTimeout);
+  _closeSelTimeout = setTimeout(()=>{
+    setCloseSelectedLoading(false);
+    showAlert('Close selected timed out (180s). Bankr may be slow — try again shortly.');
+  }, 180000);
+
   ws.send(JSON.stringify({type:'close_selected_positions', data:{ positions: payload }}));
 };
 document.getElementById('execute-trade').onclick=()=>{
