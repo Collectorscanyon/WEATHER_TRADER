@@ -1116,7 +1116,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
 
   bankrSyncInFlight = (async () => {
     const prompt = [
-      'List ONLY my currently OPEN Polymarket weather positions.',
+      'List all my currently OPEN Polymarket positions and include market IDs.',
       'Return EXACTLY JSON on a single line:',
       '{"open_market_ids":["<id>","<id>"]}',
       'If none are open, return: {"open_market_ids":[]}',
