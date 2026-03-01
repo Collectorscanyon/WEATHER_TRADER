@@ -5,19 +5,16 @@
  * Uses multi-source ensemble forecasting:
  * - ECMWF (35%) - Premium accuracy
  * - Open-Meteo (30%) - Primary backup
- * - NOAA (20%) - US cities only
- * - wttr.in (15%) - Simple HTTP backup
+ * - NOAA/NWS (20%) - US cities only
+ * - Xweather (5-10%) - premium blend when configured
+ * - wttr.in (backup) - simple HTTP fallback
  * 
  * Plus ML calibration for bias correction and confidence adjustment
  * 
  * Usage: node quick-edge.js [--json] [--ml] [--tomorrow] [--focus-dates]
  */
 
-try {
-  require('dotenv').config({ quiet: true });
-} catch {
-  // dotenv optional in hosted runtime
-}
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
@@ -34,19 +31,18 @@ try {
 }
 
 const CITY_COORDS = {
-  // Station-first coordinates for resolution alignment
-  'atlanta': [33.6407, -84.4277, 'US'],      // KATL
-  'london': [51.4700, -0.4543, 'UK'],        // London airport reference
-  'buenos aires': [-34.8222, -58.5358, 'AR'],// SAEZ (Ezeiza)
+  'atlanta': [33.7490, -84.3880, 'US'],
+  'london': [51.5074, -0.1278, 'UK'],
+  'buenos aires': [-34.6037, -58.3816, 'AR'],
   'dallas': [32.7767, -96.7970, 'US'],
-  'seattle': [47.4489, -122.3094, 'US'],
-  'wellington': [-41.3276, 174.8052, 'NZ'],
-  'miami': [25.7933, -80.2906, 'US'],        // KMIA
-  'seoul': [37.4691, 126.4505, 'KR'],
-  'new york city': [40.7939, -73.8722, 'US'], // KLGA
-  'nyc': [40.7939, -73.8722, 'US'],
-  'ankara': [40.1229, 32.9911, 'TR'],
-  'chicago': [41.9786, -87.9048, 'US'],      // KORD
+  'seattle': [47.6062, -122.3321, 'US'],
+  'wellington': [-41.2865, 174.7762, 'NZ'],
+  'miami': [25.7617, -80.1918, 'US'],
+  'seoul': [37.5665, 126.9780, 'KR'],
+  'new york city': [40.7128, -74.0060, 'US'],
+  'nyc': [40.7128, -74.0060, 'US'],
+  'ankara': [39.9334, 32.8597, 'TR'],
+  'chicago': [41.8781, -87.6298, 'US'],
   'toronto': [43.6532, -79.3832, 'CA'],
   'paris': [48.8566, 2.3522, 'FR'],
   'tokyo': [35.6762, 139.6503, 'JP'],
@@ -190,73 +186,30 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     nyc: 'new york city'
   };
 
-  // Primary source: weather-tagged events (captures grouped daily temperature ladders reliably)
-  // Secondary source: broad active markets sweep (fallback for edge cases)
+  // Fetch broad universe (no tag filter), then client-side filter
   const rawMarkets = [];
-  const seenIds = new Set();
+  const pageSize = 500;
+  const maxPages = 2; // up to 1000 (reduced to keep scan under 600s and avoid OOM)
 
-  const eventPageSize = 200;
-  const eventTags = ['temperature', 'weather'];
-  for (const tag of eventTags) {
-    for (let page = 0; page < 10; page++) {
-      const offset = page * eventPageSize;
-      const response = await axios.get('https://gamma-api.polymarket.com/events', {
+  for (let page = 0; page < maxPages; page++) {
+    const offset = page * pageSize;
+    try {
+      const response = await axios.get('https://gamma-api.polymarket.com/markets', {
         params: {
           active: true,
           closed: false,
-          archived: false,
-          tag_slug: tag,
-          limit: eventPageSize,
+          limit: pageSize,
           offset
         },
         timeout: 20000
       });
 
-      const events = Array.isArray(response.data) ? response.data : [];
-      for (const ev of events) {
-        const evTitle = ev.title || '';
-        let evMarkets = Array.isArray(ev.markets) ? ev.markets : [];
-
-        // Gamma events API may omit nested markets; fetch by event_id when needed.
-        if (!evMarkets.length && ev.id) {
-          try {
-            const mRes = await axios.get('https://gamma-api.polymarket.com/markets', {
-              params: { active: true, closed: false, event_id: ev.id, limit: 500 },
-              timeout: 15000
-            });
-            evMarkets = Array.isArray(mRes.data) ? mRes.data : [];
-          } catch {}
-        }
-
-        for (const m of evMarkets) {
-          if (!m?.id || seenIds.has(String(m.id))) continue;
-          seenIds.add(String(m.id));
-          rawMarkets.push({ ...m, __eventTitle: evTitle, __eventSlug: ev.slug || '' });
-        }
-      }
-      if (events.length < eventPageSize) break;
-    }
-  }
-
-  // Broad sweep fallback only when event ingestion returns thin coverage.
-  // This avoids long scans/timeouts when weather events already provide the needed markets.
-  if (rawMarkets.length < 200) {
-    const pageSize = 500;
-    const maxPages = 8; // up to 4,000 fallback markets
-    for (let page = 0; page < maxPages; page++) {
-      const offset = page * pageSize;
-      const response = await axios.get('https://gamma-api.polymarket.com/markets', {
-        params: { active: true, closed: false, limit: pageSize, offset },
-        timeout: 15000
-      });
-
       const chunk = Array.isArray(response.data) ? response.data : [];
-      for (const m of chunk) {
-        if (!m?.id || seenIds.has(String(m.id))) continue;
-        seenIds.add(String(m.id));
-        rawMarkets.push(m);
-      }
+      rawMarkets.push(...chunk);
       if (chunk.length < pageSize) break;
+    } catch (e) {
+      if (debug) console.log(`⚠️ Page ${page} fetch error: ${e.message}`);
+      break; // continue with what we have
     }
   }
 
@@ -264,23 +217,22 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
   for (const market of rawMarkets) {
     const question = (market.question || '').toLowerCase();
-    const compositeText = `${market.__eventTitle || ''} ${market.groupItemTitle || ''} ${market.question || ''}`.toLowerCase();
 
-    const hasTemp = /temperature|°c|°f|celsius|fahrenheit/.test(compositeText);
-    const isHighMax = /high|highest|max|maximum|min|minimum/.test(compositeText);
-    const hasNumber = /\d+/.test(compositeText);
-    const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(compositeText);
+    const hasTemp = /temperature|°c|°f|celsius|fahrenheit/.test(question);
+    const isHighMax = /high|highest|max|maximum|min|minimum/.test(question);
+    const hasNumber = /\d+/.test(question);
+    const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(question);
 
     let city = null;
     for (const cityName of Object.keys(CITY_COORDS)) {
-      if (compositeText.includes(cityName.toLowerCase())) {
+      if (question.includes(cityName.toLowerCase())) {
         city = cityName;
         break;
       }
     }
     if (!city) {
       for (const alias of Object.keys(focusCityAliases)) {
-        if (compositeText.includes(alias)) {
+        if (question.includes(alias)) {
           city = focusCityAliases[alias];
           break;
         }
@@ -311,36 +263,20 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
     const marketDate = market.endDate.split('T')[0];
 
-    let type = 'single_c';
+    let type = 'single';
     let threshold = 0;
-
-    const rangeMatch = compositeText.match(/(\d+)\s*[-–]\s*(\d+)(?:\s*°?\s*([fc]))?/i);
-    const belowMatch = compositeText.match(/(?:below|under|less than)\s*(\d+)(?:\s*°?\s*([fc]))?/i);
-    const aboveMatch = compositeText.match(/(?:above|over|or higher|at least)\s*(\d+)(?:\s*°?\s*([fc]))?|(\d+)\+|>(\d+)/i);
-    const exactMatch = compositeText.match(/(?:be|hit|reach|of)\s*(\d+)(?:\s*°?\s*([fc]))?/i) || compositeText.match(/(\d+)(?:\s*°?\s*([fc]))/i);
-
-    const cityCountry = CITY_COORDS[city]?.[2] || '';
-    const explicitF = /°\s*f|fahrenheit/.test(compositeText);
-    const explicitC = /°\s*c|celsius/.test(compositeText);
-    const inferredUnit = explicitF ? 'f' : (explicitC ? 'c' : (cityCountry === 'US' ? 'f' : 'c'));
+    const rangeMatch = question.match(/(\d+)-(\d+)[°\s]/);
+    const singleMatch = question.match(/(\d+)[°\s]/);
+    const aboveMatch = question.match(/(\d+)\+|[>](\d+)/);
 
     if (rangeMatch) {
-      const u = (rangeMatch[3] || inferredUnit || 'c').toLowerCase();
-      type = u === 'f' ? 'range_f' : 'range_c';
+      type = 'range';
       threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
-    } else if (belowMatch) {
-      const u = (belowMatch[2] || inferredUnit || 'c').toLowerCase();
-      type = u === 'f' ? 'below_f' : 'below_c';
-      threshold = parseInt(belowMatch[1], 10);
     } else if (aboveMatch) {
-      const val = aboveMatch[1] || aboveMatch[3] || aboveMatch[4];
-      const unitHint = aboveMatch[2] || inferredUnit || 'c';
-      type = String(unitHint).toLowerCase() === 'f' ? 'above_f' : 'above_c';
-      threshold = parseInt(val, 10);
-    } else if (exactMatch) {
-      const u = (exactMatch[2] || inferredUnit || 'c').toLowerCase();
-      type = u === 'f' ? 'single_f' : 'single_c';
-      threshold = parseInt(exactMatch[1], 10);
+      type = question.includes('°f') ? 'above_f' : 'above';
+      threshold = parseInt(aboveMatch[1] || aboveMatch[2], 10);
+    } else if (singleMatch) {
+      threshold = parseInt(singleMatch[1], 10);
     }
 
     allMarkets.push({
@@ -353,9 +289,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       endDate: market.endDate,
       volume: Number(market.volume || 0),
       liquidity: Number(market.liquidityNum || market.liquidity || 0),
-      slug: market.slug,
-      createdAt: market.createdAt || market.creationDate || null,
-      updatedAt: market.updatedAt || null
+      slug: market.slug
     });
   }
 
@@ -367,7 +301,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     });
   }
 
-  // Fallback to known weather temperature markets if filtering yields nothing
+  // Fallback to known weather temperature markets if Gamma returns none
   if (allMarkets.length === 0) {
     const fallback = KNOWN_MARKETS_FEB14
       .filter(m => getHoursToResolution(m.endDate, now) > minHoursToResolution)
@@ -388,10 +322,6 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       if (debug) console.log(`📋 Using ${fallback.length} fallback temperature markets`);
       return fallback.sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
     }
-  }
-
-  if (allMarkets.length === 0 && rawMarkets.length > 0 && debug) {
-    console.log(`⚠️ No matches after filtering from ${rawMarkets.length} active markets; check parser/city filters.`);
   }
 
   return allMarkets.sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
@@ -460,15 +390,73 @@ async function fetchWttrIn(city) {
   }
 }
 
+function fToC(f) {
+  return (Number(f) - 32) * 5 / 9;
+}
+
 async function fetchNOAA(city, date) {
   if (!isUSCity(city)) return null;
-  
+
+  const coords = CITY_COORDS[city.toLowerCase()];
+  const lat = coords[0];
+  const lon = coords[1];
+
+  // Preferred: direct NWS API (free, no key; requires User-Agent)
   try {
-    const coords = CITY_COORDS[city.toLowerCase()];
-    const lat = coords[0];
-    const lon = coords[1];
-    
-    // Use Open-Meteo with GFS model (NOAA)
+    const ua = process.env.NOAA_USER_AGENT || 'WeatherClaw/1.0 (michaelperry1121@gmail.com)';
+    const points = await axios.get(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, {
+      timeout: 10000,
+      headers: {
+        'User-Agent': ua,
+        'Accept': 'application/geo+json'
+      }
+    });
+
+    const forecastUrl = points?.data?.properties?.forecast;
+    if (forecastUrl) {
+      const fc = await axios.get(forecastUrl, {
+        timeout: 10000,
+        headers: {
+          'User-Agent': ua,
+          'Accept': 'application/geo+json'
+        }
+      });
+
+      const periods = fc?.data?.properties?.periods || [];
+      const dayPeriods = periods.filter(p => {
+        const d = String(p?.startTime || '').slice(0, 10);
+        return d === date;
+      });
+
+      if (dayPeriods.length) {
+        const tempsC = dayPeriods
+          .map(p => {
+            const t = Number(p?.temperature);
+            const unit = String(p?.temperatureUnit || 'F').toUpperCase();
+            if (!Number.isFinite(t)) return null;
+            return unit === 'C' ? t : fToC(t);
+          })
+          .filter(v => Number.isFinite(v));
+
+        if (tempsC.length) {
+          const maxC = Math.max(...tempsC);
+          const minC = Math.min(...tempsC);
+          return {
+            avgTemp: (maxC + minC) / 2,
+            minTemp: minC,
+            maxTemp: maxC,
+            source: 'NOAA NWS',
+            confidence: 0.88
+          };
+        }
+      }
+    }
+  } catch (e) {
+    // fallback below
+  }
+
+  // Fallback: Open-Meteo GFS proxy for NOAA-like signal
+  try {
     const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
       params: {
         latitude: lat,
@@ -480,19 +468,57 @@ async function fetchNOAA(city, date) {
       },
       timeout: 10000
     });
-    
+
     const dateIndex = res.data.daily.time.findIndex(t => t === date);
     if (dateIndex === -1) return null;
-    
+
     const maxC = res.data.daily.temperature_2m_max[dateIndex];
     const minC = res.data.daily.temperature_2m_min[dateIndex];
-    
+    if (maxC == null || minC == null) return null;
+
     return {
       avgTemp: (maxC + minC) / 2,
       minTemp: minC,
       maxTemp: maxC,
-      source: 'NOAA',
-      confidence: 0.85
+      source: 'NOAA (GFS)',
+      confidence: 0.82
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchXweather(city, date, lat, lon) {
+  const clientId = process.env.XWEATHER_CLIENT_ID || '';
+  const clientSecret = process.env.XWEATHER_CLIENT_SECRET || '';
+  if (!clientId || !clientSecret) return null;
+
+  try {
+    const location = `${lat},${lon}`;
+    const res = await axios.get(`https://data.api.xweather.com/forecasts/${location}`, {
+      params: {
+        client_id: clientId,
+        client_secret: clientSecret,
+        filter: 'day',
+        limit: 7
+      },
+      timeout: 12000
+    });
+
+    const periods = res?.data?.response?.[0]?.periods || [];
+    const period = periods.find(p => String(p?.dateTimeISO || '').slice(0, 10) === date);
+    if (!period) return null;
+
+    const maxC = Number(period.maxTempC);
+    const minC = Number(period.minTempC);
+    if (!Number.isFinite(maxC) || !Number.isFinite(minC)) return null;
+
+    return {
+      avgTemp: (maxC + minC) / 2,
+      minTemp: minC,
+      maxTemp: maxC,
+      source: 'Xweather',
+      confidence: 0.83
     };
   } catch (e) {
     return null;
@@ -545,44 +571,51 @@ async function fetchEnsembleForecast(city, date) {
   const sources = [];
   
   // Fetch all sources in parallel
-  const [ecmwf, openMeteo, noaa, wttr] = await Promise.all([
+  const [ecmwf, openMeteo, noaa, xweather, wttr] = await Promise.all([
     fetchECMWF(lat, lon, city, date),
     fetchOpenMeteo(lat, lon, date),
     fetchNOAA(city, date),
+    fetchXweather(city, date, lat, lon),
     fetchWttrIn(city)
   ]);
-  
-  let ecmwfSuccess = false;
-  
+
   if (ecmwf) {
-    sources.push({ name: 'ECMWF', weight: 0.35, forecast: ecmwf, confidence: 0.90 });
-    ecmwfSuccess = true;
+    sources.push({ name: 'ECMWF', weight: 0.30, forecast: ecmwf, confidence: 0.90 });
   }
-  
+
   if (openMeteo) {
-    sources.push({ 
-      name: 'Open-Meteo', 
-      weight: ecmwfSuccess ? 0.30 : 0.50, 
-      forecast: openMeteo, 
-      confidence: 0.75 
+    sources.push({
+      name: 'Open-Meteo',
+      weight: 0.40,
+      forecast: openMeteo,
+      confidence: 0.75
     });
   }
-  
+
   if (noaa) {
-    sources.push({ 
-      name: 'NOAA', 
-      weight: ecmwfSuccess ? 0.20 : 0.30, 
-      forecast: noaa, 
-      confidence: 0.85 
+    sources.push({
+      name: 'NOAA',
+      weight: 0.20,
+      forecast: noaa,
+      confidence: 0.86
     });
   }
-  
+
+  if (xweather) {
+    sources.push({
+      name: 'Xweather',
+      weight: 0.05,
+      forecast: xweather,
+      confidence: 0.83
+    });
+  }
+
   if (wttr) {
-    sources.push({ 
-      name: 'wttr.in', 
-      weight: ecmwfSuccess ? 0.15 : 0.20, 
-      forecast: wttr, 
-      confidence: 0.65 
+    sources.push({
+      name: 'wttr.in',
+      weight: 0.05,
+      forecast: wttr,
+      confidence: 0.65
     });
   }
   
@@ -672,65 +705,30 @@ function normalCdf(x, mean, sigma) {
   return 0.5 * (1 + erf((x - mean) / (sigma * Math.sqrt(2))));
 }
 
-function toCFromF(v) {
-  return (Number(v) - 32) * 5 / 9;
-}
+function calcEdge(forecast, market, midPrice, sigmaC = 2.0) {
+  let forecastProb = 0.5;
 
-function getTargetRangeC(market) {
-  const t = market.type;
-  const thr = market.threshold;
-
-  if (t === 'range_f') {
-    const [minF, maxF] = String(thr).split('-').map(x => Number(x));
-    return { low: toCFromF(minF), high: toCFromF(maxF) };
+  if (market.type === 'range') {
+    const [min, max] = market.threshold.split('-').map(x => parseInt(x, 10));
+    const minC = (min - 32) * 5 / 9;
+    const maxC = (max - 32) * 5 / 9;
+    forecastProb = Math.max(0, Math.min(1, normalCdf(maxC, forecast, sigmaC) - normalCdf(minC, forecast, sigmaC)));
+  } else if (market.type === 'above_f') {
+    const targetC = (market.threshold - 32) * 5 / 9;
+    forecastProb = 1 - normalCdf(targetC, forecast, sigmaC);
+  } else if (market.type === 'above') {
+    forecastProb = 1 - normalCdf(market.threshold, forecast, sigmaC);
+  } else {
+    const low = market.threshold - 0.75;
+    const high = market.threshold + 0.75;
+    forecastProb = Math.max(0, Math.min(1, normalCdf(high, forecast, sigmaC) - normalCdf(low, forecast, sigmaC)));
   }
-  if (t === 'range_c') {
-    const [minC, maxC] = String(thr).split('-').map(x => Number(x));
-    return { low: minC, high: maxC };
-  }
-  if (t === 'above_f') return { low: toCFromF(Number(thr)), high: Infinity };
-  if (t === 'above_c' || t === 'above') return { low: Number(thr), high: Infinity };
-  if (t === 'below_f') return { low: -Infinity, high: toCFromF(Number(thr)) };
-  if (t === 'below_c') return { low: -Infinity, high: Number(thr) };
-  if (t === 'single_f') {
-    const c = toCFromF(Number(thr));
-    return { low: c - (0.5 * 5 / 9), high: c + (0.5 * 5 / 9) };
-  }
-
-  // default single_c
-  const c = Number(thr);
-  return { low: c - 0.5, high: c + 0.5 };
-}
-
-function calcEdge(ensemble, market, midPrice, sigmaC = 2.0) {
-  const range = getTargetRangeC(market);
-  const samples = (ensemble?.rawSources || [])
-    .map(s => Number(s?.forecast?.maxTemp ?? s?.forecast?.avgTemp))
-    .filter(v => Number.isFinite(v));
-
-  const mean = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : Number(ensemble?.avgTemp || 0);
-  const variance = samples.length > 1
-    ? samples.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / samples.length
-    : Math.pow(Number(ensemble?.modelSpread || sigmaC || 2) || 2, 2);
-  const std = Math.max(1.0, Math.sqrt(Math.max(variance, 0.01)));
-
-  const empirical = samples.length
-    ? samples.filter(v => v >= range.low && v < range.high).length / samples.length
-    : 0.5;
-
-  const normalProb = Math.max(0, Math.min(1, normalCdf(range.high, mean, std) - normalCdf(range.low, mean, std)));
-  // Blend empirical ensemble membership with smoothed normal probability.
-  let forecastProb = (0.65 * empirical) + (0.35 * normalProb);
-  forecastProb = Math.max(0.01, Math.min(0.99, forecastProb));
 
   const edge = Math.abs(forecastProb - midPrice);
   return {
     edge,
     forecastProb,
-    direction: forecastProb > midPrice ? 'BUY YES' : 'BUY NO',
-    modelMean: mean,
-    modelStd: std,
-    sampleCount: samples.length
+    direction: forecastProb > midPrice ? 'BUY YES' : 'BUY NO'
   };
 }
 
@@ -752,8 +750,7 @@ async function scan() {
   const debugMarkets = process.argv.includes('--debug-markets');
   const modeArg = process.argv.find(a => a.startsWith('--mode='));
   const mode = modeArg ? modeArg.split('=')[1] : 'production';
-  // maxMarkets is a global cap to keep scans bounded (after per-date selection)
-  const maxMarkets = process.argv.includes('--test') ? 3 : Math.max(60, parseInt(process.env.MAX_SCAN_MARKETS || '240', 10));
+  const maxMarkets = process.argv.includes('--test') ? 3 : 999;
   const scanStart = new Date();
   const MIN_HOURS = 12;
   const LEAD_EDGE = 15;
@@ -778,29 +775,10 @@ async function scan() {
     candidatesAfterTimeFilter: markets.length
   };
   
-  // Limit markets while guaranteeing multi-day coverage.
-  // We group by date (derived from endDate) and take Top K newest per date bucket so Feb+2 can't be crowded out by Feb+1.
-  const K_PER_DATE = Math.max(10, parseInt(process.env.K_PER_DATE || '40', 10));
-  const groups = markets.reduce((acc, m) => {
-    (acc[m.date] ||= []).push(m);
-    return acc;
-  }, {});
-
-  const dateKeys = Object.keys(groups).sort();
-  let selected = [];
-  for (const d of dateKeys) {
-    const bucket = groups[d];
-    bucket.sort((a, b) => {
-      const ta = Date.parse(a.createdAt || a.updatedAt || a.endDate || 0) || 0;
-      const tb = Date.parse(b.createdAt || b.updatedAt || b.endDate || 0) || 0;
-      return tb - ta; // newest first
-    });
-    selected = selected.concat(bucket.slice(0, K_PER_DATE));
+  // Limit markets for faster testing
+  if (markets.length > maxMarkets) {
+    markets = markets.slice(0, maxMarkets);
   }
-
-  // Global safety cap (in case many date buckets are open)
-  if (selected.length > maxMarkets) selected = selected.slice(0, maxMarkets);
-  markets = selected;
   
   if (markets.length === 0) {
     if (isJson) {
@@ -820,10 +798,10 @@ async function scan() {
         skippedDetails: showAll ? [] : undefined,
         ensemble: true,
         mlEnabled: useML,
-        message: `No temperature markets resolving in >${MIN_HOURS}h found right now`
+        message: 'No temperature markets resolving in >12h found right now'
       }, null, 2));
     } else {
-      console.log(`❌ No temperature markets resolving in >${MIN_HOURS}h found right now`);
+      console.log('❌ No temperature markets resolving in >12h found right now');
     }
     return [];
   }
@@ -833,8 +811,14 @@ async function scan() {
   const edges = [];
   const skipped = [];
   const calibration = loadCalibration();
+  const scanDeadline = Date.now() + 240000; // stop processing 60s before 300s SIGKILL
   
   for (const market of markets) {
+    if (Date.now() > scanDeadline) {
+      if (!isJson) console.log('⏰ Approaching scan timeout, stopping market processing.');
+      skipped.push({ market: '(remaining markets)', reason: 'Scan timeout approaching' });
+      break;
+    }
     const hoursToEnd = getHoursToResolution(market.endDate, scanStart);
     
     const [ensemble, marketData] = await Promise.all([
@@ -873,7 +857,7 @@ async function scan() {
       : 2.4;
     const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
 
-    const { edge, forecastProb, direction, modelMean, modelStd, sampleCount } = calcEdge(forecast, market, midPrice, sigmaC);
+    const { edge, forecastProb, direction } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC);
     
     const edgePercent = Math.round(edge * 100);
     const marketProbPercent = Math.round(midPrice * 100);
@@ -929,11 +913,6 @@ async function scan() {
       goodPrice,
       evScore,
       sigmaC: Math.round(sigmaC * 100) / 100,
-      modelMean: Math.round(modelMean * 100) / 100,
-      modelStd: Math.round(modelStd * 100) / 100,
-      modelSamples: sampleCount,
-      marketType: market.type,
-      threshold: market.threshold,
       tier: 'TIER_C',
       qualifies12h: hoursToEnd > MIN_HOURS
     });
