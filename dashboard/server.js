@@ -1967,51 +1967,52 @@ wss.on('connection', ws => {
           .filter(p => String(p.marketId) === marketId)
           .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
 
-        if (!localPos) {
-          results.push({ marketId, success: false, error: 'No local position record found for selected market', percent: pct });
-          continue;
-        }
-
         const marketTitle = item.marketTitle || localPos?.marketTitle || `Market ${marketId}`;
         const closeDirection = reverseDirectionFromAction(localPos?.action || item.side || 'BUY YES');
-        const baseSize = Number(localPos?.sizeUSD || 5);
+        const baseSize = Number(localPos?.sizeUSD || item.sizeUSD || 5);
         const amount = Number(Math.max(1, (baseSize * pct / 100)).toFixed(2));
 
-        updatePositionLifecycle(localPos, {
-          status: 'exit_requested',
-          exitReason: `Manual close requested (${pct}%)`,
-          requestedClosePercent: pct,
-          plannedExitAt: new Date().toISOString(),
-          verificationStatus: 'pending'
-        });
+        if (localPos) {
+          updatePositionLifecycle(localPos, {
+            status: 'exit_requested',
+            exitReason: `Manual close requested (${pct}%)`,
+            requestedClosePercent: pct,
+            plannedExitAt: new Date().toISOString(),
+            verificationStatus: 'pending'
+          });
+        } else {
+          addRationale(`[Close Selected] No local record for ${marketTitle}; using Bankr row fallback close.`);
+        }
 
         const result = await executeViaBankr({ id: marketId, market: marketTitle, direction: closeDirection }, amount, (u) => {
           ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-close', market: marketTitle, ...u } }));
         });
 
         if (result.success) {
-          updatePositionLifecycle(localPos, {
-            status: 'close_pending_verification',
-            closeRequestJobId: result.jobId || null,
-            closeSubmittedAt: new Date().toISOString(),
-            verificationStatus: result.unverified ? 'pending_unverified' : 'pending'
-          });
-
-          const verify = await verifyPositionClosedWithBankr(localPos, (u) => {
-            ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-close-verify', market: marketTitle, ...u } }));
-          });
-
-          if (verify.verified) {
-            closePositionRecord(localPos, `Manual close verified (${pct}%)`, localPos.pnlPercent ?? null, { verificationNote: verify.reason });
-          } else {
+          if (localPos) {
             updatePositionLifecycle(localPos, {
-              status: 'close_unverified',
-              verificationStatus: 'unverified',
-              verificationNote: verify.reason,
-              closeVerificationCheckedAt: new Date().toISOString()
+              status: 'close_pending_verification',
+              closeRequestJobId: result.jobId || null,
+              closeSubmittedAt: new Date().toISOString(),
+              verificationStatus: result.unverified ? 'pending_unverified' : 'pending'
             });
+
+            const verify = await verifyPositionClosedWithBankr(localPos, (u) => {
+              ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-close-verify', market: marketTitle, ...u } }));
+            });
+
+            if (verify.verified) {
+              closePositionRecord(localPos, `Manual close verified (${pct}%)`, localPos.pnlPercent ?? null, { verificationNote: verify.reason });
+            } else {
+              updatePositionLifecycle(localPos, {
+                status: 'close_unverified',
+                verificationStatus: 'unverified',
+                verificationNote: verify.reason,
+                closeVerificationCheckedAt: new Date().toISOString()
+              });
+            }
           }
-        } else {
+        } else if (localPos) {
           updatePositionLifecycle(localPos, {
             status: 'open',
             verificationStatus: 'failed',
@@ -2019,7 +2020,7 @@ wss.on('connection', ws => {
           });
         }
 
-        results.push({ marketId, success: !!result.success, error: result.error || null, jobId: result.jobId || null, percent: pct });
+        results.push({ marketId, success: !!result.success, error: result.error || null, jobId: result.jobId || null, percent: pct, usedLocal: !!localPos });
       }
 
       await emitBankrPositions(ws, { force: true });
