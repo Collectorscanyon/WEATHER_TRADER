@@ -1075,19 +1075,27 @@ function extractMarketIds(text = '') {
     }
   }
 
-
   (t.match(/OPEN\s*:\s*(\d{5,12})/gi) || []).forEach(m => {
     const n = m.match(/(\d{5,12})/);
-    if (n) ids.add(String(n[1]));
-    reliable = true;
+    if (n) {
+      ids.add(String(n[1]));
+      reliable = true;
+    }
   });
 
   (t.match(/market\s*id\s*[:#-]?\s*(\d{5,12})/gi) || []).forEach(m => {
     const n = m.match(/(\d{5,12})/);
-    if (n) ids.add(String(n[1]));
+    if (n) {
+      ids.add(String(n[1]));
+      reliable = true;
+    }
   });
 
   if (/OPEN_MARKET_IDS\s*:\s*NONE/i.test(t) || /"open_market_ids"\s*:\s*\[\s*\]/i.test(t)) {
+    reliable = true;
+  }
+
+  if (!reliable && ids.size > 0) {
     reliable = true;
   }
 
@@ -1130,7 +1138,8 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     }
 
     const parsed = extractMarketIds(result.response || '');
-    if (!parsed.reliable) {
+    const usable = parsed.reliable || (parsed.ids || []).length > 0;
+    if (!usable) {
       if (Array.isArray(bankrOpenCache?.ids)) {
         return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format' };
       }
@@ -1140,12 +1149,12 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     bankrOpenCache = {
       ids: parsed.ids,
       fetchedAt: new Date().toISOString(),
-      reliable: true,
+      reliable: !!parsed.reliable,
       raw: String(result.response || '').slice(0, 500)
     };
     saveBankrOpenCache();
 
-    return { success: true, ids: parsed.ids, reliable: true, source: 'bankr' };
+    return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
   })();
 
   try {
@@ -1610,6 +1619,7 @@ wss.on('connection', ws => {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'auto_scan', error: e.message } }));
   });
 
+  ws._lastBankrLoadAt = 0;
   ws.on('message', async raw => {
     let cmd;
     try { cmd = JSON.parse(raw); } catch { return; }
@@ -1625,6 +1635,12 @@ wss.on('connection', ws => {
     }
 
     if (cmd.type === 'load_bankr_positions') {
+      const now = Date.now();
+      if (now - (ws._lastBankrLoadAt || 0) < 3000) {
+        return;
+      }
+      ws._lastBankrLoadAt = now;
+
       const force = !!cmd.data?.force;
       addRationale(`Fetching positions from Bankr${force ? ' (forced refresh)' : ' (cached if fresh)'}...`);
       await emitBankrPositions(ws, { force });
