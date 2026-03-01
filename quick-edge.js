@@ -21,6 +21,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname);
 const CALIBRATION_FILE = path.join(ROOT, 'state', 'confidence-calibration.json');
+let LAST_DISCOVERY_STATS = null;
 
 // Load ML forecaster if available
 let mlForecaster = null;
@@ -31,23 +32,124 @@ try {
 }
 
 const CITY_COORDS = {
-  'atlanta': [33.7490, -84.3880, 'US'],
-  'london': [51.5074, -0.1278, 'UK'],
-  'buenos aires': [-34.6037, -58.3816, 'AR'],
-  'dallas': [32.7767, -96.7970, 'US'],
-  'seattle': [47.6062, -122.3321, 'US'],
-  'wellington': [-41.2865, 174.7762, 'NZ'],
-  'miami': [25.7617, -80.1918, 'US'],
-  'seoul': [37.5665, 126.9780, 'KR'],
+  // Core weather market cities
   'new york city': [40.7128, -74.0060, 'US'],
+  'new york': [40.7128, -74.0060, 'US'],
   'nyc': [40.7128, -74.0060, 'US'],
-  'ankara': [39.9334, 32.8597, 'TR'],
+  'seattle': [47.6062, -122.3321, 'US'],
   'chicago': [41.8781, -87.6298, 'US'],
+  'miami': [25.7617, -80.1918, 'US'],
+  'dallas': [32.7767, -96.7970, 'US'],
+  'atlanta': [33.7490, -84.3880, 'US'],
+  'london': [51.5074, -0.1278, 'GB'],
+  'buenos aires': [-34.6037, -58.3816, 'AR'],
+  'ankara': [39.9334, 32.8597, 'TR'],
+  'wellington': [-41.2865, 174.7762, 'NZ'],
+  'seoul': [37.5665, 126.9780, 'KR'],
   'toronto': [43.6532, -79.3832, 'CA'],
   'paris': [48.8566, 2.3522, 'FR'],
+  'sao paulo': [-23.5505, -46.6333, 'BR'],
+  'minneapolis': [44.9778, -93.2650, 'US'],
+  'dubai': [25.2048, 55.2708, 'AE'],
+
+  // US expansion
+  'boston': [42.3601, -71.0589, 'US'],
+  'philadelphia': [39.9526, -75.1652, 'US'],
+  'washington': [38.9072, -77.0369, 'US'],
+  'washington dc': [38.9072, -77.0369, 'US'],
+  'detroit': [42.3314, -83.0458, 'US'],
+  'houston': [29.7604, -95.3698, 'US'],
+  'phoenix': [33.4484, -112.0740, 'US'],
+  'denver': [39.7392, -104.9903, 'US'],
+  'los angeles': [34.0522, -118.2437, 'US'],
+  'la': [34.0522, -118.2437, 'US'],
+  'san francisco': [37.7749, -122.4194, 'US'],
+  'sf': [37.7749, -122.4194, 'US'],
+  'san diego': [32.7157, -117.1611, 'US'],
+  'sacramento': [38.5816, -121.4944, 'US'],
+  'las vegas': [36.1699, -115.1398, 'US'],
+  'portland': [45.5152, -122.6784, 'US'],
+  'salt lake city': [40.7608, -111.8910, 'US'],
+  'albuquerque': [35.0844, -106.6504, 'US'],
+  'oklahoma city': [35.4676, -97.5164, 'US'],
+  'kansas city': [39.0997, -94.5786, 'US'],
+  'st louis': [38.6270, -90.1994, 'US'],
+  'new orleans': [29.9511, -90.0715, 'US'],
+  'nashville': [36.1627, -86.7816, 'US'],
+  'charlotte': [35.2271, -80.8431, 'US'],
+  'raleigh': [35.7796, -78.6382, 'US'],
+  'orlando': [28.5383, -81.3792, 'US'],
+  'tampa': [27.9506, -82.4572, 'US'],
+  'cincinnati': [39.1031, -84.5120, 'US'],
+  'cleveland': [41.4993, -81.6944, 'US'],
+  'columbus': [39.9612, -82.9988, 'US'],
+  'indianapolis': [39.7684, -86.1581, 'US'],
+  'milwaukee': [43.0389, -87.9065, 'US'],
+  'pittsburgh': [40.4406, -79.9959, 'US'],
+  'baltimore': [39.2904, -76.6122, 'US'],
+  'memphis': [35.1495, -90.0490, 'US'],
+  'austin': [30.2672, -97.7431, 'US'],
+  'san antonio': [29.4241, -98.4936, 'US'],
+
+  // Europe
+  'berlin': [52.5200, 13.4050, 'DE'],
+  'madrid': [40.4168, -3.7038, 'ES'],
+  'rome': [41.9028, 12.4964, 'IT'],
+  'lisbon': [38.7223, -9.1393, 'PT'],
+  'amsterdam': [52.3676, 4.9041, 'NL'],
+  'brussels': [50.8503, 4.3517, 'BE'],
+  'vienna': [48.2082, 16.3738, 'AT'],
+  'prague': [50.0755, 14.4378, 'CZ'],
+  'warsaw': [52.2297, 21.0122, 'PL'],
+  'stockholm': [59.3293, 18.0686, 'SE'],
+  'oslo': [59.9139, 10.7522, 'NO'],
+  'copenhagen': [55.6761, 12.5683, 'DK'],
+  'helsinki': [60.1699, 24.9384, 'FI'],
+  'dublin': [53.3498, -6.2603, 'IE'],
+  'zurich': [47.3769, 8.5417, 'CH'],
+  'geneva': [46.2044, 6.1432, 'CH'],
+  'athens': [37.9838, 23.7275, 'GR'],
+  'istanbul': [41.0082, 28.9784, 'TR'],
+
+  // Asia-Pacific
   'tokyo': [35.6762, 139.6503, 'JP'],
+  'osaka': [34.6937, 135.5023, 'JP'],
+  'beijing': [39.9042, 116.4074, 'CN'],
+  'shanghai': [31.2304, 121.4737, 'CN'],
+  'hong kong': [22.3193, 114.1694, 'HK'],
+  'taipei': [25.0330, 121.5654, 'TW'],
+  'singapore': [1.3521, 103.8198, 'SG'],
+  'bangkok': [13.7563, 100.5018, 'TH'],
+  'kuala lumpur': [3.1390, 101.6869, 'MY'],
+  'jakarta': [-6.2088, 106.8456, 'ID'],
+  'manila': [14.5995, 120.9842, 'PH'],
+  'hanoi': [21.0278, 105.8342, 'VN'],
+  'delhi': [28.6139, 77.2090, 'IN'],
+  'mumbai': [19.0760, 72.8777, 'IN'],
+  'doha': [25.2854, 51.5310, 'QA'],
+  'riyadh': [24.7136, 46.6753, 'SA'],
   'sydney': [-33.8688, 151.2093, 'AU'],
-  'auckland': [-36.8485, 174.7633, 'NZ']
+  'melbourne': [-37.8136, 144.9631, 'AU'],
+  'brisbane': [-27.4698, 153.0251, 'AU'],
+  'perth': [-31.9505, 115.8605, 'AU'],
+  'auckland': [-36.8485, 174.7633, 'NZ'],
+
+  // Americas + Africa
+  'vancouver': [49.2827, -123.1207, 'CA'],
+  'montreal': [45.5017, -73.5673, 'CA'],
+  'calgary': [51.0447, -114.0719, 'CA'],
+  'mexico city': [19.4326, -99.1332, 'MX'],
+  'monterrey': [25.6866, -100.3161, 'MX'],
+  'bogota': [4.7110, -74.0721, 'CO'],
+  'lima': [-12.0464, -77.0428, 'PE'],
+  'santiago': [-33.4489, -70.6693, 'CL'],
+  'rio de janeiro': [-22.9068, -43.1729, 'BR'],
+  'cairo': [30.0444, 31.2357, 'EG'],
+  'johannesburg': [-26.2041, 28.0473, 'ZA'],
+  'cape town': [-33.9249, 18.4241, 'ZA'],
+  'nairobi': [-1.2921, 36.8219, 'KE'],
+  'lagos': [6.5244, 3.3792, 'NG'],
+  'casablanca': [33.5731, -7.5898, 'MA']
 };
 
 // Base market templates - will be cloned with dynamic dates
@@ -188,6 +290,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
   // Fetch broad universe (no tag filter), then client-side filter
   const rawMarkets = [];
+  const stats = { totalFetched: 0, weatherFilterPassed: 0, temperatureFilterPassed: 0, precipFilterPassed: 0, firstTemperatureMarkets: [] };
   const pageSize = 500;
   const maxPages = 6; // up to 3000 for better weather market coverage
 
@@ -199,7 +302,9 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
           active: true,
           closed: false,
           limit: pageSize,
-          offset
+          offset,
+          order: 'volume',
+          ascending: false
         },
         timeout: 20000
       });
@@ -209,7 +314,19 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       if (chunk.length < pageSize) break;
     } catch (e) {
       if (debug) console.log(`⚠️ Page ${page} fetch error: ${e.message}`);
-      break; // continue with what we have
+      // Retry without order params for compatibility
+      try {
+        const retry = await axios.get('https://gamma-api.polymarket.com/markets', {
+          params: { active: true, closed: false, limit: pageSize, offset },
+          timeout: 20000
+        });
+        const chunk = Array.isArray(retry.data) ? retry.data : [];
+        rawMarkets.push(...chunk);
+        if (chunk.length < pageSize) break;
+      } catch (e2) {
+        if (debug) console.log(`⚠️ Retry page ${page} failed: ${e2.message}`);
+        break; // continue with what we have
+      }
     }
   }
 
@@ -224,15 +341,29 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     if (debug) console.log(`⚠️ series backfill error: ${e.message}`);
   }
 
+  // de-duplicate fetched markets by id
+  const deduped = [];
+  const seenIds = new Set();
+  for (const m of rawMarkets) {
+    const id = String(m?.id || '');
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    deduped.push(m);
+  }
+  rawMarkets.length = 0;
+  rawMarkets.push(...deduped);
+  stats.totalFetched = rawMarkets.length;
+
   const debugCandidates = [];
 
   for (const market of rawMarkets) {
     const question = (market.question || '').toLowerCase();
 
     const hasTemp = /temperature|°c|°f|celsius|fahrenheit/.test(question);
-    const isHighMax = /high|highest|max|maximum|min|minimum/.test(question);
+    const isHighMax = /highest|high|max|maximum|minimum|low/.test(question);
     const hasPrecip = /\bprecipitation\b|\brain\b|\bsnow\b|inches\s+of|inch\s+of/.test(question);
     const hasNumber = /\d+/.test(question);
+    const hasTempUnitPattern = /(\d+(?:\.\d+)?\s*(?:°\s*[cf]|[cf]\b|celsius|fahrenheit))|(\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*°\s*[cf])/i.test(question);
     const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(question);
 
     let city = null;
@@ -252,10 +383,25 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     }
 
     const hasFocusCity = !!city;
-    const isWeather = hasTemp || hasPrecip;
-    const isValidWeather = (hasTemp && isHighMax) || hasPrecip;
+    const tempPass = hasTemp && isHighMax && hasNumber && hasTempUnitPattern && hasFocusCity && !isNoise;
+    const precipPass = hasPrecip && hasNumber && hasFocusCity && !isNoise;
+    const weatherPass = tempPass || precipPass;
 
-    if (debug && isWeather) {
+    if (weatherPass) stats.weatherFilterPassed += 1;
+    if (tempPass) {
+      stats.temperatureFilterPassed += 1;
+      if (stats.firstTemperatureMarkets.length < 10) {
+        stats.firstTemperatureMarkets.push({
+          id: market.id,
+          question: market.question,
+          volume: Number(market.volume || 0),
+          endDate: market.endDate || null
+        });
+      }
+    }
+    if (precipPass) stats.precipFilterPassed += 1;
+
+    if (debug && (hasTemp || hasPrecip)) {
       const hoursToEnd = market.endDate ? getHoursToResolution(market.endDate, now) : null;
       debugCandidates.push({
         question: market.question,
@@ -270,7 +416,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       });
     }
 
-    if (!(isValidWeather && hasNumber && hasFocusCity) || isNoise) continue;
+    if (!weatherPass) continue;
     if (!market.endDate) continue;
 
     const hoursToEnd = getHoursToResolution(market.endDate, now);
@@ -367,6 +513,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     }
   }
 
+  LAST_DISCOVERY_STATS = { ...stats };
   return allMarkets.sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
 }
 
@@ -379,7 +526,7 @@ async function fetchWeatherBroadStats({ minHoursToResolution = 12, now = new Dat
     const offset = page * pageSize;
     try {
       const response = await axios.get('https://gamma-api.polymarket.com/markets', {
-        params: { active: true, closed: false, limit: pageSize, offset },
+        params: { active: true, closed: false, limit: pageSize, offset, order: 'volume', ascending: false },
         timeout: 20000
       });
       const chunk = Array.isArray(response.data) ? response.data : [];
@@ -1023,7 +1170,12 @@ async function scan() {
   const diagnostics = {
     mode,
     minHoursToResolution: MIN_HOURS,
-    candidatesAfterTimeFilter: markets.length
+    candidatesAfterTimeFilter: markets.length,
+    totalFetched: LAST_DISCOVERY_STATS?.totalFetched || 0,
+    weatherFilterPassed: LAST_DISCOVERY_STATS?.weatherFilterPassed || 0,
+    temperatureFilterPassed: LAST_DISCOVERY_STATS?.temperatureFilterPassed || 0,
+    precipFilterPassed: LAST_DISCOVERY_STATS?.precipFilterPassed || 0,
+    firstTemperatureMarkets: LAST_DISCOVERY_STATS?.firstTemperatureMarkets || []
   };
   
   // Limit markets for faster testing
