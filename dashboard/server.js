@@ -890,7 +890,9 @@ async function runQuickEdge() {
             totalMarkets: data.totalMarkets || 0,
             qualifyingEdges: data.qualifyingEdges || 0,
             dateBuckets: data.dateBuckets || {}
-          }
+          },
+          diagnostics: data.diagnostics || null,
+          message: data.message || null
         };
         atomicWriteJson(LAST_SCAN_FILE, lastScan);
         appendEvent('SCAN_COMPLETED', {
@@ -915,6 +917,9 @@ async function runQuickEdge() {
         const topCal = allEdges.find(e => Number(e.calibrationDelta || 0) !== 0);
         if (topCal) {
           addRationale(`Calibration applied: ${topCal.market} (samples ${topCal.calibrationSamplesCity || 0}) → Conf ${topCal.preCalibrationConfidence || topCal.confidence}% → ${topCal.confidence}%`);
+        }
+        if (data?.message) {
+          addRationale(`Scan note: ${data.message}`);
         }
         addRationale(`Scan complete: ${allEdges.length} candidates, ${(data.edges || []).length} autotrade-qualified.`);
         return resolve({ success: true, data: lastScan });
