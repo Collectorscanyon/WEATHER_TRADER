@@ -327,6 +327,50 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
   return allMarkets.sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
 }
 
+async function fetchWeatherBroadStats({ minHoursToResolution = 12, now = new Date() } = {}) {
+  const rawMarkets = [];
+  const pageSize = 500;
+  const maxPages = 2;
+
+  for (let page = 0; page < maxPages; page++) {
+    const offset = page * pageSize;
+    try {
+      const response = await axios.get('https://gamma-api.polymarket.com/markets', {
+        params: { active: true, closed: false, limit: pageSize, offset },
+        timeout: 20000
+      });
+      const chunk = Array.isArray(response.data) ? response.data : [];
+      rawMarkets.push(...chunk);
+      if (chunk.length < pageSize) break;
+    } catch {
+      break;
+    }
+  }
+
+  let weatherBroad = 0;
+  let precip = 0;
+  let precipGt12 = 0;
+
+  for (const m of rawMarkets) {
+    const q = String(m.question || '').toLowerCase();
+    const isWeather = /(weather|precip|rain|snow|inches|temperature|temp|°c|°f|celsius|fahrenheit)/.test(q);
+    if (!isWeather) continue;
+    weatherBroad++;
+
+    const isPrecip = /(precip|rain|snow|inches)/.test(q);
+    if (!isPrecip) continue;
+    precip++;
+
+    if (m.endDate) {
+      const h = getHoursToResolution(m.endDate, now);
+      if (h > minHoursToResolution) precipGt12++;
+    }
+  }
+
+  return { weatherBroad, precip, precipGt12 };
+}
+
+
 // ============ ENSEMBLE FORECAST FUNCTIONS ============
 
 function isUSCity(city) {
@@ -781,6 +825,7 @@ async function scan() {
   }
   
   if (markets.length === 0) {
+    const broad = await fetchWeatherBroadStats({ minHoursToResolution: MIN_HOURS, now: scanStart });
     if (isJson) {
       console.log(JSON.stringify({
         timestamp: new Date().toISOString(),
@@ -798,10 +843,16 @@ async function scan() {
         skippedDetails: showAll ? [] : undefined,
         ensemble: true,
         mlEnabled: useML,
-        message: 'No temperature markets resolving in >12h found right now'
+        diagnostics: {
+          ...diagnostics,
+          weatherBroadMarkets: broad.weatherBroad,
+          precipMarkets: broad.precip,
+          precipMarketsGt12h: broad.precipGt12
+        },
+        message: `No temperature markets resolving in >12h found right now (weather broad=${broad.weatherBroad}, precip>${MIN_HOURS}h=${broad.precipGt12})`
       }, null, 2));
     } else {
-      console.log('❌ No temperature markets resolving in >12h found right now');
+      console.log(`❌ No temperature markets resolving in >12h found right now (weather broad=${broad.weatherBroad}, precip>${MIN_HOURS}h=${broad.precipGt12})`);
     }
     return [];
   }

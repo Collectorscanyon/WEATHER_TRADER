@@ -48,6 +48,13 @@ function isGenericPositionTitle(title = '') {
   return /^open\s+position\s+\d{4,}$/i.test(String(title || '').trim()) || /^position\s+\d{4,}$/i.test(String(title || '').trim());
 }
 
+function parseNumeric(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const n = Number(String(value).replace(/[^0-9.\-]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
 function normalizeBankrPosition(pos = {}, source = 'bankr') {
   const marketId = String(
     pos.marketId ?? pos.market_id ?? pos.id ?? pos.conditionId ?? pos.condition_id ?? pos.market ?? ''
@@ -58,16 +65,19 @@ function normalizeBankrPosition(pos = {}, source = 'bankr') {
     marketTitle,
     side: String(pos.side ?? pos.outcome ?? pos.direction ?? pos.action ?? 'UNKNOWN').toUpperCase(),
     action: String(pos.action ?? pos.side ?? pos.outcome ?? pos.direction ?? 'UNKNOWN').toUpperCase(),
-    sizeUSD: pos.sizeUSD != null ? Number(pos.sizeUSD) : (pos.size_usd != null ? Number(pos.size_usd) : (pos.size != null ? Number(pos.size) : (pos.amount != null ? Number(pos.amount) : null))),
-    shares: pos.shares != null ? Number(pos.shares) : (pos.qty != null ? Number(pos.qty) : null),
-    entryPrice: pos.entryPrice ?? pos.entry_price ?? pos.avgEntryPrice ?? pos.avg_entry_price ?? null,
-    currentPrice: pos.currentPrice ?? pos.current_price ?? pos.curPrice ?? null,
-    pnlPercent: pos.pnlPercent ?? pos.pnl_percent ?? pos.returnPercent ?? null,
-    pnlUsd: pos.pnlUsd ?? pos.pnl_usd ?? pos.pnl ?? null,
+    sizeUSD: parseNumeric(pos.sizeUSD ?? pos.size_usd ?? pos.size ?? pos.amount ?? pos.position_value),
+    shares: parseNumeric(pos.shares ?? pos.qty),
+    entryPrice: parseNumeric(pos.entryPrice ?? pos.entry_price ?? pos.avgEntryPrice ?? pos.avg_entry_price ?? pos.avg_buy_price),
+    currentPrice: parseNumeric(pos.currentPrice ?? pos.current_price ?? pos.curPrice ?? pos.mark_price),
+    pnlPercent: parseNumeric(pos.pnlPercent ?? pos.pnl_percent ?? pos.returnPercent ?? pos.pnl_pct),
+    pnlUsd: parseNumeric(pos.pnlUsd ?? pos.pnl_usd ?? pos.pnl ?? pos.pnl_dollars),
+    endDate: pos.endDate ?? pos.end_date ?? null,
+    redeemable: Boolean(pos.redeemable),
     status: 'open',
     source
   };
 }
+
 function syntheticMarketId(title = '', side = '') {
   const base = `${String(title || '').toLowerCase().trim()}|${String(side || '').toLowerCase().trim()}`;
   let h = 0;
@@ -1173,10 +1183,14 @@ function extractBankrOpenPayload(text = '') {
 
         const title = String(cells[0] || '').trim();
         const outcome = String(cells[1] || '').trim().toUpperCase();
-        const shares = Number(String(cells[2] || '').replace(/[^0-9.\-]/g, ''));
-        const currentPrice = Number(String(cells[4] || '').replace(/[^0-9.\-]/g, ''));
-        const positionValue = Number(String(cells[5] || '').replace(/[^0-9.\-]/g, ''));
-        const redeemableCol = String(cells[9] || cells[8] || '').trim();
+        const shares = parseNumeric(cells[2]);
+        const avgBuyPrice = parseNumeric(cells[3]);
+        const currentPrice = parseNumeric(cells[4]);
+        const positionValue = parseNumeric(cells[5]);
+        const pnlUsd = parseNumeric(cells[6]);
+        const pnlPercent = parseNumeric(cells[7]);
+        const redeemableCol = String(cells[8] || '').trim();
+        const endDate = String(cells[9] || '').trim();
         const redeemable = /✅|yes|true/i.test(redeemableCol);
 
         if (!isWeatherMarketTitle(title)) continue;
@@ -1189,9 +1203,14 @@ function extractBankrOpenPayload(text = '') {
           marketTitle: title,
           side: outcome || 'UNKNOWN',
           action: outcome === 'NO' ? 'BUY NO' : (outcome === 'YES' ? 'BUY YES' : 'UNKNOWN'),
-          shares: Number.isFinite(shares) ? shares : null,
-          currentPrice: Number.isFinite(currentPrice) ? currentPrice : null,
-          sizeUSD: Number.isFinite(positionValue) ? positionValue : null,
+          shares,
+          entryPrice: avgBuyPrice,
+          currentPrice,
+          sizeUSD: positionValue,
+          pnlUsd,
+          pnlPercent,
+          endDate: endDate || null,
+          redeemable,
           status: 'open',
           source: 'bankr-table'
         };
@@ -1332,7 +1351,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       'List ONLY my currently OPEN WEATHER positions on Polymarket.',
       'Exclude sports, politics, crypto, and any non-weather markets.',
       'Return EXACTLY this JSON on one line with no extra text:',
-      '{"open_market_ids":["<id>"],"open_weather_positions":[{"market_id":"<id>","title":"<title>","side":"YES|NO","shares":0,"size_usd":0}]}',
+      '{"open_market_ids":["<id>"],"open_weather_positions":[{"market_id":"<id>","title":"<title>","side":"YES|NO","shares":0,"avg_buy_price":0,"current_price":0,"position_value":0,"pnl_usd":0,"pnl_percent":0,"redeemable":false,"end_date":"YYYY-MM-DD"}]}',
       'If none are open return: {"open_market_ids":[],"open_weather_positions":[]}'
     ].join(' ');
 
