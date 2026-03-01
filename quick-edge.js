@@ -213,6 +213,17 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     }
   }
 
+  // Backfill from weather series/events because /markets index can omit low-volume weather markets.
+  try {
+    const seriesMarkets = await fetchMarketsFromWeatherSeries(now, minHoursToResolution, debug);
+    if (seriesMarkets.length) {
+      rawMarkets.push(...seriesMarkets);
+      if (debug) console.log(`🧩 Added ${seriesMarkets.length} weather markets from series backfill`);
+    }
+  } catch (e) {
+    if (debug) console.log(`⚠️ series backfill error: ${e.message}`);
+  }
+
   const debugCandidates = [];
 
   for (const market of rawMarkets) {
@@ -400,6 +411,58 @@ async function fetchWeatherBroadStats({ minHoursToResolution = 12, now = new Dat
   }
 
   return { weatherBroad, precip, precipGt12 };
+}
+
+async function fetchMarketsFromWeatherSeries(now = new Date(), minHoursToResolution = 12, debug = false) {
+  const fromSeries = [];
+  try {
+    const listResp = await axios.get('https://gamma-api.polymarket.com/series', {
+      params: { limit: 400, offset: 0 },
+      timeout: 20000
+    });
+    const seriesList = Array.isArray(listResp.data) ? listResp.data : [];
+
+    const weatherSeries = seriesList.filter(s => {
+      const t = String(s?.title || s?.slug || '').toLowerCase();
+      if (/ukraine|train/.test(t)) return false;
+      return /daily weather|precipitation|weather|temperature/.test(t);
+    });
+
+    if (debug) console.log(`🧩 Weather series candidates: ${weatherSeries.length}`);
+
+    for (const item of weatherSeries.slice(0, 40)) {
+      try {
+        const detail = await axios.get(`https://gamma-api.polymarket.com/series/${item.id}`, { timeout: 20000 });
+        const events = Array.isArray(detail.data?.events) ? detail.data.events : [];
+        for (const ev of events) {
+          const markets = Array.isArray(ev?.markets) ? ev.markets : [];
+          for (const m of markets) {
+            if (!m || !m.active || m.closed) continue;
+            if (!m.endDate) continue;
+            const h = getHoursToResolution(m.endDate, now);
+            if (h <= minHoursToResolution) continue;
+            fromSeries.push({
+              id: m.id,
+              question: m.question,
+              endDate: m.endDate,
+              volume: Number(m.volume || m.volumeNum || 0),
+              liquidityNum: Number(m.liquidityNum || m.liquidity || 0),
+              liquidity: Number(m.liquidityNum || m.liquidity || 0),
+              slug: m.slug
+            });
+          }
+        }
+      } catch (e) {
+        if (debug) console.log(`⚠️ series ${item.id} fetch failed: ${e.message}`);
+      }
+    }
+  } catch (e) {
+    if (debug) console.log(`⚠️ weather series list fetch failed: ${e.message}`);
+  }
+
+  const byId = new Map();
+  for (const m of fromSeries) byId.set(String(m.id), m);
+  return Array.from(byId.values());
 }
 
 
