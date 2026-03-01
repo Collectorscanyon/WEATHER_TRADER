@@ -220,6 +220,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
     const hasTemp = /temperature|°c|°f|celsius|fahrenheit/.test(question);
     const isHighMax = /high|highest|max|maximum|min|minimum/.test(question);
+    const hasPrecip = /precip|rain|snow|inches|inch/.test(question);
     const hasNumber = /\d+/.test(question);
     const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(question);
 
@@ -240,13 +241,16 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     }
 
     const hasFocusCity = !!city;
+    const isWeather = hasTemp || hasPrecip;
+    const isValidWeather = (hasTemp && isHighMax) || hasPrecip;
 
-    if (debug && hasTemp && isHighMax) {
+    if (debug && isWeather) {
       const hoursToEnd = market.endDate ? getHoursToResolution(market.endDate, now) : null;
       debugCandidates.push({
         question: market.question,
         hasTemp,
         isHighMax,
+        hasPrecip,
         hasNumber,
         hasFocusCity,
         hoursToEnd: hoursToEnd === null ? null : Math.round(hoursToEnd),
@@ -255,7 +259,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       });
     }
 
-    if (!(hasTemp && isHighMax && hasNumber && hasFocusCity) || isNoise) continue;
+    if (!(isValidWeather && hasNumber && hasFocusCity) || isNoise) continue;
     if (!market.endDate) continue;
 
     const hoursToEnd = getHoursToResolution(market.endDate, now);
@@ -567,6 +571,100 @@ async function fetchXweather(city, date, lat, lon) {
   } catch (e) {
     return null;
   }
+}
+
+// Precipitation forecast functions
+async function fetchOpenMeteoPrecipitation(lat, lon, date) {
+  try {
+    const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      params: {
+        latitude: lat,
+        longitude: lon,
+        daily: 'precipitation_sum',
+        forecast_days: 7,
+        timezone: 'auto'
+      },
+      timeout: 10000
+    });
+
+    const dateIndex = res.data.daily.time.findIndex(t => t === date);
+    if (dateIndex === -1) return null;
+
+    const precipMm = res.data.daily.precipitation_sum[dateIndex];
+    if (precipMm === null || precipMm === undefined) return null;
+
+    const precipIn = precipMm / 25.4;
+
+    return {
+      precipitationIn: precipIn,
+      precipitationMm: precipMm,
+      source: 'Open-Meteo',
+      confidence: 0.75
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchXweatherPrecipitation(city, date, lat, lon) {
+  const clientId = process.env.XWEATHER_CLIENT_ID || '';
+  const clientSecret = process.env.XWEATHER_CLIENT_SECRET || '';
+  if (!clientId || !clientSecret) return null;
+
+  try {
+    const res = await axios.get(`https://data.api.xweather.com/forecasts/${lat},${lon}`, {
+      params: { client_id: clientId, client_secret: clientSecret, filter: 'day', limit: 7 },
+      timeout: 12000
+    });
+
+    const periods = res?.data?.response?.[0]?.periods || [];
+    const period = periods.find(p => String(p?.dateTimeISO || '').slice(0, 10) === date);
+    if (!period) return null;
+
+    const precipIn = Number(period.precipIN);
+    const precipMm = Number(period.precipMM);
+
+    if (!Number.isFinite(precipIn) && !Number.isFinite(precipMm)) return null;
+
+    return {
+      precipitationIn: Number.isFinite(precipIn) ? precipIn : precipMm / 25.4,
+      precipitationMm: Number.isFinite(precipMm) ? precipMm : precipIn * 25.4,
+      source: 'Xweather',
+      confidence: 0.80
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function fetchEnsemblePrecipitation(city, date) {
+  const coords = CITY_COORDS[city.toLowerCase()];
+  if (!coords) return null;
+
+  const [lat, lon] = coords;
+  const sources = [];
+
+  const [openMeteo, xweather] = await Promise.all([
+    fetchOpenMeteoPrecipitation(lat, lon, date),
+    fetchXweatherPrecipitation(city, date, lat, lon)
+  ]);
+
+  if (openMeteo) sources.push({ name: 'Open-Meteo', weight: 0.60, forecast: openMeteo, confidence: 0.75 });
+  if (xweather) sources.push({ name: 'Xweather', weight: 0.40, forecast: xweather, confidence: 0.80 });
+
+  if (sources.length === 0) return null;
+
+  const totalWeight = sources.reduce((sum, s) => sum + s.weight, 0);
+  const avgPrecipIn = sources.reduce((sum, s) => sum + s.forecast.precipitationIn * s.weight, 0) / totalWeight;
+  const confidence = sources.reduce((sum, s) => sum + s.confidence * s.weight, 0) / totalWeight;
+
+  return {
+    precipitationIn: avgPrecipIn,
+    precipitationMm: avgPrecipIn * 25.4,
+    sources: sources.map(s => s.name).join(','),
+    confidence: Math.round(confidence * 100),
+    sourceCount: sources.length
+  };
 }
 
 async function fetchECMWF(lat, lon, city, date) {
