@@ -385,11 +385,11 @@ async function fetchWeatherBroadStats({ minHoursToResolution = 12, now = new Dat
 
   for (const m of rawMarkets) {
     const q = String(m.question || '').toLowerCase();
-    const isWeather = /(weather|precip|rain|snow|inches|temperature|temp|°c|°f|celsius|fahrenheit)/.test(q);
+    const isWeather = /\bweather\b|\bprecipitation\b|\brain\b|\bsnow\b|inches\s+of|\btemperature\b|\btemp\b|°c|°f|\bcelsius\b|\bfahrenheit\b/.test(q);
     if (!isWeather) continue;
     weatherBroad++;
 
-    const isPrecip = /(precip|rain|snow|inches)/.test(q);
+    const isPrecip = /\bprecipitation\b|\brain\b|\bsnow\b|inches\s+of/.test(q);
     if (!isPrecip) continue;
     precip++;
 
@@ -993,10 +993,10 @@ async function scan() {
           precipMarkets: broad.precip,
           precipMarketsGt12h: broad.precipGt12
         },
-        message: `No temperature markets resolving in >12h found right now (weather broad=${broad.weatherBroad}, precip>${MIN_HOURS}h=${broad.precipGt12})`
+        message: `No weather markets resolving in >12h found right now (weather broad=${broad.weatherBroad}, precip>${MIN_HOURS}h=${broad.precipGt12})`
       }, null, 2));
     } else {
-      console.log(`❌ No temperature markets resolving in >12h found right now (weather broad=${broad.weatherBroad}, precip>${MIN_HOURS}h=${broad.precipGt12})`);
+      console.log(`❌ No weather markets resolving in >12h found right now (weather broad=${broad.weatherBroad}, precip>${MIN_HOURS}h=${broad.precipGt12})`);
     }
     return [];
   }
