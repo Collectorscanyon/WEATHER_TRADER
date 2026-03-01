@@ -68,6 +68,13 @@ function normalizeBankrPosition(pos = {}, source = 'bankr') {
     source
   };
 }
+function syntheticMarketId(title = '', side = '') {
+  const base = `${String(title || '').toLowerCase().trim()}|${String(side || '').toLowerCase().trim()}`;
+  let h = 0;
+  for (let i = 0; i < base.length; i++) h = ((h << 5) - h) + base.charCodeAt(i);
+  return `syn_${Math.abs(h)}`;
+}
+
 
 let autoTradingEnabled = false;
 let autoLoop = null;
@@ -952,7 +959,11 @@ async function executeViaBankr(edge, amount, progressCb = () => {}) {
     const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
 
     const side = edge.direction.includes('YES') ? 'YES' : 'NO';
-    const prompt = `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${edge.id}).`;
+    const id = String(edge.id || '').trim();
+    const hasNumericId = /^\d{4,12}$/.test(id);
+    const prompt = hasNumericId
+      ? `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${id}).`
+      : `Place a ${side} bet of $${amount} on the currently open Polymarket WEATHER market "${edge.market}".`;
 
     progressCb({ phase: 'submit', message: 'Submitting job to Bankr...' });
     const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
@@ -1115,16 +1126,70 @@ function extractBankrOpenPayload(text = '') {
       if (Array.isArray(rich)) {
         positions = rich
           .map(p => normalizeBankrPosition(p, 'bankr'))
-          .filter(p => /^\d{4,12}$/.test(String(p.marketId || '')))
-          .filter(p => isWeatherMarketTitle(p.marketTitle) || isGenericPositionTitle(p.marketTitle));
-        for (const p of positions) ids.add(String(p.marketId));
+          .filter(p => isWeatherMarketTitle(p.marketTitle) || isGenericPositionTitle(p.marketTitle))
+          .map(p => {
+            if (!/^\d{4,12}$/.test(String(p.marketId || ''))) p.marketId = syntheticMarketId(p.marketTitle, p.side || p.action);
+            return p;
+          });
+        for (const p of positions) {
+          if (/^\d{4,12}$/.test(String(p.marketId))) ids.add(String(p.marketId));
+        }
         reliable = true;
       }
     } catch {}
   }
 
-  const block = t.match(/OPEN_MARKET_IDS\s*:\s*([^\n\r]+)/i);
+  // Markdown table fallback from conversational Bankr responses
+  try {
+    const lines = t.split(/\r?\n/).map(l => l.trim());
+    const tableRows = lines.filter(l => l.startsWith('|') && l.endsWith('|'));
+    if (tableRows.length >= 3) {
+      const parsedRows = [];
+      for (const line of tableRows) {
+        if (/^\|\s*:?-{2,}/.test(line)) continue;
+        const cols = line.split('|').map(c => c.trim());
+        // leading/trailing empties
+        const cells = cols.slice(1, -1);
+        if (cells.length < 6) continue;
+        const first = String(cells[0] || '').toLowerCase();
+        if (first === 'polymarket' || first.includes('weather positions summary')) continue;
 
+        const title = String(cells[0] || '').trim();
+        const outcome = String(cells[1] || '').trim().toUpperCase();
+        const shares = Number(String(cells[2] || '').replace(/[^0-9.\-]/g, ''));
+        const currentPrice = Number(String(cells[4] || '').replace(/[^0-9.\-]/g, ''));
+        const positionValue = Number(String(cells[5] || '').replace(/[^0-9.\-]/g, ''));
+        const redeemableCol = String(cells[9] || cells[8] || '').trim();
+        const redeemable = /✅|yes|true/i.test(redeemableCol);
+
+        if (!isWeatherMarketTitle(title)) continue;
+        if (redeemable) continue; // only open/manageable positions
+
+        const idFromTitle = title.match(/(\d{4,12})/);
+        const marketId = idFromTitle ? idFromTitle[1] : syntheticMarketId(title, outcome);
+        const pos = {
+          marketId,
+          marketTitle: title,
+          side: outcome || 'UNKNOWN',
+          action: outcome === 'NO' ? 'BUY NO' : (outcome === 'YES' ? 'BUY YES' : 'UNKNOWN'),
+          shares: Number.isFinite(shares) ? shares : null,
+          currentPrice: Number.isFinite(currentPrice) ? currentPrice : null,
+          sizeUSD: Number.isFinite(positionValue) ? positionValue : null,
+          status: 'open',
+          source: 'bankr-table'
+        };
+        parsedRows.push(pos);
+        if (/^\d{4,12}$/.test(String(marketId))) ids.add(String(marketId));
+      }
+
+      if (parsedRows.length) {
+        positions = parsedRows;
+        reliable = true;
+      }
+    }
+  } catch {}
+
+  const block = t.match(/OPEN_MARKET_IDS\s*:\s*([^\n\r]+)/i);
   if (block?.[1]) {
     const v = block[1].trim();
     reliable = true;
@@ -1153,7 +1218,7 @@ function extractBankrOpenPayload(text = '') {
     reliable = true;
   }
 
-  if (!reliable && ids.size > 0) reliable = true;
+  if (!reliable && (ids.size > 0 || positions.length > 0)) reliable = true;
 
   return { ids: Array.from(ids), positions, reliable };
 }
@@ -1274,7 +1339,10 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     }
 
     const parsed = extractBankrOpenPayload(result.response || '');
-    const usable = parsed.reliable || (parsed.ids || []).length > 0;
+    const hasNumeric = (parsed.ids || []).length > 0;
+    const hasRich = (parsed.positions || []).length > 0;
+    const allowTitleOnly = !!opts._userInitiated && hasRich;
+    const usable = parsed.reliable || hasNumeric || allowTitleOnly;
     if (!usable) {
       if (Array.isArray(bankrOpenCache?.ids)) {
         return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format', richPositions: bankrOpenCache.richPositions || null };
@@ -1283,17 +1351,17 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     }
 
     bankrOpenCache = {
-      ids: parsed.ids,
+      ids: (hasNumeric ? parsed.ids : (Array.isArray(bankrOpenCache?.ids) ? bankrOpenCache.ids : [])),
       fetchedAt: new Date().toISOString(),
-      reliable: !!parsed.reliable,
+      reliable: !!parsed.reliable && hasNumeric,
       raw: String(result.response || '').slice(0, 500),
       richPositions: parsed.positions || []
     };
     saveBankrOpenCache();
     const rawSnippet = String(result.response || '').slice(0, 300).replace(/[\n\r]+/g, ' ');
-    addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open. Raw: ${rawSnippet}`);
+    addRationale(`Bankr positions loaded via prompt: ids=${parsed.ids.length}, rows=${(parsed.positions || []).length}. Raw: ${rawSnippet}`);
 
-    return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr', richPositions: parsed.positions || [] };
+    return { success: true, ids: (hasNumeric ? parsed.ids : (Array.isArray(bankrOpenCache?.ids) ? bankrOpenCache.ids : [])), reliable: !!parsed.reliable && hasNumeric, source: (hasNumeric ? 'bankr' : 'bankr-table'), richPositions: parsed.positions || [] };
   })();
 
   // Always set the singleton to prevent duplicate jobs
