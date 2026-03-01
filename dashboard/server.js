@@ -1175,9 +1175,9 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     return { success: true, ids: bankrOpenCache.ids, reliable: !!bankrOpenCache.reliable, source: 'cache', ageMs: cacheAge, richPositions: bankrOpenCache.richPositions || null };
   }
 
-  // Avoid duplicate in-flight requests ONLY for background operations.
-  // If this is a user-initiated (button) load, skip the singleton check so it doesn't piggyback on a slow background job.
-  if (bankrSyncInFlight && !opts._userInitiated) return bankrSyncInFlight;
+  // Avoid duplicate in-flight requests.
+  // Re-use any in-flight sync (background OR user-initiated) to prevent creating multiple Bankr jobs.
+  if (bankrSyncInFlight) return bankrSyncInFlight;
 
   const syncPromise = (async () => {
     // ── FAST PATH: Direct API ──
@@ -1203,11 +1203,12 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     // ── SLOW PATH: Prompt-based ──
     progressCb({ phase: 'prompt-fallback', message: 'Direct API unavailable, using Bankr prompt...' });
     const prompt = [
-      'List ONLY my currently OPEN Polymarket weather positions.',
+      'List ALL of my currently OPEN positions on Polymarket.',
+      'Include every open position regardless of category.',
       'Return EXACTLY JSON on a single line:',
       '{"open_market_ids":["<id>","<id>"]}',
       'If none are open, return: {"open_market_ids":[]}',
-      'Do not include extra text.'
+      'Do not include any other text.'
     ].join(' ');
 
     const result = await runBankrPrompt(prompt, (u) => {
@@ -1215,10 +1216,10 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       if (u.jobId) addRationale(`Bankr positions job: ${u.jobId} (${u.status || u.phase || 'querying'})`);
       progressCb(u);
     }, {
-      maxPolls: Number(opts.maxPolls || 8),
-      pollMs: Number(opts.pollMs || 10000),
-      attempts: Number(opts.attempts || 2),
-      backoffBaseMs: Number(opts.backoffBaseMs || 8000)
+      maxPolls: Number(opts.maxPolls || 13),
+      pollMs: Number(opts.pollMs || 20000),
+      attempts: Number(opts.attempts || 1),
+      backoffBaseMs: Number(opts.backoffBaseMs || 20000)
     });
 
     if (!result.success) {
@@ -1245,15 +1246,14 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       raw: String(result.response || '').slice(0, 500)
     };
     saveBankrOpenCache();
-    addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open.`);
+    const rawSnippet = String(result.response || '').slice(0, 300).replace(/[\n\r]+/g, ' ');
+    addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open. Raw: ${rawSnippet}`);
 
     return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
   })();
 
-  // Only set the singleton for non-user-initiated requests
-  if (!opts._userInitiated) {
-    bankrSyncInFlight = syncPromise;
-  }
+  // Always set the singleton to prevent duplicate jobs
+  bankrSyncInFlight = syncPromise;
 
   try {
     return await syncPromise;
@@ -1292,7 +1292,7 @@ async function reconcileExposureWithBankr() {
     .filter(p => ['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase()))
     .map(p => String(p.marketId));
 
-  const synced = await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 8, pollMs: 15000, attempts: 2, backoffBaseMs: 12000 });
+  const synced = await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 });
   if (!synced.success) {
     appendEvent('RECON_FAILED', { error: synced.error });
     return;
@@ -1634,8 +1634,8 @@ async function emitBankrPositions(ws, opts = {}) {
 
   ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: force ? 'Refreshing positions from Bankr...' : 'Loading positions from Bankr...' } }));
 
-  // Apply a master timeout (45s) to prevent infinite spinner
-  const TIMEOUT_MS = 45000;
+  // Apply a master timeout (260s) to prevent infinite spinner — Bankr jobs can take up to 3 min
+  const TIMEOUT_MS = 260000;
   let synced;
   try {
     synced = await Promise.race([
@@ -1644,13 +1644,13 @@ async function emitBankrPositions(ws, opts = {}) {
       }, {
         force,
         maxAgeMs: force ? 0 : 120000,
-        maxPolls: userInitiated ? 6 : 8,
-        pollMs: userInitiated ? 8000 : 12000,
-        attempts: userInitiated ? 1 : 2,
-        backoffBaseMs: userInitiated ? 5000 : 10000,
+        maxPolls: 13,
+        pollMs: 20000,
+        attempts: 1,
+        backoffBaseMs: 20000,
         _userInitiated: userInitiated
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Bankr position load timed out (45s)')), TIMEOUT_MS))
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Bankr position load timed out (260s)')), TIMEOUT_MS))
     ]);
   } catch (timeoutErr) {
     // On timeout, try returning stale cache
@@ -1766,7 +1766,14 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'load_bankr_positions') {
       const now = Date.now();
-      if (now - (ws._lastBankrLoadAt || 0) < 3000) {
+      // Block if a sync is already in-flight OR if clicked within 15s
+      if (bankrSyncInFlight) {
+        addRationale('[Load Positions] Bankr sync already in progress — attaching to existing job.');
+        await emitBankrPositions(ws, { force: false, userInitiated: true });
+        return;
+      }
+      if (now - (ws._lastBankrLoadAt || 0) < 15000) {
+        addRationale('[Load Positions] Debounced — last load was <15s ago.');
         return;
       }
       ws._lastBankrLoadAt = now;
@@ -1992,7 +1999,7 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000);
 setInterval(() => refreshTicker(), 120000);
-setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 8, pollMs: 12000, attempts: 2, backoffBaseMs: 12000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
+setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
 setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
 
 function scheduleExitLoop() {
@@ -2017,7 +2024,7 @@ server.listen(PORT, HOST, async () => {
   await reconcilePendingJobsOnStartup();
   await refreshTicker();
   await runQuickEdge().catch(e => addRationale(`Startup scan error: ${e.message}`));
-  await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 8, pollMs: 12000, attempts: 2, backoffBaseMs: 12000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
+  await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
   await checkExits();
   scheduleExitLoop();

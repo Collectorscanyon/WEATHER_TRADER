@@ -418,8 +418,8 @@ document.getElementById('load-bankr-positions').onclick=()=>{
   if (_posLoadTimeout) clearTimeout(_posLoadTimeout);
   _posLoadTimeout = setTimeout(()=>{
     setLoadPositionsLoading(false);
-    showAlert('Position load timed out (60s). Bankr may be slow — try again in 30s.');
-  }, 60000);
+    showAlert('Position load timed out (260s). Bankr may be slow — try again in 30s.');
+  }, 260000);
 };
 
 document.getElementById('close-selected').onclick=()=>{
