@@ -198,7 +198,7 @@ function calcEdge(forecast, market, midPrice) {
 
 // Bankr execution via async job API
 async function executeViaBankr(market, amount, side) {
-  const bankrApiUrl = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
+  const bankrApiUrl = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '').replace(/\/v1$/, '');
   
   if (CONFIG.dryRun) {
     log('INFO', `[DRY RUN] Would execute: ${market.question} - ${side} $${amount}`);
@@ -226,13 +226,13 @@ async function executeViaBankr(market, amount, side) {
       prompt: prompt
     }, {
       headers: {
-        'Authorization': `Bearer ${CONFIG.bankrApiKey}`,
+        'X-API-Key': CONFIG.bankrApiKey,
         'Content-Type': 'application/json'
       },
       timeout: 30000
     });
 
-    if (!submitResponse.data.success) {
+    if (!submitResponse.data?.jobId) {
       return { 
         success: false, 
         error: submitResponse.data.error || 'Failed to submit job'
@@ -257,7 +257,7 @@ async function executeViaBankr(market, amount, side) {
       
       const statusResponse = await axios.get(`${bankrApiUrl}/agent/job/${jobId}`, {
         headers: {
-          'Authorization': `Bearer ${CONFIG.bankrApiKey}`
+          'X-API-Key': CONFIG.bankrApiKey
         },
         timeout: 10000
       });

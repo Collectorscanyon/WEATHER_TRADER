@@ -23,6 +23,7 @@ const MARKET_WATCH_FILE = path.join(STATE_DIR, 'market-watch.json');
 const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
 const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
+const BANKR_OPEN_CACHE_FILE = path.join(STATE_DIR, 'bankr-open-cache.json');
 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
@@ -49,6 +50,9 @@ let marketWatch = loadJson(MARKET_WATCH_FILE, { seenMarketIds: [], firstSeenAt: 
 let calibrationState = loadJson(CALIBRATION_FILE, { byCity: {}, byBucket: {}, totalClosed: 0, updatedAt: null });
 let reconciliationState = loadJson(RECON_FILE, { lastRunAt: null, openLocal: [], openBankr: [], mismatches: {}, notes: [] });
 let sourceReliability = loadJson(SOURCE_RELIABILITY_FILE, { sources: {}, updatedAt: null });
+let bankrOpenCache = loadJson(BANKR_OPEN_CACHE_FILE, { ids: [], fetchedAt: null, reliable: false, raw: '' });
+let bankrSyncInFlight = null;
+let scanRefreshInFlight = false;
 
 const REENTRY_RULES = {
   minEdgeDelta: 8,
@@ -95,6 +99,11 @@ function saveMarketWatch() {
 function saveCalibrationState() {
   calibrationState.updatedAt = new Date().toISOString();
   atomicWriteJson(CALIBRATION_FILE, calibrationState);
+}
+
+function saveBankrOpenCache() {
+  bankrOpenCache.fetchedAt = bankrOpenCache.fetchedAt || new Date().toISOString();
+  atomicWriteJson(BANKR_OPEN_CACHE_FILE, bankrOpenCache);
 }
 
 function updateSourceReliabilityFromEdges(edges = []) {
@@ -385,24 +394,44 @@ function parseWalletBalance() {
 }
 
 // Check actual Bankr balance before trading
-async function getBankrRealBalance() {
+async function getBankrRealBalance(progressCb = () => {}) {
   const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
   const apiKey = rawKey.trim();
   if (!apiKey || !apiKey.startsWith('bk_')) return null;
   const baseUrl = 'https://api.bankr.bot';
+
+  // Fast path: direct balance endpoint if available
   try {
-    const res = await axios.get(`${baseUrl}/agent/balance`, { headers: { 'x-api-key': apiKey }, timeout: 15000 });
+    const res = await axios.get(`${baseUrl}/agent/balance`, { headers: { 'x-api-key': apiKey }, timeout: 12000 });
     const data = res.data;
-    if (data?.balance) return Number(data.balance);
-    if (data?.usdc !== undefined) return Number(data.usdc);
-    const txt = JSON.stringify(data);
-    const m = txt.match(/(\d+\.?\d*)\s*(?:USDC|usdc)/);
-    if (m) return Number(m[1]);
-    return null;
-  } catch (e) {
-    console.log('[Bankr] Balance check failed:', e.message);
-    return null;
-  }
+    const direct = Number(data?.balance ?? data?.usdc ?? data?.wallet?.usdc ?? NaN);
+    if (Number.isFinite(direct)) return direct;
+  } catch {}
+
+  // Fallback: ask Bankr agent directly
+  const prompt = [
+    'Return my current USDC.e balance on Polygon.',
+    'Reply EXACTLY one line as JSON:',
+    '{"polygon_usdc_e":"<amount>"}',
+    'Do not include extra text.'
+  ].join(' ');
+
+  const r = await runBankrPrompt(prompt, progressCb, { maxPolls: 6, pollMs: 12000, attempts: 2, backoffBaseMs: 8000 });
+  if (!r.success) return null;
+  const txt = String(r.response || '');
+
+  try {
+    const m = txt.match(/\{[\s\S]*\}/);
+    if (m) {
+      const j = JSON.parse(m[0]);
+      const n = Number(j?.polygon_usdc_e);
+      if (Number.isFinite(n)) return n;
+    }
+  } catch {}
+
+  const fallback = txt.match(/(\d+\.?\d*)\s*(?:USDC\.E|USDC|usdc\.e|usdc)/i);
+  if (fallback) return Number(fallback[1]);
+  return null;
 }
 
 function currentOpenPositions() {
@@ -418,7 +447,12 @@ function evaluateReentry(edge) {
   if (hasLock) return { allow: false, reason: 'Market locked: pending/unverified exit exists' };
 
   const reconMismatch = reconciliationState?.mismatches?.[String(edge.id)];
-  if (reconMismatch) return { allow: false, reason: `Reconciliation lock: ${reconMismatch.type}` };
+  if (reconMismatch) {
+    const ageMs = reconMismatch.ts ? (Date.now() - new Date(reconMismatch.ts).getTime()) : 0;
+    if (ageMs < 6 * 60 * 60 * 1000) {
+      return { allow: false, reason: `Reconciliation lock: ${reconMismatch.type}` };
+    }
+  }
 
   const open = all.filter(x => (x.status || '').toLowerCase() === 'open');
   const same = open.filter(x => x.marketId === edge.id && x.action === edge.direction);
@@ -708,6 +742,14 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/positions') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(loadPositions()));
   if (pathname === '/api/ml-model') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mlModel));
   if (pathname === '/api/training-data') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(trainingData));
+  if (pathname === '/api/bankr-positions') {
+    const ids = bankrOpenCache?.ids || [];
+    const positions = ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: 'bankr-cache' }));
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ positions, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!bankrOpenCache?.reliable }));
+  }
+  if (pathname === '/api/health') {
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
+  }
   res.writeHead(404).end('Not found');
 });
 
@@ -717,6 +759,19 @@ function broadcast(type, data) {
     if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type, data }));
   }
 }
+
+function wsHeartbeat() { this.isAlive = true; }
+
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      try { client.terminate(); } catch {}
+      continue;
+    }
+    client.isAlive = false;
+    try { client.ping(); } catch {}
+  }
+}, 30000);
 
 async function runQuickEdge() {
   if (scanInFlight) return { success: false, error: 'Scan already running' };
@@ -801,6 +856,43 @@ function pickAmount(walletBalance) {
   return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
 }
 
+function parseBankrExecutionResult(responseText = '') {
+  const raw = String(responseText || '').trim();
+  const txt = raw.toLowerCase();
+  const failurePatterns = [
+    'not enough',
+    'insufficient',
+    'balance',
+    'failed',
+    'unable to',
+    'cannot place',
+    'could not place',
+    'error',
+    'rejected'
+  ];
+  const hardFail = failurePatterns.some(p => txt.includes(p));
+  if (hardFail) {
+    const m = raw.match(/([^\n.]*?(?:not enough|insufficient|failed|error|rejected)[^\n.]*)/i);
+    return { ok: false, reason: m ? m[1].trim() : 'Bankr response indicates failure', raw };
+  }
+
+  const successPatterns = [
+    'order submitted',
+    'order placed',
+    'bet placed',
+    'position opened',
+    'tx hash',
+    'transaction',
+    'filled',
+    'successfully'
+  ];
+  const softSuccess = successPatterns.some(p => txt.includes(p));
+  if (softSuccess) return { ok: true, reason: 'Execution confirmed in Bankr response', raw };
+
+  // If Bankr completed but message is neutral, accept as submitted but mark unverified.
+  return { ok: true, unverified: true, reason: 'Execution completion without explicit fill markers', raw };
+}
+
 async function executeViaBankr(edge, amount, progressCb = () => {}) {
   try {
     const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
@@ -856,8 +948,13 @@ async function executeViaBankr(edge, amount, progressCb = () => {}) {
       if (status === 'completed') {
         const st = loadAutoState();
         if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
-        appendEvent('TRADE_FILLED', { jobId, status });
-        return { success: true, jobId, response: poll.data.response };
+        const verdict = parseBankrExecutionResult(poll.data?.response || '');
+        if (!verdict.ok) {
+          appendEvent('TRADE_FAILED', { jobId, status: 'completed_with_failure_message', error: verdict.reason });
+          return { success: false, jobId, error: verdict.reason, response: poll.data?.response || '' };
+        }
+        appendEvent('TRADE_FILLED', { jobId, status, unverified: !!verdict.unverified });
+        return { success: true, jobId, response: poll.data.response, unverified: !!verdict.unverified };
       }
       if (status === 'failed' || status === 'cancelled') {
         const st = loadAutoState();
@@ -867,7 +964,9 @@ async function executeViaBankr(edge, amount, progressCb = () => {}) {
       }
     }
 
-    return { success: false, error: 'Bankr job poll timeout (~5min at 10s polling interval)' };
+    const st = loadAutoState();
+    if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
+    return { success: false, error: 'Bankr job poll timeout (~5min at 10s polling interval)', jobId };
   } catch (err) {
     const status = err?.response?.status;
     const detail = err?.response?.data || err.message;
@@ -923,57 +1022,137 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
 }
 
 async function verifyPositionClosedWithBankr(position, progressCb = () => {}) {
-  // FIXED: Verification timeout - was 1 attempt/60s max, now 3 attempts/9min max
-  const prompt = `Return my currently OPEN Polymarket weather positions with market IDs and PnL. If market ID ${position.marketId} is open, explicitly say OPEN:${position.marketId}. If not open, say CLOSED:${position.marketId}.`;
-  const result = await runBankrPrompt(prompt, progressCb, { maxPolls: 12, pollMs: 15000, attempts: 3, backoffBaseMs: 30000 });
-  if (!result.success) return { verified: false, reason: `Bankr verify failed: ${result.error}` };
+  // Verify by refreshing open-position list and checking whether this market is absent.
+  const synced = await syncBankrOpenPositions(progressCb, {
+    force: true,
+    maxPolls: 12,
+    pollMs: 15000,
+    attempts: 3,
+    backoffBaseMs: 15000
+  });
 
-  const txt = result.response.toUpperCase();
-  if (txt.includes(`OPEN:${String(position.marketId).toUpperCase()}`)) {
-    return { verified: false, reason: `Bankr reports still OPEN:${position.marketId}` };
-  }
-  if (txt.includes(`CLOSED:${String(position.marketId).toUpperCase()}`)) {
-    return { verified: true, reason: `Bankr reports CLOSED:${position.marketId}`, raw: result.response };
-  }
-
-  // fallback heuristic if strict marker isn't followed
-  if (txt.includes(String(position.marketId).toUpperCase()) && txt.includes('OPEN')) {
-    return { verified: false, reason: `Bankr response indicates open position for ${position.marketId}` };
+  if (!synced.success) {
+    return { verified: false, reason: `Bankr verify failed: ${synced.error}` };
   }
 
-  return { verified: false, reason: 'Bankr verification inconclusive', raw: result.response };
+  const id = String(position.marketId);
+  const isOpen = new Set((synced.ids || []).map(String)).has(id);
+  if (isOpen) {
+    return { verified: false, reason: `Bankr still reports market ${id} as open` };
+  }
+
+  return { verified: true, reason: `Market ${id} not present in Bankr open-position list`, source: synced.source || 'bankr' };
 }
+
 
 function extractMarketIds(text = '') {
   const t = String(text || '');
   const ids = new Set();
+  let reliable = false;
+
+  // Preferred JSON format: {"open_market_ids":["123", "456"]}
+  const jsonMatch = t.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]);
+      const arr = parsed?.open_market_ids;
+      if (Array.isArray(arr)) {
+        arr.map(x => String(x)).forEach(x => {
+          if (/^\d{5,12}$/.test(x)) ids.add(x);
+        });
+        reliable = true;
+      }
+    } catch {}
+  }
 
   const block = t.match(/OPEN_MARKET_IDS\s*:\s*([^\n\r]+)/i);
+
   if (block?.[1]) {
     const v = block[1].trim();
+    reliable = true;
     if (!/^none$/i.test(v)) {
-      (v.match(/\d{6,10}/g) || []).forEach(x => ids.add(String(x)));
+      (v.match(/\d{5,12}/g) || []).forEach(x => ids.add(String(x)));
     }
   }
 
-  (t.match(/OPEN\s*:\s*(\d{6,10})/gi) || []).forEach(m => {
-    const n = m.match(/(\d{6,10})/);
+
+  (t.match(/OPEN\s*:\s*(\d{5,12})/gi) || []).forEach(m => {
+    const n = m.match(/(\d{5,12})/);
+    if (n) ids.add(String(n[1]));
+    reliable = true;
+  });
+
+  (t.match(/market\s*id\s*[:#-]?\s*(\d{5,12})/gi) || []).forEach(m => {
+    const n = m.match(/(\d{5,12})/);
     if (n) ids.add(String(n[1]));
   });
 
-  (t.match(/market\s*id\s*[:#-]?\s*(\d{6,10})/gi) || []).forEach(m => {
-    const n = m.match(/(\d{6,10})/);
-    if (n) ids.add(String(n[1]));
-  });
+  if (/OPEN_MARKET_IDS\s*:\s*NONE/i.test(t) || /"open_market_ids"\s*:\s*\[\s*\]/i.test(t)) {
+    reliable = true;
+  }
 
-  // last-resort fallback — DISABLED: too aggressive, grabs random numbers and causes false mismatches
-  // if (!ids.size) {
-  //   (t.match(/\b\d{6,10}\b/g) || []).forEach(x => ids.add(String(x)));
-  // }
+  return { ids: Array.from(ids), reliable };
+}
 
-  const hasStructured = /OPEN_MARKET_IDS\s*:/i.test(t);
-  const explicitNone = /OPEN_MARKET_IDS\s*:\s*NONE/i.test(t);
-  return { ids: Array.from(ids), reliable: hasStructured || explicitNone };
+async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
+  const force = !!opts.force;
+  const maxAgeMs = Number(opts.maxAgeMs || 120000);
+  const now = Date.now();
+  const cacheAge = bankrOpenCache?.fetchedAt ? (now - new Date(bankrOpenCache.fetchedAt).getTime()) : Infinity;
+
+  if (!force && cacheAge < maxAgeMs && Array.isArray(bankrOpenCache?.ids)) {
+    return { success: true, ids: bankrOpenCache.ids, reliable: !!bankrOpenCache.reliable, source: 'cache', ageMs: cacheAge };
+  }
+
+  if (bankrSyncInFlight) return bankrSyncInFlight;
+
+  bankrSyncInFlight = (async () => {
+    const prompt = [
+      'List ONLY my currently OPEN Polymarket weather positions.',
+      'Return EXACTLY JSON on a single line:',
+      '{"open_market_ids":["<id>","<id>"]}',
+      'If none are open, return: {"open_market_ids":[]}',
+      'Do not include extra text.'
+    ].join(' ');
+
+    const result = await runBankrPrompt(prompt, progressCb, {
+      maxPolls: Number(opts.maxPolls || 12),
+      pollMs: Number(opts.pollMs || 15000),
+      attempts: Number(opts.attempts || 3),
+      backoffBaseMs: Number(opts.backoffBaseMs || 15000)
+    });
+
+    if (!result.success) {
+      if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: result.error };
+      }
+      return { success: false, error: result.error };
+    }
+
+    const parsed = extractMarketIds(result.response || '');
+    if (!parsed.reliable) {
+      if (Array.isArray(bankrOpenCache?.ids)) {
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format' };
+      }
+      return { success: false, error: 'Bankr response format unreliable' };
+    }
+
+    bankrOpenCache = {
+      ids: parsed.ids,
+      fetchedAt: new Date().toISOString(),
+      reliable: true,
+      raw: String(result.response || '').slice(0, 500)
+    };
+    saveBankrOpenCache();
+
+    return { success: true, ids: parsed.ids, reliable: true, source: 'bankr' };
+  })();
+
+  try {
+    return await bankrSyncInFlight;
+  } finally {
+    bankrSyncInFlight = null;
+  }
 }
 
 async function reconcileExposureWithBankr() {
@@ -984,7 +1163,6 @@ async function reconcileExposureWithBankr() {
   if (Array.isArray(allPositions.positions)) {
     for (const p of allPositions.positions) {
       if (!['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase())) continue;
-      // Check if market has expired (endDate in the past by >6 hours)
       const endDate = p.endDate || p.marketEndDate;
       if (endDate) {
         const end = new Date(endDate);
@@ -1007,52 +1185,65 @@ async function reconcileExposureWithBankr() {
     .filter(p => ['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase()))
     .map(p => String(p.marketId));
 
-  const prompt = [
-    'List ONLY my currently OPEN Polymarket weather positions.',
-    'Return EXACTLY one line in this format:',
-    'OPEN_MARKET_IDS: <comma-separated market IDs>',
-    'If none are open, return: OPEN_MARKET_IDS: NONE',
-    'Do not include any extra text.'
-  ].join(' ');
-
-  const result = await runBankrPrompt(prompt, () => {}, {
-    maxPolls: 6,
-    pollMs: 30000,
-    attempts: 3,
-    backoffBaseMs: 15000
-  });
-  if (!result.success) {
-    appendEvent('RECON_FAILED', { error: result.error });
+  const synced = await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 8, pollMs: 15000, attempts: 2, backoffBaseMs: 12000 });
+  if (!synced.success) {
+    appendEvent('RECON_FAILED', { error: synced.error });
     return;
   }
 
-  const parsed = extractMarketIds(result.response || '');
-  const bankrOpen = parsed.ids;
-
-  if (!parsed.reliable) {
-    reconciliationState = {
-      ...reconciliationState,
-      lastRunAt: new Date().toISOString(),
-      notes: [`unreliable_bankr_response`, `raw=${String(result.response || '').slice(0, 180)}`]
-    };
-    atomicWriteJson(RECON_FILE, reconciliationState);
-    appendEvent('RECON_UNCERTAIN', { response: String(result.response || '').slice(0, 300) });
-    addRationale('Reconciliation uncertain: Bankr response not in structured ID format; keeping prior locks unchanged.');
-    return;
-  }
-
+  const bankrOpen = synced.ids || [];
   const localSet = new Set(localOpen);
   const bankrSet = new Set(bankrOpen);
 
   const localMissingOnBankr = localOpen.filter(id => !bankrSet.has(id));
   const bankrMissingLocal = bankrOpen.filter(id => !localSet.has(id));
 
+  // Reconcile stale local records when Bankr is authoritative and says position is no longer open.
+  if (localMissingOnBankr.length) {
+    const updated = loadPositions();
+    const activeStates = new Set(['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified']);
+    let changed = 0;
+    for (const id of localMissingOnBankr) {
+      const candidates = (updated.positions || [])
+        .filter(p => String(p.marketId) === String(id) && activeStates.has(String(p.status || '').toLowerCase()))
+        .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+      const pos = candidates[0];
+      if (!pos) continue;
+      const ageMs = Date.now() - new Date(pos.timestamp || Date.now()).getTime();
+      const safeToClose = ['exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(pos.status || '').toLowerCase()) || ageMs > (4 * 60 * 60 * 1000);
+      if (!safeToClose) continue;
+      pos.status = 'closed_reconciled';
+      pos.closedAt = new Date().toISOString();
+      pos.verificationStatus = 'reconciled';
+      pos.verificationNote = 'Closed by reconciliation: not present in Bankr open-position list';
+      changed++;
+    }
+    if (changed > 0) {
+      savePositions(updated);
+      broadcast('positions', updated);
+      addRationale(`Reconciliation auto-closed ${changed} stale local position(s).`);
+    }
+  }
+
+  // Mismatch locks should decay; don't permanently block trading.
+  const previous = reconciliationState?.mismatches || {};
+  const nowIso = new Date().toISOString();
+  const ttlMs = 6 * 60 * 60 * 1000;
   const mismatches = {};
-  for (const id of localMissingOnBankr) mismatches[id] = { type: 'local_open_not_on_bankr', ts: new Date().toISOString() };
-  for (const id of bankrMissingLocal) mismatches[id] = { type: 'bankr_open_not_local', ts: new Date().toISOString() };
+
+  for (const id of localMissingOnBankr) {
+    mismatches[id] = { type: 'local_open_not_on_bankr', ts: nowIso };
+  }
+  for (const id of bankrMissingLocal) {
+    const prevTs = previous[id]?.ts ? new Date(previous[id].ts).getTime() : null;
+    const ageMs = prevTs ? (Date.now() - prevTs) : null;
+    if (!ageMs || ageMs < ttlMs) {
+      mismatches[id] = { type: 'bankr_open_not_local', ts: previous[id]?.ts || nowIso };
+    }
+  }
 
   reconciliationState = {
-    lastRunAt: new Date().toISOString(),
+    lastRunAt: nowIso,
     openLocal: localOpen,
     openBankr: bankrOpen,
     mismatches,
@@ -1060,7 +1251,8 @@ async function reconcileExposureWithBankr() {
       `local=${localOpen.length}`,
       `bankr=${bankrOpen.length}`,
       `mismatch=${Object.keys(mismatches).length}`,
-      `reliable=true`
+      `source=${synced.source || 'bankr'}`,
+      `reliable=${!!synced.reliable}`
     ]
   };
   atomicWriteJson(RECON_FILE, reconciliationState);
@@ -1069,7 +1261,7 @@ async function reconcileExposureWithBankr() {
     appendEvent('RECON_MISMATCH', { mismatches });
     addRationale(`⚠️ Reconciliation mismatch detected on ${Object.keys(mismatches).length} market(s). Auto-entry locked for mismatched IDs.`);
   } else {
-    appendEvent('RECON_OK', { openLocal: localOpen.length, openBankr: bankrOpen.length });
+    appendEvent('RECON_OK', { openLocal: localOpen.length, openBankr: bankrOpen.length, source: synced.source || 'bankr' });
   }
 }
 
@@ -1328,7 +1520,74 @@ function reverseDirectionFromAction(action = '') {
   return String(action).toUpperCase().includes('YES') ? 'BUY NO' : 'BUY YES';
 }
 
+async function emitBankrPositions(ws, opts = {}) {
+  const force = !!opts.force;
+  if (ws.readyState !== WebSocket.OPEN) return;
+
+  ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: force ? 'Refreshing positions from Bankr...' : 'Loading positions from Bankr...' } }));
+
+  const synced = await syncBankrOpenPositions((u) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
+  }, {
+    force,
+    maxAgeMs: force ? 0 : 120000,
+    maxPolls: 12,
+    pollMs: 15000,
+    attempts: 3,
+    backoffBaseMs: 15000
+  });
+
+  if (!synced.success) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: synced.error || 'Failed to load positions from Bankr' } }));
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: synced.error || 'Failed to load positions from Bankr' } }));
+    }
+    return;
+  }
+
+  const positions = (synced.ids || []).map(id => ({
+    marketId: String(id),
+    marketTitle: `Open Position ${id}`,
+    side: 'UNKNOWN',
+    action: 'UNKNOWN',
+    sizeUSD: null,
+    shares: null,
+    entryPrice: null,
+    currentPrice: null,
+    pnlPercent: null,
+    pnlUsd: null,
+    status: 'open',
+    dateBucket: null,
+    timestamp: null,
+    source: 'bankr'
+  }));
+
+  reconciliationState.openBankr = synced.ids || [];
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions, source: synced.source || 'bankr', count: positions.length, fetchedAt: bankrOpenCache?.fetchedAt || null } }));
+    ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length, source: synced.source || 'bankr' } }));
+  }
+}
+
+async function maybeRefreshScanForDashboard(ws) {
+  const staleMs = 12 * 60 * 1000;
+  const age = lastScan?.timestamp ? (Date.now() - new Date(lastScan.timestamp).getTime()) : Infinity;
+  if (scanRefreshInFlight || age < staleMs) return;
+  scanRefreshInFlight = true;
+  try {
+    const result = await runQuickEdge();
+    if (!result.success && ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'auto_scan', error: result.error } }));
+    }
+  } finally {
+    scanRefreshInFlight = false;
+  }
+}
+
 wss.on('connection', ws => {
+  ws.isAlive = true;
+  ws.on('pong', wsHeartbeat);
+
   ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
   ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
   ws.send(JSON.stringify({ type: 'config', data: loadConfig() }));
@@ -1340,6 +1599,16 @@ wss.on('connection', ws => {
   ws.send(JSON.stringify({ type: 'calibration_diagnostics', data: getCalibrationDiagnostics() }));
   ws.send(JSON.stringify({ type: 'ml_model', data: mlModel }));
   ws.send(JSON.stringify({ type: 'training_data', data: trainingData }));
+
+  // Auto-load fresh data for dashboard clients
+  emitBankrPositions(ws, { force: false }).catch(e => {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: e.message } }));
+    }
+  });
+  maybeRefreshScanForDashboard(ws).catch(e => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'auto_scan', error: e.message } }));
+  });
 
   ws.on('message', async raw => {
     let cmd;
@@ -1356,56 +1625,13 @@ wss.on('connection', ws => {
     }
 
     if (cmd.type === 'load_bankr_positions') {
-      addRationale('Fetching positions from Bankr...');
-      ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: 'Querying Bankr for open positions...' } }));
-      
-      try {
-        // Query Bankr directly for open positions
-        const prompt = 'List ONLY my currently OPEN Polymarket weather positions. Return EXACTLY one line: OPEN_MARKET_IDS: <comma-separated IDs>. If none, return: OPEN_MARKET_IDS: NONE';
-        const result = await runBankrPrompt(prompt, (u) => {
-          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
-        }, { maxPolls: 12, pollMs: 15000, attempts: 3, backoffBaseMs: 30000 });
-        
-        if (!result.success) {
-          ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: result.error } }));
-          ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: result.error } }));
-          return;
-        }
-        
-        // Parse market IDs from response
-        const extracted = extractMarketIds(result.response);
-        const marketIds = extracted.ids || [];
-        
-        addRationale(`Bankr reports ${marketIds.length} open position(s): ${marketIds.join(', ') || 'none'}`);
-        
-        // Build position objects from market IDs
-        const positions = marketIds.map(id => ({
-          marketId: String(id),
-          marketTitle: `Open Position ${id}`,
-          side: 'UNKNOWN',
-          action: 'UNKNOWN',
-          sizeUSD: null,
-          shares: null,
-          entryPrice: null,
-          currentPrice: null,
-          pnlPercent: null,
-          pnlUsd: null,
-          status: 'open',
-          dateBucket: null,
-          timestamp: null,
-          source: 'bankr'
-        }));
-        
-        // Update reconciliation state
-        reconciliationState.openBankr = marketIds;
-        
-        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions, source: 'bankr', count: positions.length } }));
-        ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length } }));
-        
-      } catch (e) {
-        addRationale(`Load positions error: ${e.message}`);
-        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: e.message } }));
-        ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: e.message } }));
+      const force = !!cmd.data?.force;
+      addRationale(`Fetching positions from Bankr${force ? ' (forced refresh)' : ' (cached if fresh)'}...`);
+      await emitBankrPositions(ws, { force });
+
+      // Keep source-of-truth fresh even when serving cache instantly.
+      if (!force) {
+        emitBankrPositions(ws, { force: true }).catch(() => {});
       }
     }
 
@@ -1418,13 +1644,33 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'manual_trade') {
       const market = cmd.data || {};
+      const marketId = String(market.marketId || '').trim();
+      const marketTitle = String(market.marketTitle || '').trim();
+      const amount = Number(market.amount || 5);
+
+      if (!marketId || !marketTitle) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'marketId and marketTitle are required' } }));
+        return;
+      }
+      if (!Number.isFinite(amount) || amount < 1) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'amount must be >= $1' } }));
+        return;
+      }
+
+      const balance = await getBankrRealBalance((u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-balance', ...u } }));
+      });
+      if (balance !== null && balance < amount) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: `Insufficient balance: $${balance.toFixed(4)} available, need $${amount.toFixed(2)}` } }));
+        return;
+      }
+
       const fakeEdge = {
-        id: market.marketId,
-        market: market.marketTitle,
+        id: marketId,
+        market: marketTitle,
         direction: (market.outcome || 'yes').toUpperCase() === 'YES' ? 'BUY YES' : 'BUY NO'
       };
 
-      const amount = Number(market.amount || 5);
       const result = await executeViaBankr(fakeEdge, amount, (u) => {
         ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual', market: fakeEdge.market, ...u } }));
         addRationale(`Manual trade Bankr: ${u.message || u.status || u.phase}`);
@@ -1445,9 +1691,10 @@ wss.on('connection', ws => {
 
       ws.send(JSON.stringify({ type: 'trade_result', data: result }));
       if (result.success) {
-        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
+        await emitBankrPositions(ws, { force: true });
       }
     }
+
 
     if (cmd.type === 'close_selected_positions') {
       const selected = cmd.data?.positions || [];
@@ -1466,16 +1713,22 @@ wss.on('connection', ws => {
           .filter(p => String(p.marketId) === marketId)
           .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
 
+        if (!localPos) {
+          results.push({ marketId, success: false, error: 'No local position record found for selected market', percent: pct });
+          continue;
+        }
+
         const marketTitle = item.marketTitle || localPos?.marketTitle || `Market ${marketId}`;
         const closeDirection = reverseDirectionFromAction(localPos?.action || item.side || 'BUY YES');
         const baseSize = Number(localPos?.sizeUSD || 5);
         const amount = Number(Math.max(1, (baseSize * pct / 100)).toFixed(2));
 
-        updatePositionLifecycle(localPos || { marketId, timestamp: localPos?.timestamp }, {
+        updatePositionLifecycle(localPos, {
           status: 'exit_requested',
           exitReason: `Manual close requested (${pct}%)`,
           requestedClosePercent: pct,
-          plannedExitAt: new Date().toISOString()
+          plannedExitAt: new Date().toISOString(),
+          verificationStatus: 'pending'
         });
 
         const result = await executeViaBankr({ id: marketId, market: marketTitle, direction: closeDirection }, amount, (u) => {
@@ -1483,15 +1736,28 @@ wss.on('connection', ws => {
         });
 
         if (result.success) {
-          if (localPos) {
+          updatePositionLifecycle(localPos, {
+            status: 'close_pending_verification',
+            closeRequestJobId: result.jobId || null,
+            closeSubmittedAt: new Date().toISOString(),
+            verificationStatus: result.unverified ? 'pending_unverified' : 'pending'
+          });
+
+          const verify = await verifyPositionClosedWithBankr(localPos, (u) => {
+            ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-close-verify', market: marketTitle, ...u } }));
+          });
+
+          if (verify.verified) {
+            closePositionRecord(localPos, `Manual close verified (${pct}%)`, localPos.pnlPercent ?? null, { verificationNote: verify.reason });
+          } else {
             updatePositionLifecycle(localPos, {
-              status: 'close_pending_verification',
-              closeRequestJobId: result.jobId || null,
-              closeSubmittedAt: new Date().toISOString(),
-              verificationStatus: 'pending'
+              status: 'close_unverified',
+              verificationStatus: 'unverified',
+              verificationNote: verify.reason,
+              closeVerificationCheckedAt: new Date().toISOString()
             });
           }
-        } else if (localPos) {
+        } else {
           updatePositionLifecycle(localPos, {
             status: 'open',
             verificationStatus: 'failed',
@@ -1502,9 +1768,10 @@ wss.on('connection', ws => {
         results.push({ marketId, success: !!result.success, error: result.error || null, jobId: result.jobId || null, percent: pct });
       }
 
-      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
+      await emitBankrPositions(ws, { force: true });
       ws.send(JSON.stringify({ type: 'close_selected_result', data: { success: results.some(r => r.success), results } }));
     }
+
 
     if (cmd.type === 'manual_exit') {
       const payload = cmd.data || {};
@@ -1514,26 +1781,61 @@ wss.on('connection', ws => {
       const localPos = allLocal
         .filter(p => String(p.marketId) === marketId)
         .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
+
+      if (!localPos) {
+        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: `No local position found for market ${marketId}` } }));
+        return;
+      }
+
       const title = payload.marketTitle || localPos?.marketTitle || `Market ${marketId}`;
       const direction = reverseDirectionFromAction(localPos?.action || payload.side || 'BUY YES');
+
+      updatePositionLifecycle(localPos, {
+        status: 'exit_requested',
+        verificationStatus: 'pending',
+        exitReason: payload.reason || 'Manual exit',
+        plannedExitAt: new Date().toISOString()
+      });
 
       const result = await executeViaBankr({ id: marketId, market: title, direction }, amount, (u) => {
         ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit', market: title, ...u } }));
       });
 
-      if (result.success && localPos) {
+      if (result.success) {
         updatePositionLifecycle(localPos, {
           status: 'close_pending_verification',
           closeRequestJobId: result.jobId || null,
           closeSubmittedAt: new Date().toISOString(),
-          verificationStatus: 'pending',
+          verificationStatus: result.unverified ? 'pending_unverified' : 'pending',
           exitReason: payload.reason || 'Manual exit'
+        });
+
+        const verify = await verifyPositionClosedWithBankr(localPos, (u) => {
+          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit-verify', market: title, ...u } }));
+        });
+
+        if (verify.verified) {
+          closePositionRecord(localPos, payload.reason || 'Manual exit verified', localPos.pnlPercent ?? null, { verificationNote: verify.reason });
+        } else {
+          updatePositionLifecycle(localPos, {
+            status: 'close_unverified',
+            verificationStatus: 'unverified',
+            verificationNote: verify.reason,
+            closeVerificationCheckedAt: new Date().toISOString()
+          });
+        }
+      } else {
+        updatePositionLifecycle(localPos, {
+          status: 'open',
+          verificationStatus: 'failed',
+          verificationNote: `Manual exit failed: ${result.error}`
         });
       }
 
       ws.send(JSON.stringify({ type: 'exit_result', data: result }));
-      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
+      await emitBankrPositions(ws, { force: true });
     }
+
 
     if (cmd.type === 'manual_cancel') {
       ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: false, error: 'Bankr job cancel is not supported by this dashboard yet.' } }));
@@ -1542,7 +1844,13 @@ wss.on('connection', ws => {
 });
 
 setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
+setInterval(() => {
+  if (!autoTradingEnabled && !scanInFlight) {
+    runQuickEdge().catch(e => addRationale(`Background scan refresh error: ${e.message}`));
+  }
+}, 10 * 60 * 1000);
 setInterval(() => refreshTicker(), 120000);
+setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 8, pollMs: 12000, attempts: 2, backoffBaseMs: 12000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
 setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
 
 function scheduleExitLoop() {
@@ -1566,6 +1874,8 @@ server.listen(PORT, HOST, async () => {
   addRationale('Dashboard server started.');
   await reconcilePendingJobsOnStartup();
   await refreshTicker();
+  await runQuickEdge().catch(e => addRationale(`Startup scan error: ${e.message}`));
+  await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 8, pollMs: 12000, attempts: 2, backoffBaseMs: 12000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
   await checkExits();
   scheduleExitLoop();

@@ -13,6 +13,7 @@ const { ClobClient } = require('@polymarket/clob-client');
 const { Wallet } = require('ethers');
 const axios = require('axios');
 const winston = require('winston');
+const { submitBankrPrompt, pollBankrJob } = require('./bankr-executor');
 
 const logger = winston.createLogger({
   level: process.env.LOG_LEVEL || 'info',
@@ -31,7 +32,7 @@ const logger = winston.createLogger({
 });
 
 const CLOB_HOST = process.env.CLOB_API_URL || 'https://clob.polymarket.com';
-const BANKR_API_URL = 'https://api.bankr.bot/v1';
+const BANKR_API_URL = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '').replace(/\/v1$/, '');
 const CHAIN_ID = 137;
 
 /**
@@ -95,9 +96,9 @@ async function getMidPrice(tokenId) {
  */
 async function placeTradeViaBankr(params) {
   const { marketId, outcome, amountUSD, marketTitle, edge, price } = params;
-  
+
   const apiKey = process.env.BANKR_API_KEY || process.env.BANKRBOT_API_KEY;
-  
+
   if (!apiKey || apiKey === 'your_bankr_api_key_here') {
     logger.error('Bankr API key not configured');
     return {
@@ -105,21 +106,20 @@ async function placeTradeViaBankr(params) {
       error: 'BANKR_API_KEY not set - Add your key to .env'
     };
   }
-  
+
   const normalizedOutcome = outcome.toLowerCase();
   if (!['yes', 'no'].includes(normalizedOutcome)) {
     return { success: false, error: 'Invalid outcome: ' + outcome };
   }
-  
-  logger.info('Executing via Bankr', {
+
+  logger.info('Executing via Bankr (job API)', {
     marketId,
     outcome: normalizedOutcome,
     amountUSD,
     price: price ? `$${price.toFixed(3)}` : 'market',
     title: marketTitle?.substring(0, 40)
   });
-  
-  // Dry run mode
+
   if (process.env.DRY_RUN === 'true') {
     logger.info('DRY RUN - Trade simulated');
     return {
@@ -132,62 +132,30 @@ async function placeTradeViaBankr(params) {
       edge
     };
   }
-  
-  try {
-    const response = await axios.post(
-      `${BANKR_API_URL}/polymarket/bet`,
-      {
-        market: marketId,
-        outcome: normalizedOutcome,
-        amount: amountUSD
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          'User-Agent': 'WeatherClaw-Hybrid/1.0'
-        },
-        timeout: 60000
-      }
-    );
-    
-    if (response.data.success || response.data.tx) {
-      logger.info('Bankr trade executed', {
-        marketId,
-        tx: response.data.tx,
-        orderId: response.data.orderId
-      });
-      
-      return {
-        success: true,
-        orderId: response.data.orderId || response.data.tx,
-        tx: response.data.tx,
-        marketId,
-        outcome: normalizedOutcome,
-        amountUSD,
-        edge,
-        raw: response.data
-      };
-    } else {
-      return {
-        success: false,
-        error: 'Unexpected response from Bankr',
-        raw: response.data
-      };
-    }
-  } catch (error) {
-    logger.error('Bankr trade failed', {
-      error: error.message,
-      response: error.response?.data
-    });
-    
-    return {
-      success: false,
-      error: error.message,
-      details: error.response?.data
-    };
+
+  const prompt = `Place a ${normalizedOutcome.toUpperCase()} bet of $${amountUSD} on Polymarket market "${marketTitle}" (Market ID: ${marketId})`;
+  const submit = await submitBankrPrompt(prompt);
+  if (!submit.success) {
+    return { success: false, error: submit.error || 'Bankr submit failed' };
   }
+
+  const polled = await pollBankrJob(submit.jobId, 36, 5000);
+  if (!polled.success) {
+    return { success: false, error: polled.error || 'Bankr poll failed', jobId: submit.jobId };
+  }
+
+  return {
+    success: true,
+    orderId: submit.jobId,
+    marketId,
+    outcome: normalizedOutcome,
+    amountUSD,
+    edge,
+    response: polled.response,
+    raw: polled.raw
+  };
 }
+
 
 /**
  * Full hybrid trading flow:

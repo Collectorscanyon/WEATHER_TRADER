@@ -11,7 +11,7 @@
 const axios = require('axios');
 const winston = require('winston');
 
-const BANKR_API_URL = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
+const BANKR_API_URL = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '').replace(/\/v1$/, '');
 
 // Logger setup
 const logger = winston.createLogger({
@@ -47,7 +47,7 @@ async function submitBankrPrompt(prompt) {
       { prompt },
       {
         headers: {
-          'Authorization': `Bearer ${apiKey}`,
+          'X-API-Key': apiKey,
           'Content-Type': 'application/json',
           'User-Agent': 'WeatherClaw/1.0'
         },
@@ -55,7 +55,7 @@ async function submitBankrPrompt(prompt) {
       }
     );
     
-    if (response.data.jobId) {
+    if (response.data?.jobId) {
       return {
         success: true,
         jobId: response.data.jobId,
@@ -96,7 +96,7 @@ async function pollBankrJob(jobId, maxAttempts = 60, intervalMs = 5000) {
         `${BANKR_API_URL}/agent/job/${jobId}`,
         {
           headers: {
-            'Authorization': `Bearer ${apiKey}`,
+            'X-API-Key': apiKey,
             'User-Agent': 'WeatherClaw/1.0'
           },
           timeout: 10000

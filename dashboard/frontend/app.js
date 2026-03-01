@@ -12,24 +12,12 @@ let activeManualJobId = null;
 let scanInFlight = false;
 let lastOpportunities = [];
 
-ws.onopen = () => {
+function showAlert(text){
   const el=document.getElementById('alerts');
-  if (el) { el.classList.add('hidden'); }
-};
-ws.onerror = () => {
-  const el=document.getElementById('alerts');
-  if (el) {
-    el.classList.remove('hidden');
-    el.textContent = 'WebSocket connection issue. Try refresh; if needed set weatherclaw_ws_url in localStorage.';
-  }
-};
-ws.onclose = () => {
-  const el=document.getElementById('alerts');
-  if (el) {
-    el.classList.remove('hidden');
-    el.textContent = 'WebSocket disconnected. Refresh dashboard to reconnect.';
-  }
-};
+  if(!el) return;
+  el.classList.remove('hidden');
+  el.textContent = text;
+}
 
 function setScanLoading(loading){
   const btn=document.getElementById('run-scan');
@@ -228,8 +216,23 @@ function updateCalibration(diag){
 }
 
 initCharts();
-ws.onopen=()=>{ setText('last-update',`Connected at ${new Date().toLocaleTimeString()}`); };
-ws.onclose=()=>{ setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`); setScanLoading(false); setLoadPositionsLoading(false); };
+setLoadPositionsLoading(true);
+
+ws.addEventListener('open', ()=>{
+  setText('last-update',`Connected at ${new Date().toLocaleTimeString()}`);
+  const el=document.getElementById('alerts');
+  if (el) el.classList.add('hidden');
+});
+ws.addEventListener('error', ()=>{
+  showAlert('WebSocket connection issue. Trying to recover...');
+});
+ws.addEventListener('close', ()=>{
+  setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`);
+  setScanLoading(false);
+  setLoadPositionsLoading(false);
+  showAlert('WebSocket disconnected. Auto-retrying in 3s...');
+  setTimeout(()=>location.reload(), 3000);
+});
 ws.onmessage=(ev)=>{
   const msg=JSON.parse(ev.data);
   setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
@@ -357,9 +360,7 @@ ws.onmessage=(ev)=>{
 document.getElementById('run-scan').onclick=()=>{
   if (scanInFlight) return;
   if (ws.readyState !== WebSocket.OPEN) {
-    const el=document.getElementById('alerts');
-    el.classList.remove('hidden');
-    el.textContent = 'Scanner unavailable: WebSocket not connected. Refresh dashboard.';
+    showAlert('Scanner unavailable: WebSocket not connected. Refresh dashboard.');
     return;
   }
   setScanLoading(true);
@@ -397,13 +398,11 @@ function setLoadPositionsLoading(loading){
 
 document.getElementById('load-bankr-positions').onclick=()=>{
   if (ws.readyState !== WebSocket.OPEN) {
-    const el=document.getElementById('alerts');
-    el.classList.remove('hidden');
-    el.textContent = 'Load positions unavailable: WebSocket not connected. Refresh dashboard.';
+    showAlert('Load positions unavailable: WebSocket not connected. Refresh dashboard.');
     return;
   }
   setLoadPositionsLoading(true);
-  ws.send(JSON.stringify({type:'load_bankr_positions'}));
+  ws.send(JSON.stringify({type:'load_bankr_positions', data:{ force:false }}));
 };
 
 document.getElementById('close-selected').onclick=()=>{
