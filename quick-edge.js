@@ -189,7 +189,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
   // Fetch broad universe (no tag filter), then client-side filter
   const rawMarkets = [];
   const pageSize = 500;
-  const maxPages = 2; // up to 1000 (reduced to keep scan under 600s and avoid OOM)
+  const maxPages = 6; // up to 3000 for better weather market coverage
 
   for (let page = 0; page < maxPages; page++) {
     const offset = page * pageSize;
@@ -220,7 +220,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
     const hasTemp = /temperature|°c|°f|celsius|fahrenheit/.test(question);
     const isHighMax = /high|highest|max|maximum|min|minimum/.test(question);
-    const hasPrecip = /precip|rain|snow|inches|inch/.test(question);
+    const hasPrecip = /\bprecipitation\b|\brain\b|\bsnow\b|inches\s+of|inch\s+of/.test(question);
     const hasNumber = /\d+/.test(question);
     const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(question);
 
@@ -269,18 +269,46 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
 
     let type = 'single';
     let threshold = 0;
-    const rangeMatch = question.match(/(\d+)-(\d+)[°\s]/);
-    const singleMatch = question.match(/(\d+)[°\s]/);
-    const aboveMatch = question.match(/(\d+)\+|[>](\d+)/);
 
-    if (rangeMatch) {
-      type = 'range';
-      threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
-    } else if (aboveMatch) {
-      type = question.includes('°f') ? 'above_f' : 'above';
-      threshold = parseInt(aboveMatch[1] || aboveMatch[2], 10);
-    } else if (singleMatch) {
-      threshold = parseInt(singleMatch[1], 10);
+    if (hasPrecip) {
+      const precipRange = question.match(/between\s*(\d+(?:\.\d+)?)\s*and\s*(\d+(?:\.\d+)?)\s*inches?/);
+      const precipRangeDash = question.match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*inches?/);
+      const precipAbove = question.match(/(\d+(?:\.\d+)?)\s*inches?\s*(?:or more|\+|and above|or higher)/);
+      const precipBelow = question.match(/(\d+(?:\.\d+)?)\s*inches?\s*(?:or less|or fewer|and below|or lower|or under)/);
+      const precipSingle = question.match(/(?:be|is|of)\s*(\d+(?:\.\d+)?)\s*inches?/);
+
+      if (precipRange || precipRangeDash) {
+        const m = precipRange || precipRangeDash;
+        type = 'precip_range';
+        threshold = `${m[1]}-${m[2]}`;
+      } else if (precipAbove) {
+        type = 'precip_above';
+        threshold = parseFloat(precipAbove[1]);
+      } else if (precipBelow) {
+        type = 'precip_below';
+        threshold = parseFloat(precipBelow[1]);
+      } else if (precipSingle) {
+        type = 'precip_single';
+        threshold = parseFloat(precipSingle[1]);
+      } else {
+        // default if precip mentioned but bucket not clear
+        type = 'precip_single';
+        threshold = 0;
+      }
+    } else {
+      const rangeMatch = question.match(/(\d+)-(\d+)[°\s]/);
+      const singleMatch = question.match(/(\d+)[°\s]/);
+      const aboveMatch = question.match(/(\d+)\+|[>](\d+)/);
+
+      if (rangeMatch) {
+        type = 'range';
+        threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
+      } else if (aboveMatch) {
+        type = question.includes('°f') ? 'above_f' : 'above';
+        threshold = parseInt(aboveMatch[1] || aboveMatch[2], 10);
+      } else if (singleMatch) {
+        threshold = parseInt(singleMatch[1], 10);
+      }
     }
 
     allMarkets.push({
@@ -658,12 +686,16 @@ async function fetchEnsemblePrecipitation(city, date) {
   const avgPrecipIn = sources.reduce((sum, s) => sum + s.forecast.precipitationIn * s.weight, 0) / totalWeight;
   const confidence = sources.reduce((sum, s) => sum + s.confidence * s.weight, 0) / totalWeight;
 
+  const vals = sources.map(s => s.forecast.precipitationIn).filter(v => Number.isFinite(v));
+  const spread = vals.length > 1 ? (Math.max(...vals) - Math.min(...vals)) : 0;
   return {
+    avgPrecipIn,
     precipitationIn: avgPrecipIn,
     precipitationMm: avgPrecipIn * 25.4,
-    sources: sources.map(s => s.name).join(','),
-    confidence: Math.round(confidence * 100),
-    sourceCount: sources.length
+    confidence,
+    sources: sources.map(s => ({ name: s.name, precipIn: Number(s.forecast.precipitationIn).toFixed(2) })),
+    rawSources: sources,
+    modelSpread: spread.toFixed(2)
   };
 }
 
@@ -851,7 +883,7 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0) {
   let forecastProb = 0.5;
 
   if (market.type === 'range') {
-    const [min, max] = market.threshold.split('-').map(x => parseInt(x, 10));
+    const [min, max] = String(market.threshold).split('-').map(x => parseInt(x, 10));
     const minC = (min - 32) * 5 / 9;
     const maxC = (max - 32) * 5 / 9;
     forecastProb = Math.max(0, Math.min(1, normalCdf(maxC, forecast, sigmaC) - normalCdf(minC, forecast, sigmaC)));
@@ -860,6 +892,20 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0) {
     forecastProb = 1 - normalCdf(targetC, forecast, sigmaC);
   } else if (market.type === 'above') {
     forecastProb = 1 - normalCdf(market.threshold, forecast, sigmaC);
+  } else if (market.type === 'precip_range') {
+    const [min, max] = String(market.threshold).split('-').map(x => parseFloat(x));
+    const sigmaIn = Math.max(0.15, sigmaC * 0.25);
+    forecastProb = Math.max(0, Math.min(1, normalCdf(max, forecast, sigmaIn) - normalCdf(min, forecast, sigmaIn)));
+  } else if (market.type === 'precip_above') {
+    const sigmaIn = Math.max(0.15, sigmaC * 0.25);
+    forecastProb = 1 - normalCdf(Number(market.threshold), forecast, sigmaIn);
+  } else if (market.type === 'precip_below') {
+    const sigmaIn = Math.max(0.15, sigmaC * 0.25);
+    forecastProb = normalCdf(Number(market.threshold), forecast, sigmaIn);
+  } else if (market.type === 'precip_single') {
+    const sigmaIn = Math.max(0.15, sigmaC * 0.25);
+    const target = Number(market.threshold || 0);
+    forecastProb = Math.max(0, Math.min(1, normalCdf(target + 0.15, forecast, sigmaIn) - normalCdf(target - 0.15, forecast, sigmaIn)));
   } else {
     const low = market.threshold - 0.75;
     const high = market.threshold + 0.75;
@@ -905,7 +951,7 @@ async function scan() {
     console.log('║  🌡️  WEATHERCLAW ENSEMBLE + ML EDGE SCANNER 🌡️       ║');
     console.log('╚════════════════════════════════════════════════════════╝\n');
     console.log(`📅 Dynamic scan started: ${scanStart.toLocaleString('en-US', { hour12: false })}`);
-    console.log(`⏱️  Filter: temperature markets resolving in >${MIN_HOURS}h`);
+    console.log(`⏱️  Filter: weather markets resolving in >${MIN_HOURS}h`);
     console.log('⏳ Fetching multi-source ensemble forecasts...\n');
   }
   
@@ -955,7 +1001,7 @@ async function scan() {
     return [];
   }
   
-  if (!isJson) console.log(`📊 Found ${markets.length} temperature markets\n`);
+  if (!isJson) console.log(`📊 Found ${markets.length} weather markets\n`);
   
   const edges = [];
   const skipped = [];
@@ -971,7 +1017,9 @@ async function scan() {
     const hoursToEnd = getHoursToResolution(market.endDate, scanStart);
     
     const [ensemble, marketData] = await Promise.all([
-      fetchEnsembleForecast(market.city, market.date),
+      market.type && String(market.type).startsWith('precip')
+        ? fetchEnsemblePrecipitation(market.city, market.date)
+        : fetchEnsembleForecast(market.city, market.date),
       getMarketData(market.id)
     ]);
     
@@ -1006,7 +1054,16 @@ async function scan() {
       : 2.4;
     const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
 
-    const { edge, forecastProb, direction } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC);
+    const forecastValue = market.type && String(market.type).startsWith('precip')
+      ? Number(forecast.avgPrecipIn ?? forecast.precipitationIn)
+      : Number(forecast.avgTemp);
+
+    if (!Number.isFinite(forecastValue)) {
+      skipped.push({ market: market.question, reason: 'Forecast value unavailable' });
+      continue;
+    }
+
+    const { edge, forecastProb, direction } = calcEdge(forecastValue, market, midPrice, sigmaC);
     
     const edgePercent = Math.round(edge * 100);
     const marketProbPercent = Math.round(midPrice * 100);
@@ -1032,7 +1089,7 @@ async function scan() {
       market: market.question,
       id: market.id,
       edge: edgePercent,
-      forecast: forecast.avgTemp.toFixed(1),
+      forecast: (market.type && String(market.type).startsWith('precip')) ? forecastValue.toFixed(2) : forecastValue.toFixed(1),
       forecastProb: forecastProbPercent,
       marketProb: marketProbPercent,
       direction,
