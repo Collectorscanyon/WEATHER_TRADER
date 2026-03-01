@@ -120,7 +120,8 @@ const AUTO_RISK_ENGINE = {
   extremeEdgeThreshold: 45,
   extremeConfidenceThreshold: 92,
   minYesProb: 3,
-  maxYesProb: 97
+  maxYesProb: 97,
+  maxAutoEntryPrice: 0.89
 };
 
 function addRationale(line) {
@@ -563,6 +564,74 @@ function evaluateReentry(edge) {
 
   return { allow: true };
 }
+
+function evaluateAutoDuplicateRisk(edge, autoState = {}, openPositions = []) {
+  const marketId = String(edge.id || '');
+  const direction = String(edge.direction || '').toUpperCase();
+  const yesProb = Number(edge.marketProb || 0);
+
+  // Price guard: do not auto-enter at $0.89 or higher on either side
+  const impliedEntryPrice = direction.includes('YES')
+    ? yesProb / 100
+    : (100 - yesProb) / 100;
+  if (Number.isFinite(impliedEntryPrice) && impliedEntryPrice >= AUTO_RISK_ENGINE.maxAutoEntryPrice) {
+    return { allow: false, reason: `Entry price too high (${impliedEntryPrice.toFixed(2)} >= ${AUTO_RISK_ENGINE.maxAutoEntryPrice.toFixed(2)})` };
+  }
+
+  const sameMarket = openPositions.filter(p => String(p.marketId || '') === marketId);
+  if (!sameMarket.length) {
+    // Fresh entry extreme-odds guard
+    if ((yesProb <= AUTO_RISK_ENGINE.minYesProb || yesProb >= AUTO_RISK_ENGINE.maxYesProb) &&
+        !(Number(edge.edge || 0) >= AUTO_RISK_ENGINE.extremeEdgeThreshold && Number(edge.overallConfidence || edge.confidence || 0) >= AUTO_RISK_ENGINE.extremeConfidenceThreshold)) {
+      return { allow: false, reason: `Odds extreme (${yesProb}%) without extreme conviction` };
+    }
+    return { allow: true, reason: 'fresh-entry' };
+  }
+
+  // Block duplicate side by default; only allow extreme improved add-on after cooldown
+  const sameSideOpen = sameMarket.find(p => String(p.action || p.side || '').toUpperCase() === direction);
+  if (!sameSideOpen) {
+    return { allow: false, reason: 'Market already open with opposite side' };
+  }
+
+  const recent = autoState?.recentAutoEntries?.[marketId] || {};
+  const lastTs = recent.ts ? new Date(recent.ts).getTime() : (sameSideOpen.timestamp ? new Date(sameSideOpen.timestamp).getTime() : 0);
+  const minsSince = lastTs ? ((Date.now() - lastTs) / 60000) : Infinity;
+  if (minsSince < AUTO_RISK_ENGINE.duplicateCooldownMinutes) {
+    return { allow: false, reason: `Duplicate cooldown (${Math.round(minsSince)}m/${AUTO_RISK_ENGINE.duplicateCooldownMinutes}m)` };
+  }
+
+  const prevEdge = Number(recent.edge || sameSideOpen.edgePercent || 0);
+  const prevConf = Number(recent.confidence || sameSideOpen.confidencePercent || 0);
+  const prevYesProb = Number(recent.marketProb ?? ((sameSideOpen.entryYesProb != null) ? Number(sameSideOpen.entryYesProb) * 100 : NaN));
+
+  const edgeNow = Number(edge.edge || 0);
+  const confNow = Number(edge.overallConfidence || edge.confidence || 0);
+  const edgeDelta = edgeNow - prevEdge;
+  const confDelta = confNow - prevConf;
+
+  // Better-price check (side-aware)
+  let betterPrice = true;
+  if (Number.isFinite(prevYesProb)) {
+    if (direction.includes('YES')) {
+      betterPrice = yesProb <= (prevYesProb - AUTO_RISK_ENGINE.minPriceImprovementPct);
+    } else {
+      betterPrice = yesProb >= (prevYesProb + AUTO_RISK_ENGINE.minPriceImprovementPct);
+    }
+  }
+
+  const extreme = edgeNow >= AUTO_RISK_ENGINE.extremeEdgeThreshold && confNow >= AUTO_RISK_ENGINE.extremeConfidenceThreshold;
+  if (!extreme) return { allow: false, reason: `Duplicate blocked: not extreme (edge ${edgeNow}%, conf ${confNow}%)` };
+  if (edgeDelta < AUTO_RISK_ENGINE.minEdgeImprovement || confDelta < AUTO_RISK_ENGINE.minConfidenceImprovement) {
+    return { allow: false, reason: `Duplicate blocked: weak improvement (Δedge ${edgeDelta.toFixed(1)}, Δconf ${confDelta.toFixed(1)})` };
+  }
+  if (!betterPrice) {
+    return { allow: false, reason: `Duplicate blocked: no better entry (yesProb ${yesProb}%, prev ${prevYesProb}%)` };
+  }
+
+  return { allow: true, reason: 'extreme-add-on-approved' };
+}
+
 
 async function getMarketSnapshot(marketId) {
   const res = await axios.get(`https://gamma-api.polymarket.com/markets/${marketId}`, { timeout: 12000 });
