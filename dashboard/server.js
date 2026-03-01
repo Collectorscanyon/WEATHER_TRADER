@@ -798,8 +798,25 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/training-data') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(trainingData));
   if (pathname === '/api/bankr-positions') {
     const ids = bankrOpenCache?.ids || [];
-    const positions = ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: 'bankr-cache' }));
-    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ positions, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!bankrOpenCache?.reliable }));
+    const richPositions = bankrOpenCache?.richPositions || [];
+    let positions = [];
+    if (richPositions.length > 0) {
+      positions = richPositions.map(p => ({
+        marketId: String(p.marketId || p.market_id || p.id || ''),
+        marketTitle: p.marketTitle || p.title || p.question || `Position ${p.marketId || ''}`,
+        side: p.side || p.outcome || p.action || 'UNKNOWN',
+        shares: p.shares || p.qty || null,
+        sizeUSD: p.sizeUSD || p.size_usd || p.size || null,
+        currentPrice: p.currentPrice || p.current_price || null,
+        pnlPercent: p.pnlPercent || p.pnl_percent || null,
+        pnlUsd: p.pnlUsd || p.pnl_usd || null,
+        status: p.status || 'open',
+        source: p.source || 'bankr'
+      }));
+    } else if (ids.length > 0) {
+      positions = ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: 'bankr-cache' }));
+    }
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ positions, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!bankrOpenCache?.reliable, source: richPositions.length > 0 ? 'bankr-table' : (ids.length > 0 ? 'bankr' : null) }));
   }
   if (pathname === '/api/health') {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
