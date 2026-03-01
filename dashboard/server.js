@@ -111,6 +111,18 @@ const REENTRY_RULES = {
   maxPerMarketExposureUsd: 20
 };
 
+const AUTO_RISK_ENGINE = {
+  baseTradeUsd: 2,
+  duplicateCooldownMinutes: 180,
+  minEdgeImprovement: 12,
+  minConfidenceImprovement: 8,
+  minPriceImprovementPct: 3,
+  extremeEdgeThreshold: 45,
+  extremeConfidenceThreshold: 92,
+  minYesProb: 3,
+  maxYesProb: 97
+};
+
 function addRationale(line) {
   const entry = `[${new Date().toISOString()}] ${line}`;
   rationaleLogs.push(entry);
@@ -381,7 +393,7 @@ function detectNewEmergingMarkets(allEdges = []) {
 }
 
 function loadAutoState() {
-  return loadJson(AUTO_STATE_FILE, { pendingJobs: {}, walletBalanceUsd: 1000 });
+  return loadJson(AUTO_STATE_FILE, { pendingJobs: {}, walletBalanceUsd: 1000, recentAutoEntries: {} });
 }
 
 function saveAutoState(state) {
@@ -854,13 +866,15 @@ setInterval(() => {
   }
 }, 30000);
 
-async function runQuickEdge() {
+async function runQuickEdge(opts = {}) {
   if (scanInFlight) return { success: false, error: 'Scan already running' };
   scanInFlight = true;
   addRationale('Scan started (dynamic >12h temperature markets).');
 
   return await new Promise((resolve) => {
-    const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } });
+    const args = [QUICK_EDGE, '--json', '--ml', '--mode=research'];
+    if (!opts.light) args.push('--all');
+    const child = spawn('node', args, { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=256' } });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => { addRationale('Scan timeout (600s) — killing child process.'); child.kill('SIGTERM'); setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000); }, 600000);
@@ -938,8 +952,9 @@ function goodPrice(edge) {
 }
 
 function pickAmount(walletBalance) {
-  const pctAmount = walletBalance * (AUTO_RULES.sizePct / 100);
-  return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
+  const target = Number(AUTO_RISK_ENGINE.baseTradeUsd || 2);
+  if (!Number.isFinite(walletBalance)) return target;
+  return Number(Math.max(1, Math.min(target, walletBalance)).toFixed(2));
 }
 
 function parseBankrExecutionResult(responseText = '') {
@@ -1598,25 +1613,40 @@ async function maybeAutoTrade() {
   try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   const adaptive = getAdaptiveRules();
-  const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
+  const rawCandidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
     Number(e.edge) >= adaptive.minEdge &&
     Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
     goodPrice(e)
   );
 
-  if (!candidates.length) {
+  if (!rawCandidates.length) {
     addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price gates (${adaptive.regime}).`);
     return;
   }
 
-  const open = currentOpenPositions();
+  // Dedupe by market id, keep strongest signal
+  const byId = new Map();
+  for (const c of rawCandidates) {
+    const key = String(c.id || '');
+    const prev = byId.get(key);
+    if (!prev || Number(c.edge || 0) > Number(prev.edge || 0) || Number(c.overallConfidence || c.confidence || 0) > Number(prev.overallConfidence || prev.confidence || 0)) {
+      byId.set(key, c);
+    }
+  }
+  const candidates = Array.from(byId.values());
+
+  const uiOpenPositions = getUiOpenPositions();
+  const open = uiOpenPositions.length;
   if (open >= AUTO_RULES.maxConcurrent) {
     addRationale(`Auto mode blocked: max concurrent positions reached (${open}/${AUTO_RULES.maxConcurrent}).`);
     return;
   }
 
+  const autoState = loadAutoState();
+  if (!autoState.recentAutoEntries) autoState.recentAutoEntries = {};
+
   const wallet = parseWalletBalance();
-  
+
   // Check actual Bankr balance before trading
   const realBalance = await getBankrRealBalance();
   if (realBalance !== null && realBalance < 1) {
@@ -1626,9 +1656,12 @@ async function maybeAutoTrade() {
   if (realBalance !== null) {
     addRationale(`Bankr balance check: $${realBalance.toFixed(2)} (local: $${wallet.toFixed(2)})`);
   }
-  
-  const toRun = candidates.slice(0, Math.max(0, AUTO_RULES.maxConcurrent - open));
-  addRationale(`Auto regime: ${adaptive.regime} (gates ${adaptive.minEdge}/${adaptive.minConfidence}), candidates=${candidates.length}.`);
+
+  const capacity = Math.max(0, AUTO_RULES.maxConcurrent - open);
+  const toRun = candidates.slice(0, capacity);
+  addRationale(`Auto regime: ${adaptive.regime} (gates ${adaptive.minEdge}/${adaptive.minConfidence}), candidates=${candidates.length}, deduped=${toRun.length}.`);
+
+  let stateDirty = false;
 
   for (const edge of toRun) {
     const reentry = evaluateReentry(edge);
@@ -1637,8 +1670,19 @@ async function maybeAutoTrade() {
       continue;
     }
 
-    const amount = pickAmount(wallet);
-    addRationale(`Auto trade rationale: ${edge.market} | edge ${edge.edge}% | conf ${edge.overallConfidence || edge.confidence}% | spread ${edge.spreadPercent}% | slippage ${edge.slippageEstimatePercent}% | liq ${edge.liquidity || edge.volume}.`);
+    const dupRisk = evaluateAutoDuplicateRisk(edge, autoState, uiOpenPositions);
+    if (!dupRisk.allow) {
+      addRationale(`Auto skip duplicate risk: ${edge.market} | ${dupRisk.reason}`);
+      continue;
+    }
+
+    const amount = pickAmount(realBalance != null ? realBalance : wallet);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      addRationale(`Auto skip invalid amount: ${edge.market}`);
+      continue;
+    }
+
+    addRationale(`Auto trade rationale: ${edge.market} | edge ${edge.edge}% | conf ${edge.overallConfidence || edge.confidence}% | marketProb ${edge.marketProb}% | spread ${edge.spreadPercent}% | slippage ${edge.slippageEstimatePercent}% | liq ${edge.liquidity || edge.volume} | size $${amount}.`);
     try {
       const result = await executeViaBankr(edge, amount, (u) => {
         broadcast('bankr_status', { scope: 'auto', market: edge.market, ...u });
@@ -1654,6 +1698,16 @@ async function maybeAutoTrade() {
           entryYesProb: Number(edge.marketProb || 0) / 100,
           source: 'auto'
         });
+
+        autoState.recentAutoEntries[String(edge.id)] = {
+          ts: new Date().toISOString(),
+          direction: edge.direction,
+          edge: Number(edge.edge || 0),
+          confidence: Number(edge.overallConfidence || edge.confidence || 0),
+          marketProb: Number(edge.marketProb || 0),
+          amount
+        };
+        stateDirty = true;
       }
       broadcast('notification', { type: result.success ? 'auto_trade_executed' : 'auto_trade_failed', market: edge.market, result });
       addRationale(result.success ? `Auto trade executed: ${edge.market} $${amount}` : `Auto trade failed: ${edge.market} (${result.error})`);
@@ -1661,7 +1715,10 @@ async function maybeAutoTrade() {
       addRationale(`Auto trade exception: ${edge.market} (${e.message})`);
     }
   }
+
+  if (stateDirty) saveAutoState(autoState);
 }
+
 
 async function reconcilePendingJobsOnStartup() {
   const state = loadAutoState();
@@ -1867,7 +1924,7 @@ async function maybeRefreshScanForDashboard(ws) {
   if (scanRefreshInFlight || age < staleMs) return;
   scanRefreshInFlight = true;
   try {
-    const result = await runQuickEdge();
+    const result = await runQuickEdge({ light: true });
     if (!result.success && ws?.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'auto_scan', error: result.error } }));
     }
@@ -2142,7 +2199,7 @@ wss.on('connection', ws => {
 setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
 setInterval(() => {
   if (!autoTradingEnabled && !scanInFlight) {
-    runQuickEdge().catch(e => addRationale(`Background scan refresh error: ${e.message}`));
+    runQuickEdge({ light: true }).catch(e => addRationale(`Background scan refresh error: ${e.message}`));
   }
 }, 10 * 60 * 1000);
 setInterval(() => refreshTicker(), 120000);
@@ -2170,7 +2227,7 @@ server.listen(PORT, HOST, async () => {
   addRationale('Dashboard server started.');
   await reconcilePendingJobsOnStartup();
   await refreshTicker();
-  await runQuickEdge().catch(e => addRationale(`Startup scan error: ${e.message}`));
+  await runQuickEdge({ light: true }).catch(e => addRationale(`Startup scan error: ${e.message}`));
   await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
   await checkExits();
