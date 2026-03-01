@@ -1075,12 +1075,11 @@ function extractMarketIds(text = '') {
     }
   }
 
+
   (t.match(/OPEN\s*:\s*(\d{5,12})/gi) || []).forEach(m => {
     const n = m.match(/(\d{5,12})/);
-    if (n) {
-      ids.add(String(n[1]));
-      reliable = true;
-    }
+    if (n) ids.add(String(n[1]));
+    reliable = true;
   });
 
   (t.match(/market\s*id\s*[:#-]?\s*(\d{5,12})/gi) || []).forEach(m => {
@@ -1102,6 +1101,69 @@ function extractMarketIds(text = '') {
   return { ids: Array.from(ids), reliable };
 }
 
+// ── Fast-path: try Bankr direct portfolio/positions API ──
+async function getBankrDirectPositions(progressCb = () => {}) {
+  const rawKey = process.env.BANKRBOT_API_KEY || process.env.BANKR_API_KEY || '';
+  const apiKey = rawKey.trim();
+  if (!apiKey || !apiKey.startsWith('bk_')) return null;
+  const baseUrl = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '').replace(/\/v1$/, '');
+
+  const endpoints = [
+    `${baseUrl}/agent/positions`,
+    `${baseUrl}/agent/portfolio`,
+    `${baseUrl}/agent/open-positions`
+  ];
+
+  for (const ep of endpoints) {
+    try {
+      progressCb({ phase: 'direct-api', message: `Trying direct API: ${ep.split('/').pop()}...` });
+      const res = await axios.get(ep, { headers: { 'x-api-key': apiKey, 'X-API-Key': apiKey }, timeout: 15000 });
+      const data = res.data;
+      if (!data) continue;
+
+      // Handle various response shapes
+      let positions = null;
+      if (Array.isArray(data)) positions = data;
+      else if (Array.isArray(data.positions)) positions = data.positions;
+      else if (Array.isArray(data.open_positions)) positions = data.open_positions;
+      else if (Array.isArray(data.data)) positions = data.data;
+      else if (data.open_market_ids && Array.isArray(data.open_market_ids)) {
+        return { ids: data.open_market_ids.map(String), reliable: true, positions: null, source: 'direct-api' };
+      }
+
+      if (positions !== null) {
+        // Extract market IDs from position objects
+        const ids = positions
+          .map(p => String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''))
+          .filter(id => /^\d{4,}$/.test(id));
+        // Also store rich position data if available
+        const richPositions = positions.map(p => ({
+          marketId: String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''),
+          marketTitle: p.marketTitle || p.title || p.market || p.question || `Position ${p.marketId || p.market_id || p.id || ''}`,
+          side: p.side || p.outcome || p.action || p.direction || 'UNKNOWN',
+          action: p.action || p.side || p.outcome || p.direction || 'UNKNOWN',
+          sizeUSD: p.sizeUSD != null ? Number(p.sizeUSD) : (p.size != null ? Number(p.size) : (p.amount != null ? Number(p.amount) : null)),
+          shares: p.shares != null ? Number(p.shares) : null,
+          entryPrice: p.entryPrice ?? p.entry_price ?? p.avgEntryPrice ?? p.avg_entry_price ?? null,
+          currentPrice: p.currentPrice ?? p.current_price ?? p.curPrice ?? null,
+          pnlPercent: p.pnlPercent ?? p.pnl_percent ?? p.returnPercent ?? null,
+          pnlUsd: p.pnlUsd ?? p.pnl_usd ?? p.pnl ?? null,
+          status: 'open',
+          source: 'bankr-direct'
+        }));
+        addRationale(`Direct Bankr API returned ${ids.length} position(s) via ${ep.split('/').pop()}.`);
+        return { ids, reliable: true, positions: richPositions, source: 'direct-api' };
+      }
+    } catch (e) {
+      // 404/405 = endpoint doesn't exist, try next
+      if (e?.response?.status === 404 || e?.response?.status === 405) continue;
+      // Other errors: log and try next
+      addRationale(`Direct Bankr API ${ep.split('/').pop()} failed: ${e?.response?.status || e.message}`);
+    }
+  }
+  return null; // No direct endpoint worked
+}
+
 async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
   const force = !!opts.force;
   const maxAgeMs = Number(opts.maxAgeMs || 120000);
@@ -1109,30 +1171,60 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
   const cacheAge = bankrOpenCache?.fetchedAt ? (now - new Date(bankrOpenCache.fetchedAt).getTime()) : Infinity;
 
   if (!force && cacheAge < maxAgeMs && Array.isArray(bankrOpenCache?.ids)) {
-    return { success: true, ids: bankrOpenCache.ids, reliable: !!bankrOpenCache.reliable, source: 'cache', ageMs: cacheAge };
+    progressCb({ phase: 'cache-hit', message: `Using cached positions (${Math.round(cacheAge / 1000)}s old)` });
+    return { success: true, ids: bankrOpenCache.ids, reliable: !!bankrOpenCache.reliable, source: 'cache', ageMs: cacheAge, richPositions: bankrOpenCache.richPositions || null };
   }
 
-  if (bankrSyncInFlight) return bankrSyncInFlight;
+  // Avoid duplicate in-flight requests ONLY for background operations.
+  // If this is a user-initiated (button) load, skip the singleton check so it doesn't piggyback on a slow background job.
+  if (bankrSyncInFlight && !opts._userInitiated) return bankrSyncInFlight;
 
-  bankrSyncInFlight = (async () => {
+  const syncPromise = (async () => {
+    // ── FAST PATH: Direct API ──
+    try {
+      progressCb({ phase: 'direct-api', message: 'Querying Bankr direct API...' });
+      const direct = await getBankrDirectPositions(progressCb);
+      if (direct && direct.reliable) {
+        bankrOpenCache = {
+          ids: direct.ids,
+          fetchedAt: new Date().toISOString(),
+          reliable: true,
+          raw: `direct-api: ${direct.ids.length} positions`,
+          richPositions: direct.positions || null
+        };
+        saveBankrOpenCache();
+        addRationale(`Bankr positions loaded via direct API: ${direct.ids.length} open.`);
+        return { success: true, ids: direct.ids, reliable: true, source: direct.source || 'direct-api', richPositions: direct.positions || null };
+      }
+    } catch (e) {
+      addRationale(`Bankr direct API error: ${e.message}`);
+    }
+
+    // ── SLOW PATH: Prompt-based ──
+    progressCb({ phase: 'prompt-fallback', message: 'Direct API unavailable, using Bankr prompt...' });
     const prompt = [
-      'List all my currently OPEN Polymarket positions and include market IDs.',
+      'List ONLY my currently OPEN Polymarket weather positions.',
       'Return EXACTLY JSON on a single line:',
       '{"open_market_ids":["<id>","<id>"]}',
       'If none are open, return: {"open_market_ids":[]}',
       'Do not include extra text.'
     ].join(' ');
 
-    const result = await runBankrPrompt(prompt, progressCb, {
-      maxPolls: Number(opts.maxPolls || 12),
-      pollMs: Number(opts.pollMs || 15000),
-      attempts: Number(opts.attempts || 3),
-      backoffBaseMs: Number(opts.backoffBaseMs || 15000)
+    const result = await runBankrPrompt(prompt, (u) => {
+      // Log job ID when available
+      if (u.jobId) addRationale(`Bankr positions job: ${u.jobId} (${u.status || u.phase || 'querying'})`);
+      progressCb(u);
+    }, {
+      maxPolls: Number(opts.maxPolls || 8),
+      pollMs: Number(opts.pollMs || 10000),
+      attempts: Number(opts.attempts || 2),
+      backoffBaseMs: Number(opts.backoffBaseMs || 8000)
     });
 
     if (!result.success) {
       if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
-        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: result.error };
+        addRationale(`Bankr prompt failed, using stale cache (${bankrOpenCache.ids.length} positions).`);
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: result.error, richPositions: bankrOpenCache.richPositions || null };
       }
       return { success: false, error: result.error };
     }
@@ -1141,7 +1233,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     const usable = parsed.reliable || (parsed.ids || []).length > 0;
     if (!usable) {
       if (Array.isArray(bankrOpenCache?.ids)) {
-        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format' };
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format', richPositions: bankrOpenCache.richPositions || null };
       }
       return { success: false, error: 'Bankr response format unreliable' };
     }
@@ -1153,14 +1245,20 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       raw: String(result.response || '').slice(0, 500)
     };
     saveBankrOpenCache();
+    addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open.`);
 
     return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
   })();
 
+  // Only set the singleton for non-user-initiated requests
+  if (!opts._userInitiated) {
+    bankrSyncInFlight = syncPromise;
+  }
+
   try {
-    return await bankrSyncInFlight;
+    return await syncPromise;
   } finally {
-    bankrSyncInFlight = null;
+    if (bankrSyncInFlight === syncPromise) bankrSyncInFlight = null;
   }
 }
 
@@ -1531,20 +1629,42 @@ function reverseDirectionFromAction(action = '') {
 
 async function emitBankrPositions(ws, opts = {}) {
   const force = !!opts.force;
+  const userInitiated = !!opts.userInitiated;
   if (ws.readyState !== WebSocket.OPEN) return;
 
   ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: force ? 'Refreshing positions from Bankr...' : 'Loading positions from Bankr...' } }));
 
-  const synced = await syncBankrOpenPositions((u) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
-  }, {
-    force,
-    maxAgeMs: force ? 0 : 120000,
-    maxPolls: 12,
-    pollMs: 15000,
-    attempts: 3,
-    backoffBaseMs: 15000
-  });
+  // Apply a master timeout (45s) to prevent infinite spinner
+  const TIMEOUT_MS = 45000;
+  let synced;
+  try {
+    synced = await Promise.race([
+      syncBankrOpenPositions((u) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
+      }, {
+        force,
+        maxAgeMs: force ? 0 : 120000,
+        maxPolls: userInitiated ? 6 : 8,
+        pollMs: userInitiated ? 8000 : 12000,
+        attempts: userInitiated ? 1 : 2,
+        backoffBaseMs: userInitiated ? 5000 : 10000,
+        _userInitiated: userInitiated
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Bankr position load timed out (45s)')), TIMEOUT_MS))
+    ]);
+  } catch (timeoutErr) {
+    // On timeout, try returning stale cache
+    if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
+      addRationale(`Bankr load timed out — serving ${bankrOpenCache.ids.length} cached positions.`);
+      synced = { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache-timeout', richPositions: bankrOpenCache.richPositions || null };
+    } else {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: timeoutErr.message } }));
+        ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: timeoutErr.message } }));
+      }
+      return;
+    }
+  }
 
   if (!synced.success) {
     if (ws.readyState === WebSocket.OPEN) {
@@ -1554,22 +1674,32 @@ async function emitBankrPositions(ws, opts = {}) {
     return;
   }
 
-  const positions = (synced.ids || []).map(id => ({
-    marketId: String(id),
-    marketTitle: `Open Position ${id}`,
-    side: 'UNKNOWN',
-    action: 'UNKNOWN',
-    sizeUSD: null,
-    shares: null,
-    entryPrice: null,
-    currentPrice: null,
-    pnlPercent: null,
-    pnlUsd: null,
-    status: 'open',
-    dateBucket: null,
-    timestamp: null,
-    source: 'bankr'
-  }));
+  // Use rich position data if available from direct API, otherwise fall back to stubs
+  let positions;
+  if (Array.isArray(synced.richPositions) && synced.richPositions.length) {
+    positions = synced.richPositions.map(p => ({
+      ...p,
+      status: p.status || 'open',
+      source: p.source || synced.source || 'bankr'
+    }));
+  } else {
+    positions = (synced.ids || []).map(id => ({
+      marketId: String(id),
+      marketTitle: `Open Position ${id}`,
+      side: 'UNKNOWN',
+      action: 'UNKNOWN',
+      sizeUSD: null,
+      shares: null,
+      entryPrice: null,
+      currentPrice: null,
+      pnlPercent: null,
+      pnlUsd: null,
+      status: 'open',
+      dateBucket: null,
+      timestamp: null,
+      source: synced.source || 'bankr'
+    }));
+  }
 
   reconciliationState.openBankr = synced.ids || [];
   if (ws.readyState === WebSocket.OPEN) {
@@ -1641,14 +1771,10 @@ wss.on('connection', ws => {
       }
       ws._lastBankrLoadAt = now;
 
-      const force = !!cmd.data?.force;
-      addRationale(`Fetching positions from Bankr${force ? ' (forced refresh)' : ' (cached if fresh)'}...`);
-      await emitBankrPositions(ws, { force });
-
-      // Keep source-of-truth fresh even when serving cache instantly.
-      if (!force) {
-        emitBankrPositions(ws, { force: true }).catch(() => {});
-      }
+      // Always force refresh on user button click for reliable results
+      const force = true;
+      addRationale(`[Load Positions] User-triggered fetch from Bankr (force=${force})...`);
+      await emitBankrPositions(ws, { force, userInitiated: true });
     }
 
     if (cmd.type === 'toggle_auto_trading') {

@@ -111,7 +111,10 @@ let posWeatherOnly = true;
 
 function isWeatherPosition(p){
   const t = String(p.marketTitle||p.market||'').toLowerCase();
-  if (/open position\s+\d{6,10}/.test(t)) return true;
+  // Always show Bankr-sourced stub positions (they have generic titles like "Open Position 12345")
+  if (p.source === 'bankr' || p.source === 'bankr-direct' || p.source === 'bankr-cache' || p.source === 'direct-api') return true;
+  if (/open position\s+\d{4,}/.test(t)) return true;
+  if (/position\s+\d{4,}/.test(t)) return true;
   return /(highest temperature|temperature|°c|°f|precipitation|inches|rain|snow|weather|polymarket)/.test(t);
 }
 
@@ -239,11 +242,13 @@ ws.onmessage=(ev)=>{
   if(msg.type==='positions') updatePositions(msg.data);
   if(msg.type==='bankr_positions') {
     setLoadPositionsLoading(false);
+    if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
     const count = msg.data?.positions?.length || 0;
     const err = msg.data?.error;
+    const src = msg.data?.source || '';
     const el=document.getElementById('alerts');
     el.classList.remove('hidden');
-    el.textContent = err ? `Error: ${err}` : `Loaded ${count} position(s) from Bankr`;
+    el.textContent = err ? `Error: ${err}` : `Loaded ${count} position(s) from Bankr${src ? ' ('+src+')' : ''}`;
     try {
       updateBankrPositions(msg.data);
     } catch(e) {
@@ -259,6 +264,7 @@ ws.onmessage=(ev)=>{
       // Loading stays true until bankr_positions arrives
       if (msg.data?.success === false) {
         setLoadPositionsLoading(false);
+        if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
         const el=document.getElementById('alerts');
         el.classList.remove('hidden');
         el.textContent = `Failed: ${msg.data?.error||'unknown'}`;
@@ -331,7 +337,8 @@ ws.onmessage=(ev)=>{
     if (msg.data?.scope === 'load-positions') {
       const el=document.getElementById('alerts');
       el.classList.remove('hidden');
-      el.textContent = msg.data?.message || 'Fetching positions...';
+      const jobNote = msg.data?.jobId ? ` [Job: ${String(msg.data.jobId).slice(-8)}]` : '';
+      el.textContent = (msg.data?.message || 'Fetching positions...') + jobNote;
     }
   }
   if(msg.type==='close_selected_result') {
@@ -396,13 +403,23 @@ function setLoadPositionsLoading(loading){
     : 'Load Current Positions';
 }
 
+let _posLoadTimeout = null;
+
 document.getElementById('load-bankr-positions').onclick=()=>{
   if (ws.readyState !== WebSocket.OPEN) {
     showAlert('Load positions unavailable: WebSocket not connected. Refresh dashboard.');
     return;
   }
   setLoadPositionsLoading(true);
-  ws.send(JSON.stringify({type:'load_bankr_positions', data:{ force:false }}));
+  // Always force a fresh load and mark as user-initiated
+  ws.send(JSON.stringify({type:'load_bankr_positions', data:{ force:true }}));
+
+  // Client-side safety timeout: if no bankr_positions response in 60s, reset button
+  if (_posLoadTimeout) clearTimeout(_posLoadTimeout);
+  _posLoadTimeout = setTimeout(()=>{
+    setLoadPositionsLoading(false);
+    showAlert('Position load timed out (60s). Bankr may be slow — try again in 30s.');
+  }, 60000);
 };
 
 document.getElementById('close-selected').onclick=()=>{
