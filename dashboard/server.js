@@ -1679,7 +1679,7 @@ async function emitBankrPositions(ws, opts = {}) {
   ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: force ? 'Refreshing positions from Bankr...' : 'Loading positions from Bankr...' } }));
 
   // Apply a master timeout (260s) to prevent infinite spinner — Bankr jobs can take up to 3 min
-  const TIMEOUT_MS = userInitiated ? 90000 : 260000;
+  const TIMEOUT_MS = userInitiated ? 150000 : 260000;
   let synced;
   try {
     synced = await Promise.race([
@@ -1688,7 +1688,7 @@ async function emitBankrPositions(ws, opts = {}) {
       }, {
         force,
         maxAgeMs: force ? 0 : 120000,
-        maxPolls: userInitiated ? 7 : 10,
+        maxPolls: userInitiated ? 12 : 10,
         pollMs: userInitiated ? 10000 : 12000,
         attempts: userInitiated ? 1 : 2,
         backoffBaseMs: userInitiated ? 6000 : 8000,
