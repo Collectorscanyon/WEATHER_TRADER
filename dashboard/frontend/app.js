@@ -1,11 +1,35 @@
-const WS_URL = (new URLSearchParams(location.search).get('ws')) || localStorage.getItem('weatherclaw_ws_url') || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
+const DEFAULT_WS = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
+const AUTH_WS_FALLBACK = location.host.includes('weatherclaw-backend.onrender.com')
+  ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://cGVycnk6NTE1MQ==@weatherclaw-backend.onrender.com`
+  : DEFAULT_WS;
+const WS_URL = (new URLSearchParams(location.search).get('ws')) || localStorage.getItem('weatherclaw_ws_url') || AUTH_WS_FALLBACK;
 if (new URLSearchParams(location.search).get('ws')) localStorage.setItem('weatherclaw_ws_url', WS_URL);
+if (!localStorage.getItem('weatherclaw_ws_url') && WS_URL !== DEFAULT_WS) localStorage.setItem('weatherclaw_ws_url', WS_URL);
 const ws = new WebSocket(WS_URL);
 let edgeChart, calImpactChart, sourceChart;
 let manualTradeInFlight = false;
 let activeManualJobId = null;
 let scanInFlight = false;
 let lastOpportunities = [];
+
+ws.onopen = () => {
+  const el=document.getElementById('alerts');
+  if (el) { el.classList.add('hidden'); }
+};
+ws.onerror = () => {
+  const el=document.getElementById('alerts');
+  if (el) {
+    el.classList.remove('hidden');
+    el.textContent = 'WebSocket connection issue. Try refresh; if needed set weatherclaw_ws_url in localStorage.';
+  }
+};
+ws.onclose = () => {
+  const el=document.getElementById('alerts');
+  if (el) {
+    el.classList.remove('hidden');
+    el.textContent = 'WebSocket disconnected. Refresh dashboard to reconnect.';
+  }
+};
 
 function setScanLoading(loading){
   const btn=document.getElementById('run-scan');
@@ -99,7 +123,8 @@ let posWeatherOnly = true;
 
 function isWeatherPosition(p){
   const t = String(p.marketTitle||p.market||'').toLowerCase();
-  return /(highest temperature|temperature|°c|°f|precipitation|inches|rain|snow)/.test(t);
+  if (/open position\s+\d{6,10}/.test(t)) return true;
+  return /(highest temperature|temperature|°c|°f|precipitation|inches|rain|snow|weather|polymarket)/.test(t);
 }
 
 function getFilteredPositions(){
@@ -331,6 +356,12 @@ ws.onmessage=(ev)=>{
 
 document.getElementById('run-scan').onclick=()=>{
   if (scanInFlight) return;
+  if (ws.readyState !== WebSocket.OPEN) {
+    const el=document.getElementById('alerts');
+    el.classList.remove('hidden');
+    el.textContent = 'Scanner unavailable: WebSocket not connected. Refresh dashboard.';
+    return;
+  }
   setScanLoading(true);
   ws.send(JSON.stringify({type:'run_scan'}));
 };
@@ -365,6 +396,12 @@ function setLoadPositionsLoading(loading){
 }
 
 document.getElementById('load-bankr-positions').onclick=()=>{
+  if (ws.readyState !== WebSocket.OPEN) {
+    const el=document.getElementById('alerts');
+    el.classList.remove('hidden');
+    el.textContent = 'Load positions unavailable: WebSocket not connected. Refresh dashboard.';
+    return;
+  }
   setLoadPositionsLoading(true);
   ws.send(JSON.stringify({type:'load_bankr_positions'}));
 };

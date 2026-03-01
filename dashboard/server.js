@@ -1330,7 +1330,6 @@ function reverseDirectionFromAction(action = '') {
 
 wss.on('connection', ws => {
   ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
-  ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: getUiOpenPositions() } }));
   ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
   ws.send(JSON.stringify({ type: 'config', data: loadConfig() }));
   ws.send(JSON.stringify({ type: 'log', data: rationaleLogs.slice(-80) }));
