@@ -6,6 +6,16 @@ const { spawn } = require('child_process');
 const axios = require('axios');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: true, quiet: true });
 
+let agentsPipeline = null;
+try {
+  agentsPipeline = require('../src/agents');
+} catch (e) {
+  console.warn(`[AgentPipeline] Optional module unavailable: ${e.message}`);
+}
+
+const AUTO_USE_AGENT_SIGNALS = String(process.env.AUTO_USE_AGENT_SIGNALS || '').toLowerCase() === 'true';
+const SKIP_STARTUP_SCAN = String(process.env.SKIP_STARTUP_SCAN || '').toLowerCase() === 'true';
+
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = path.join(__dirname, '..');
@@ -25,7 +35,7 @@ const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
 const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
 const BANKR_OPEN_CACHE_FILE = path.join(STATE_DIR, 'bankr-open-cache.json');
 
-const AUTO_SCAN_MS = 5 * 60 * 1000;
+const AUTO_SCAN_MS = Number(process.env.AUTO_SCAN_MS || (5 * 60 * 1000));
 const AUTO_RULES = {
   minEdge: 25,
   minConfidence: 80,
@@ -912,6 +922,14 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/health') {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
   }
+  if (pathname === '/api/agent-health') {
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      ok: true,
+      available: !!(agentsPipeline?.forecastAgent?.run && agentsPipeline?.mispricingAgent?.run),
+      autoUsesAgentSignals: AUTO_USE_AGENT_SIGNALS,
+      lastScanSource: lastScan?.diagnostics?.source || 'quick-edge'
+    }));
+  }
   res.writeHead(404).end('Not found');
 });
 
@@ -943,7 +961,16 @@ async function runQuickEdge(opts = {}) {
   return await new Promise((resolve) => {
     const args = [QUICK_EDGE, '--json', '--ml', '--mode=research'];
     if (!opts.light) args.push('--all');
-    const child = spawn('node', args, { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=256' } });
+
+    // Memory safety: keep child scan below instance OOM threshold.
+    const requestedMb = Number(process.env.QUICK_EDGE_MAX_OLD_SPACE_MB || (opts.light ? 160 : 192));
+    const maxOldMb = Number.isFinite(requestedMb) && requestedMb > 96 ? Math.floor(requestedMb) : 192;
+    const existingNodeOptions = String(process.env.NODE_OPTIONS || '').trim();
+    const childNodeOptions = existingNodeOptions.includes('--max-old-space-size')
+      ? existingNodeOptions
+      : `--max-old-space-size=${maxOldMb}${existingNodeOptions ? ' ' + existingNodeOptions : ''}`;
+
+    const child = spawn('node', args, { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: childNodeOptions } });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => { addRationale('Scan timeout (600s) — killing child process.'); child.kill('SIGTERM'); setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000); }, 600000);
@@ -1012,6 +1039,71 @@ async function runQuickEdge(opts = {}) {
       }
     });
   });
+}
+
+
+function normalizeAgentSignalAsEdge(sig = {}) {
+  const confidence = Number(sig.confidence || 0);
+  const spreadPct = Number(sig.spreadPercent || 0);
+  const slippagePct = Number(sig.slippageEstimatePercent || 0);
+  const liquidity = Number(sig.liquidity || 0);
+  return {
+    id: String(sig.marketId || ''),
+    market: sig.market || sig.marketTitle || `Market ${sig.marketId || ''}`,
+    city: sig.city || null,
+    date: sig.date || null,
+    edge: Number(sig.edge || 0),
+    confidence,
+    overallConfidence: confidence,
+    direction: sig.direction || 'BUY YES',
+    marketProb: Number(sig.marketProb || 0),
+    spreadPercent: spreadPct,
+    slippageEstimatePercent: slippagePct,
+    liquidity,
+    volume: liquidity,
+    sources: sig.sources || null,
+    hoursToEnd: Number(sig.hoursToEnd || 0)
+  };
+}
+
+async function runAgentSignalPipeline(adaptive = AUTO_RULES) {
+  if (!agentsPipeline?.forecastAgent?.run || !agentsPipeline?.mispricingAgent?.run) {
+    return { success: false, error: 'Agent pipeline modules unavailable' };
+  }
+
+  try {
+    const forecast = await agentsPipeline.forecastAgent.run({ mode: 'research' }, { root: ROOT });
+    if (!forecast?.ok) {
+      return { success: false, error: forecast?.error || 'Forecast agent failed', forecast };
+    }
+
+    const mispricing = await agentsPipeline.mispricingAgent.run(forecast, {
+      minEdge: Number(adaptive.minEdge || AUTO_RULES.minEdge),
+      minConfidence: Number(adaptive.minConfidence || AUTO_RULES.minConfidence),
+      maxSpreadPct: Number(AUTO_RULES.maxSpreadPct),
+      maxSlippagePct: Number(AUTO_RULES.maxSlippagePct),
+      minLiquidity: Number(AUTO_RULES.minLiquidity)
+    });
+
+    if (!mispricing?.ok) {
+      return { success: false, error: mispricing?.error || 'Mispricing agent failed', forecast, mispricing };
+    }
+
+    const edges = (mispricing.signals || []).map(normalizeAgentSignalAsEdge);
+    return {
+      success: true,
+      edges,
+      summary: {
+        marketsFetched: Number(forecast.marketsFetched || 0),
+        weatherCandidates: Number(forecast.weatherCandidates || 0),
+        temperatureCandidates: Number(forecast.temperatureCandidates || 0),
+        candidatesTotal: Number(mispricing.candidatesTotal || 0),
+        candidatesTradeable: Number(mispricing.candidatesTradeable || 0)
+      }
+    };
+  } catch (e) {
+    return { success: false, error: `Agent pipeline error: ${e.message}` };
+  }
 }
 
 function goodPrice(edge) {
@@ -1529,7 +1621,14 @@ async function reconcileExposureWithBankr() {
     .filter(p => ['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase()))
     .map(p => String(p.marketId));
 
-  const synced = await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 });
+  const synced = await syncBankrOpenPositions(() => {}, {
+    force: false,
+    maxAgeMs: Number(process.env.RECONCILE_SYNC_MAX_AGE_MS || 180000),
+    maxPolls: 13,
+    pollMs: 20000,
+    attempts: 1,
+    backoffBaseMs: 20000
+  });
   if (!synced.success) {
     appendEvent('RECON_FAILED', { error: synced.error });
     return;
@@ -1676,17 +1775,54 @@ async function clearStuckPositions() {
 
 async function maybeAutoTrade() {
   if (!autoTradingEnabled) return;
-  const scan = await runQuickEdge();
-  if (!scan.success) return;
-
-  try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   const adaptive = getAdaptiveRules();
-  const rawCandidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
-    Number(e.edge) >= adaptive.minEdge &&
-    Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
-    goodPrice(e)
-  );
+  let rawCandidates = [];
+
+  if (AUTO_USE_AGENT_SIGNALS) {
+    const agentRun = await runAgentSignalPipeline(adaptive);
+    if (agentRun.success) {
+      rawCandidates = (agentRun.edges || []).filter(e =>
+        Number(e.edge) >= adaptive.minEdge &&
+        Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
+        goodPrice(e)
+      );
+
+      lastScan = {
+        timestamp: new Date().toISOString(),
+        edges: rawCandidates.slice(0, 50),
+        allEdges: rawCandidates,
+        summary: {
+          totalMarkets: Number(agentRun.summary?.marketsFetched || 0),
+          qualifyingEdges: rawCandidates.length,
+          dateBuckets: lastScan?.summary?.dateBuckets || {}
+        },
+        diagnostics: {
+          source: 'agent-pipeline',
+          ...(agentRun.summary || {})
+        },
+        message: 'Auto candidates sourced from modular agent pipeline.'
+      };
+      atomicWriteJson(LAST_SCAN_FILE, lastScan);
+      broadcast('scan_results', lastScan);
+
+      addRationale(`Agent pipeline scan: fetched=${agentRun.summary?.marketsFetched || 0}, weather=${agentRun.summary?.weatherCandidates || 0}, candidates=${rawCandidates.length}.`);
+    } else {
+      addRationale(`Agent pipeline unavailable (${agentRun.error || 'unknown error'}); falling back to quick-edge scanner.`);
+    }
+  }
+
+  if (!rawCandidates.length) {
+    const scan = await runQuickEdge();
+    if (!scan.success) return;
+    rawCandidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
+      Number(e.edge) >= adaptive.minEdge &&
+      Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
+      goodPrice(e)
+    );
+  }
+
+  try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   if (!rawCandidates.length) {
     addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price gates (${adaptive.regime}).`);
@@ -2038,6 +2174,27 @@ wss.on('connection', ws => {
       ws.send(JSON.stringify({ type: 'command_result', data: result }));
     }
 
+    if (cmd.type === 'run_agent_pipeline_smoke') {
+      const adaptive = getAdaptiveRules();
+      const smoke = await runAgentSignalPipeline(adaptive);
+      ws.send(JSON.stringify({
+        type: 'agent_pipeline_result',
+        data: smoke.success
+          ? {
+              success: true,
+              summary: smoke.summary || {},
+              candidates: (smoke.edges || []).length,
+              top: (smoke.edges || [])[0] || null,
+              mode: AUTO_USE_AGENT_SIGNALS ? 'active' : 'shadow'
+            }
+          : {
+              success: false,
+              error: smoke.error || 'Agent pipeline failed',
+              mode: AUTO_USE_AGENT_SIGNALS ? 'active' : 'shadow'
+            }
+      }));
+    }
+
     if (cmd.type === 'refresh_positions') {
       ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
       ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
@@ -2304,10 +2461,17 @@ setInterval(() => {
   if (!autoTradingEnabled && !scanInFlight) {
     runQuickEdge({ light: true }).catch(e => addRationale(`Background scan refresh error: ${e.message}`));
   }
-}, 10 * 60 * 1000);
-setInterval(() => refreshTicker(), 120000);
-setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
-setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
+}, Number(process.env.BACKGROUND_SCAN_MS || (15 * 60 * 1000)));
+setInterval(() => refreshTicker(), Number(process.env.TICKER_REFRESH_MS || (5 * 60 * 1000)));
+setInterval(() => {
+  if (autoTradingEnabled || scanInFlight || bankrSyncInFlight) return;
+  syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 })
+    .catch(e => addRationale(`Bankr sync interval error: ${e.message}`));
+}, Number(process.env.BANKR_SYNC_MS || (10 * 60 * 1000)));
+setInterval(() => {
+  if (autoTradingEnabled || bankrSyncInFlight) return;
+  reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`));
+}, Number(process.env.RECONCILE_MS || (30 * 60 * 1000)));
 
 function scheduleExitLoop() {
   const positions = (loadPositions().positions || []);
@@ -2328,10 +2492,14 @@ function scheduleExitLoop() {
 server.listen(PORT, HOST, async () => {
   console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
   addRationale('Dashboard server started.');
+  addRationale(`Agent pipeline mode: ${AUTO_USE_AGENT_SIGNALS ? 'ACTIVE (source=src/agents)' : 'SHADOW/OFF (quick-edge primary)'}.`);
   await reconcilePendingJobsOnStartup();
   await refreshTicker();
-  await runQuickEdge({ light: true }).catch(e => addRationale(`Startup scan error: ${e.message}`));
-  await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
+  if (!SKIP_STARTUP_SCAN) {
+    await runQuickEdge({ light: true }).catch(e => addRationale(`Startup scan error: ${e.message}`));
+  } else {
+    addRationale('Startup scan skipped by SKIP_STARTUP_SCAN=true.');
+  }
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
   await checkExits();
   scheduleExitLoop();
