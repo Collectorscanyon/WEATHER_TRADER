@@ -2195,6 +2195,40 @@ wss.on('connection', ws => {
     }
 
 
+    if (cmd.type === 'redeem_weather_positions') {
+      addRationale('[Redeem Sweep] Starting redeem for all redeemable weather positions...');
+
+      const prompt = [
+        'Redeem ALL currently redeemable Polymarket WEATHER positions for my wallet right now.',
+        'Do not place any new trades.',
+        'After redeeming, return a concise summary with count redeemed and total claimed.',
+        'If none redeemable, reply EXACTLY: NOTHING_TO_REDEEM.'
+      ].join(' ');
+
+      const result = await runBankrPrompt(prompt, (u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'redeem', ...u } }));
+      }, { maxPolls: 20, pollMs: 10000, attempts: 2, backoffBaseMs: 8000 });
+
+      if (result.success) {
+        addRationale(`[Redeem Sweep] Completed: ${String(result.response || '').slice(0, 140).replace(/[\n\r]+/g, ' ')}`);
+      } else {
+        addRationale(`[Redeem Sweep] Failed: ${result.error}`);
+      }
+
+      ws.send(JSON.stringify({
+        type: 'redeem_result',
+        data: {
+          success: !!result.success,
+          response: String(result.response || ''),
+          error: result.success ? null : result.error,
+          jobId: result.jobId || null
+        }
+      }));
+
+      await emitBankrPositions(ws, { force: true, userInitiated: true });
+    }
+
+
     if (cmd.type === 'manual_exit') {
       const payload = cmd.data || {};
       const marketId = String(payload.marketId || '');
