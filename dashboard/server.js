@@ -43,6 +43,7 @@ const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
 const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
 const BANKR_OPEN_CACHE_FILE = path.join(STATE_DIR, 'bankr-open-cache.json');
+const RISK_GUARD_FILE = path.join(STATE_DIR, 'risk-guardian.json');
 
 const AUTO_SCAN_MS = Number(process.env.AUTO_SCAN_MS || (5 * 60 * 1000));
 const AUTO_RULES = {
@@ -119,6 +120,7 @@ let calibrationState = loadJson(CALIBRATION_FILE, { byCity: {}, byBucket: {}, to
 let reconciliationState = loadJson(RECON_FILE, { lastRunAt: null, openLocal: [], openBankr: [], mismatches: {}, notes: [] });
 let sourceReliability = loadJson(SOURCE_RELIABILITY_FILE, { sources: {}, updatedAt: null });
 let bankrOpenCache = loadJson(BANKR_OPEN_CACHE_FILE, { ids: [], fetchedAt: null, reliable: false, raw: '' });
+let riskGuardianState = loadJson(RISK_GUARD_FILE, null);
 let bankrSyncInFlight = null;
 let scanRefreshInFlight = false;
 
@@ -141,6 +143,29 @@ const AUTO_RISK_ENGINE = {
   minYesProb: 3,
   maxYesProb: 97,
   maxAutoEntryPrice: 0.89
+};
+
+const POSITION_MANAGER_RULES = {
+  edgeCollapsePct: Number(process.env.AUTO_EXIT_EDGE_COLLAPSE_PCT || 5),
+  takeProfitPct: Number(process.env.AUTO_EXIT_TAKE_PROFIT_PCT || 50),
+  stopLossPct: Number(process.env.AUTO_EXIT_STOP_LOSS_PCT || -10),
+  timeToResolutionHours: Number(process.env.AUTO_EXIT_TIME_TO_RES_HOURS || 12),
+  minHoldMinutes: Number(process.env.AUTO_EXIT_MIN_HOLD_MINUTES || 45),
+  fallbackHoldHours: Number(process.env.AUTO_EXIT_FALLBACK_HOLD_HOURS || 18),
+  fallbackMinPnlPct: Number(process.env.AUTO_EXIT_FALLBACK_MIN_PNL_PCT || 4),
+  hardMaxHoldHours: Number(process.env.AUTO_EXIT_HARD_MAX_HOLD_HOURS || 30)
+};
+
+const RISK_GUARDIAN_CONFIG = {
+  hardStopDrawdownPct: Number(process.env.RISK_HARD_STOP_DRAWDOWN_PCT || 15),
+  pauseHoursOnStop: Number(process.env.RISK_PAUSE_HOURS_ON_STOP || 24),
+  maxTradePctBankroll: Number(process.env.RISK_MAX_TRADE_PCT_BANKROLL || 2),
+  minTradeUsd: Number(process.env.RISK_MIN_TRADE_USD || 2),
+  maxTradeUsd: Number(process.env.RISK_MAX_TRADE_USD || 0),
+  targetMonthlyNetUsd: Number(process.env.MONTHLY_NET_TARGET_USD || 1200),
+  expectedTradesPerDay: Number(process.env.RISK_EXPECTED_TRADES_PER_DAY || 4),
+  expectedNetRoiPerTradePct: Number(process.env.RISK_EXPECTED_NET_ROI_PER_TRADE_PCT || 5),
+  tz: process.env.RISK_GUARDIAN_TZ || 'America/Phoenix'
 };
 
 function addRationale(line) {
@@ -185,6 +210,12 @@ function saveCalibrationState() {
 function saveBankrOpenCache() {
   bankrOpenCache.fetchedAt = bankrOpenCache.fetchedAt || new Date().toISOString();
   atomicWriteJson(BANKR_OPEN_CACHE_FILE, bankrOpenCache);
+}
+
+function saveRiskGuardianState() {
+  if (!riskGuardianState || typeof riskGuardianState !== 'object') return;
+  riskGuardianState.updatedAt = new Date().toISOString();
+  atomicWriteJson(RISK_GUARD_FILE, riskGuardianState);
 }
 
 function updateSourceReliabilityFromEdges(edges = []) {
@@ -777,16 +808,29 @@ async function checkExits() {
       const currentEdge = latestByMarket.get(String(pos.marketId))?.edge;
       const pnlPercent = estimatePnlPercent(pos, snapshot.yesMid);
 
-      let reason = null;
-      if (currentEdge !== undefined && Number(currentEdge) < 5) reason = `Exited due to edge collapse: ${Number(currentEdge).toFixed(1)}% < 5%`;
-      else if (pnlPercent !== null && pnlPercent > 50) reason = `Exited due to TP: ${pnlPercent.toFixed(1)}% > 50%`;
-      else if (pnlPercent !== null && pnlPercent < -10) reason = `Exited due to SL: ${pnlPercent.toFixed(1)}% < -10%`;
-      else if (hoursToEnd !== null && hoursToEnd < 12) reason = `Exited due to time-to-res: ${hoursToEnd.toFixed(1)}h < 12h`;
+      const heldHours = pos.timestamp ? ((Date.now() - new Date(pos.timestamp).getTime()) / (1000 * 60 * 60)) : null;
+      let decision = null;
+      if (agentsPipeline?.positionManagerAgent?.decideExit) {
+        decision = agentsPipeline.positionManagerAgent.decideExit(pos, {
+          currentEdge,
+          pnlPercent,
+          hoursToEnd,
+          heldHours
+        }, POSITION_MANAGER_RULES);
+      } else {
+        let reason = null;
+        if (currentEdge !== undefined && Number(currentEdge) < Number(POSITION_MANAGER_RULES.edgeCollapsePct || 5)) reason = `Exited due to edge collapse: ${Number(currentEdge).toFixed(1)}% < ${Number(POSITION_MANAGER_RULES.edgeCollapsePct || 5)}%`;
+        else if (pnlPercent !== null && pnlPercent >= Number(POSITION_MANAGER_RULES.takeProfitPct || 50)) reason = `Exited due to TP: ${pnlPercent.toFixed(1)}% >= ${Number(POSITION_MANAGER_RULES.takeProfitPct || 50)}%`;
+        else if (pnlPercent !== null && pnlPercent <= Number(POSITION_MANAGER_RULES.stopLossPct || -10)) reason = `Exited due to SL: ${pnlPercent.toFixed(1)}% <= ${Number(POSITION_MANAGER_RULES.stopLossPct || -10)}%`;
+        else if (hoursToEnd !== null && hoursToEnd <= Number(POSITION_MANAGER_RULES.timeToResolutionHours || 12)) reason = `Exited due to time-to-res: ${hoursToEnd.toFixed(1)}h <= ${Number(POSITION_MANAGER_RULES.timeToResolutionHours || 12)}h`;
+        decision = { exit: !!reason, reason: reason || 'No exit', rule: reason ? 'legacy' : 'hold' };
+      }
 
-      if (!reason) continue;
+      if (!decision?.exit) continue;
+      const reason = decision.reason || 'Exit condition met';
 
       addRationale(reason + ` | ${pos.marketTitle || pos.marketId}`);
-      appendEvent('EXIT_SIGNAL', { marketId: pos.marketId, reason, pnlPercent, currentEdge, hoursToEnd });
+      appendEvent('EXIT_SIGNAL', { marketId: pos.marketId, reason, rule: decision?.rule || null, pnlPercent, currentEdge, hoursToEnd, heldHours });
 
       updatePositionLifecycle(pos, {
         status: 'exit_requested',
@@ -816,7 +860,7 @@ async function checkExits() {
             exitPriceYesProb: snapshot.yesMid,
             verificationNote: verify.reason
           });
-          recordTradeHistory({ marketId: pos.marketId, marketTitle: pos.marketTitle, action: 'EXIT', sizeUSD: pos.sizeUSD, edgePercent: currentEdge ?? null, confidencePercent: null, status: 'closed_verified', source: 'auto-exit', reason, pnlPercent, verification: verify.reason });
+          recordTradeHistory({ marketId: pos.marketId, marketTitle: pos.marketTitle, action: 'EXIT', sizeUSD: pos.sizeUSD, edgePercent: currentEdge ?? null, confidencePercent: null, status: 'closed_verified', source: 'auto-exit', reason, exitRule: decision?.rule || null, pnlPercent, verification: verify.reason });
           appendEvent('POSITION_CLOSED_VERIFIED', { marketId: pos.marketId, reason, pnlPercent, verification: verify.reason });
           addRationale(`Exit verified closed: ${pos.marketId} (${verify.reason})`);
         } else {
@@ -906,6 +950,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/positions') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(loadPositions()));
   if (pathname === '/api/ml-model') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mlModel));
   if (pathname === '/api/training-data') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(trainingData));
+  if (pathname === '/api/risk-guardian') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ state: riskGuardianState || null, config: RISK_GUARDIAN_CONFIG }));
   if (pathname === '/api/bankr-positions') {
     const ids = bankrOpenCache?.ids || [];
     const richPositions = bankrOpenCache?.richPositions || [];
@@ -1121,10 +1166,99 @@ function goodPrice(edge) {
     Math.max(Number(edge.volume || 0), Number(edge.liquidity || 0)) >= AUTO_RULES.minLiquidity;
 }
 
-function pickAmount(walletBalance) {
-  const target = Number(AUTO_RISK_ENGINE.baseTradeUsd || 2);
-  if (!Number.isFinite(walletBalance)) return target;
-  return Number(Math.max(1, Math.min(target, walletBalance)).toFixed(2));
+function evaluateRiskGuardianGate(balanceUsd) {
+  const fallback = {
+    ok: true,
+    allowTrading: true,
+    hardStopTriggered: false,
+    pauseUntil: null,
+    pauseReason: null,
+    metrics: {
+      balanceUsd: Number.isFinite(Number(balanceUsd)) ? Number(Number(balanceUsd).toFixed(2)) : null,
+      drawdownFromStartPct: null,
+      drawdownFromHighPct: null
+    },
+    positionSizing: {
+      recommendedUsd: Number(AUTO_RISK_ENGINE.baseTradeUsd || 2),
+      maxTradePct: Number(RISK_GUARDIAN_CONFIG.maxTradePctBankroll || 2) / 100,
+      minTradeUsd: Number(RISK_GUARDIAN_CONFIG.minTradeUsd || 2),
+      maxTradeUsd: Number(RISK_GUARDIAN_CONFIG.maxTradeUsd || 0) || null
+    },
+    state: riskGuardianState || null
+  };
+
+  if (!agentsPipeline?.riskGuardianAgent?.evaluate) return fallback;
+
+  try {
+    const result = agentsPipeline.riskGuardianAgent.evaluate(
+      { balanceUsd, now: new Date().toISOString(), autoTradingEnabled },
+      RISK_GUARDIAN_CONFIG,
+      riskGuardianState
+    );
+
+    if (result?.state) {
+      riskGuardianState = result.state;
+      saveRiskGuardianState();
+    }
+
+    if (result?.hardStopTriggered) {
+      const dd = result?.metrics?.drawdownFromStartPct;
+      const reason = result.pauseReason || `Daily drawdown hard stop (${dd}%)`;
+      addRationale(`🛑 Risk Guardian hard stop triggered: ${reason}. Trading paused until ${result.pauseUntil}.`);
+      appendEvent('RISK_HARD_STOP', {
+        reason,
+        pauseUntil: result.pauseUntil,
+        drawdownFromStartPct: result?.metrics?.drawdownFromStartPct,
+        drawdownFromHighPct: result?.metrics?.drawdownFromHighPct,
+        balanceUsd: result?.metrics?.balanceUsd
+      });
+    }
+
+    broadcast('risk_guardian', {
+      allowTrading: !!result?.allowTrading,
+      pauseUntil: result?.pauseUntil || null,
+      pauseReason: result?.pauseReason || null,
+      metrics: result?.metrics || null,
+      positionSizing: result?.positionSizing || null
+    });
+
+    return result || fallback;
+  } catch (e) {
+    addRationale(`Risk Guardian evaluation failed: ${e.message}`);
+    return fallback;
+  }
+}
+
+function pickAmount(walletBalance, sizingHint = {}) {
+  const balance = Number(walletBalance);
+  const baseTarget = Number(AUTO_RISK_ENGINE.baseTradeUsd || 2);
+
+  const minTradeUsd = Number(sizingHint.minTradeUsd || RISK_GUARDIAN_CONFIG.minTradeUsd || 2);
+  const maxTradePct = Number(sizingHint.maxTradePct || (Number(RISK_GUARDIAN_CONFIG.maxTradePctBankroll || 2) / 100));
+  const capByPctUsd = Number.isFinite(balance) && balance > 0 ? balance * maxTradePct : Infinity;
+
+  const configuredMaxUsd = Number(RISK_GUARDIAN_CONFIG.maxTradeUsd || 0);
+  const hintMaxUsd = Number(sizingHint.maxTradeUsd || 0);
+  const hardCapUsd = hintMaxUsd > 0
+    ? hintMaxUsd
+    : (configuredMaxUsd > 0 ? configuredMaxUsd : Infinity);
+
+  const recommendedUsd = Number(sizingHint.recommendedUsd || baseTarget);
+  let amount = Math.max(baseTarget, recommendedUsd);
+  amount = Math.min(amount, capByPctUsd, hardCapUsd);
+
+  if (Number.isFinite(balance) && balance > 0) {
+    amount = Math.min(amount, balance);
+  }
+
+  amount = Math.max(minTradeUsd, amount);
+
+  if (Number.isFinite(balance) && balance > 0) {
+    amount = Math.min(amount, balance);
+  }
+
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Number(amount.toFixed(2));
 }
 
 function parseBankrExecutionResult(responseText = '') {
@@ -1600,7 +1734,10 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
   }
 }
 
-async function reconcileExposureWithBankr() {
+async function reconcileExposureWithBankr(opts = {}) {
+  const forceSync = (typeof opts.forceSync === 'boolean')
+    ? opts.forceSync
+    : String(process.env.RECON_FORCE_EVERY_SCAN || 'false').toLowerCase() === 'true';
   // Auto-expire stale positions (endDate passed over 6 hours ago)
   const allPositions = loadPositions();
   const now = new Date();
@@ -1631,8 +1768,8 @@ async function reconcileExposureWithBankr() {
     .map(p => String(p.marketId));
 
   const synced = await syncBankrOpenPositions(() => {}, {
-    force: false,
-    maxAgeMs: Number(process.env.RECONCILE_SYNC_MAX_AGE_MS || 180000),
+    force: forceSync,
+    maxAgeMs: forceSync ? 0 : Number(process.env.RECONCILE_SYNC_MAX_AGE_MS || 180000),
     maxPolls: 13,
     pollMs: 20000,
     attempts: 1,
@@ -1831,7 +1968,7 @@ async function maybeAutoTrade() {
     );
   }
 
-  try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
+  try { await reconcileExposureWithBankr({ forceSync: true, source: 'auto-scan' }); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   if (!rawCandidates.length) {
     addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price gates (${adaptive.regime}).`);
@@ -1871,11 +2008,47 @@ async function maybeAutoTrade() {
     addRationale(`Bankr balance check: $${realBalance.toFixed(2)} (local: $${wallet.toFixed(2)})`);
   }
 
+  const effectiveBalance = (realBalance !== null) ? Number(realBalance) : Number(wallet);
+  const riskGate = evaluateRiskGuardianGate(effectiveBalance);
+  if (!riskGate.allowTrading) {
+    const nowMs = Date.now();
+    const lastAlertMs = riskGuardianState?.lastAlertAt ? new Date(riskGuardianState.lastAlertAt).getTime() : 0;
+    const shouldAlert = !!riskGate.hardStopTriggered || !lastAlertMs || (nowMs - lastAlertMs) > (30 * 60 * 1000);
+    if (shouldAlert) {
+      addRationale(`🛑 Risk Guardian pause active: ${riskGate.pauseReason || 'hard stop active'} (until ${riskGate.pauseUntil || 'n/a'}).`);
+      appendEvent('RISK_GUARDIAN_BLOCK', {
+        pauseUntil: riskGate.pauseUntil || null,
+        pauseReason: riskGate.pauseReason || null,
+        drawdownFromStartPct: riskGate?.metrics?.drawdownFromStartPct ?? null,
+        drawdownFromHighPct: riskGate?.metrics?.drawdownFromHighPct ?? null,
+        balanceUsd: riskGate?.metrics?.balanceUsd ?? null
+      });
+      if (riskGuardianState && typeof riskGuardianState === 'object') {
+        riskGuardianState.lastAlertAt = new Date().toISOString();
+        saveRiskGuardianState();
+      }
+    }
+    return;
+  }
+
+  const targetGap = Number(riskGate?.positionSizing?.targetGapUsd || 0);
+  if (targetGap > 0 && Number.isFinite(targetGap)) {
+    const lastSizingNoteMs = autoState.lastSizingNoteAt ? new Date(autoState.lastSizingNoteAt).getTime() : 0;
+    if (!lastSizingNoteMs || (Date.now() - lastSizingNoteMs) > (6 * 60 * 60 * 1000)) {
+      addRationale(`Risk sizing note: projected monthly net below target by ~$${targetGap.toFixed(2)} at current bankroll/risk cap.`);
+      autoState.lastSizingNoteAt = new Date().toISOString();
+    }
+  }
+
   const capacity = Math.max(0, AUTO_RULES.maxConcurrent - open);
   const toRun = candidates.slice(0, capacity);
   addRationale(`Auto regime: ${adaptive.regime} (gates ${adaptive.minEdge}/${adaptive.minConfidence}), candidates=${candidates.length}, deduped=${toRun.length}.`);
 
   let stateDirty = false;
+  if (Number.isFinite(effectiveBalance) && effectiveBalance > 0) {
+    autoState.walletBalanceUsd = Number(effectiveBalance.toFixed(4));
+    stateDirty = true;
+  }
 
   for (const edge of toRun) {
     const reentry = evaluateReentry(edge);
@@ -1890,7 +2063,7 @@ async function maybeAutoTrade() {
       continue;
     }
 
-    const amount = pickAmount(realBalance != null ? realBalance : wallet);
+    const amount = pickAmount(effectiveBalance, riskGate.positionSizing || {});
     if (!Number.isFinite(amount) || amount <= 0) {
       addRationale(`Auto skip invalid amount: ${edge.market}`);
       continue;
@@ -2162,6 +2335,7 @@ wss.on('connection', ws => {
   ws.send(JSON.stringify({ type: 'calibration_diagnostics', data: getCalibrationDiagnostics() }));
   ws.send(JSON.stringify({ type: 'ml_model', data: mlModel }));
   ws.send(JSON.stringify({ type: 'training_data', data: trainingData }));
+  ws.send(JSON.stringify({ type: 'risk_guardian', data: { state: riskGuardianState || null, config: RISK_GUARDIAN_CONFIG } }));
 
   // Auto-load fresh data for dashboard clients
   emitBankrPositions(ws, { force: false }).catch(e => {
@@ -2180,6 +2354,13 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'run_scan') {
       const result = await runQuickEdge();
+      if (result.success) {
+        try {
+          await reconcileExposureWithBankr({ forceSync: true, source: 'manual-scan' });
+        } catch (e) {
+          addRationale(`Manual scan reconcile error: ${e.message}`);
+        }
+      }
       ws.send(JSON.stringify({ type: 'command_result', data: result }));
     }
 
@@ -2510,6 +2691,7 @@ server.listen(PORT, HOST, async () => {
     addRationale('Startup scan skipped by SKIP_STARTUP_SCAN=true.');
   }
   await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
+  try { evaluateRiskGuardianGate(parseWalletBalance()); } catch (e) { addRationale(`Risk Guardian startup eval error: ${e.message}`); }
   await checkExits();
   scheduleExitLoop();
 });

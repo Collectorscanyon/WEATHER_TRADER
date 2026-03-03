@@ -3,6 +3,8 @@ const path = require('path');
 const forecastAgent = require('./forecast-agent');
 const mispricingAgent = require('./mispricing-agent');
 const executionAgent = require('./execution-agent');
+const positionManagerAgent = require('./position-manager-agent');
+const riskGuardianAgent = require('./risk-guardian-agent');
 
 async function runPipeline(opts = {}) {
   const root = opts.root || path.join(__dirname, '..', '..');
@@ -49,5 +51,7 @@ module.exports = {
   runPipeline,
   forecastAgent,
   mispricingAgent,
-  executionAgent
+  executionAgent,
+  positionManagerAgent,
+  riskGuardianAgent
 };
