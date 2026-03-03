@@ -7,9 +7,19 @@
 const fs = require('fs');
 const path = require('path');
 
-const POSITIONS_FILE = path.join(__dirname, '..', 'state', 'positions.json');
-const STRATEGY_FILE = path.join(__dirname, '..', 'config', 'weather-swing-strategy.json');
-const LOG_FILE = path.join(__dirname, '..', 'logs', 'reentry-scans.log');
+const ROOT = path.join(__dirname, '..');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+const POSITIONS_FILE = path.join(STATE_DIR, 'positions.json');
+const STRATEGY_FILE = path.join(ROOT, 'config', 'weather-swing-strategy.json');
+const LOG_FILE = path.join(ROOT, 'logs', 'reentry-scans.log');
+try {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.accessSync(STATE_DIR, fs.constants.W_OK);
+} catch {
+  STATE_DIR = path.join(ROOT, 'state');
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+}
 
 function log(level, msg, data) {
   const entry = { timestamp: new Date().toISOString(), level, message: msg, data };

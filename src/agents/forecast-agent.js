@@ -29,6 +29,8 @@ async function run(input = {}, ctx = {}) {
 
   const requestedMb = Number(process.env.AGENT_SCAN_MAX_OLD_SPACE_MB || (includeAll ? 192 : 160));
   const maxOldMb = Number.isFinite(requestedMb) && requestedMb > 96 ? Math.floor(requestedMb) : 192;
+  const requestedTimeoutMs = Number(process.env.AGENT_SCAN_TIMEOUT_MS || (includeAll ? 360000 : 300000));
+  const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs >= 60000 ? Math.floor(requestedTimeoutMs) : (includeAll ? 360000 : 300000);
   const existingNodeOptions = String(process.env.NODE_OPTIONS || '').trim();
   const nodeOptions = existingNodeOptions.includes('--max-old-space-size')
     ? existingNodeOptions
@@ -37,7 +39,7 @@ async function run(input = {}, ctx = {}) {
   const proc = spawnSync('node', args, {
     cwd: root,
     encoding: 'utf8',
-    timeout: 180000,
+    timeout: timeoutMs,
     maxBuffer: 10 * 1024 * 1024,
     env: { ...process.env, NODE_OPTIONS: nodeOptions }
   });
@@ -56,7 +58,8 @@ async function run(input = {}, ctx = {}) {
       ok: false,
       timestamp: nowIso(),
       error: `quick-edge exit ${proc.status}: ${String(proc.stderr || '').trim().slice(0, 400)}`,
-      stage: 'forecast-agent.quick-edge'
+      stage: 'forecast-agent.quick-edge',
+      timeoutMs
     };
   }
 

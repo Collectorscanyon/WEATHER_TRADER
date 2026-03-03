@@ -10,15 +10,23 @@ Improve prediction quality and system reliability **without introducing regressi
 ## Required Commands
 ```bash
 # 1) Regression safety check (must pass before deploy)
-npm run verify:stability
+bash scripts/verify-stability.sh
 
-# 2) Compare quick-edge vs agents on same rule-set
-npm run shadow:compare
+# 2) Frequent light shadow compare (reduced memory pressure)
+node scripts/shadow-compare.js --light
+
+# 3) Infrequent deep shadow compare (full fanout sample)
+node scripts/shadow-compare.js --full
+
+# 4) KPI summary / watchdog snapshot
+node scripts/shadow-kpi-summary.js --hours=24
 ```
 
 ## Suggested Schedule
-- `shadow:compare`: every 30 minutes
+- `shadow-compare --light`: every 30 minutes
+- `shadow-compare --full`: every 6 hours
 - `verify:stability`: every 6 hours and before any deploy
+- `shadow-kpi-summary --alert-if-missing`: every 15 minutes
 
 ## Pass/Fail Gates (Promotion Criteria)
 Promote `AUTO_USE_AGENT_SIGNALS=true` only if all pass for 72h:
@@ -44,14 +52,17 @@ If reliability worsens at any point:
 - fix issue, re-run shadow validation window
 
 ## Monitoring Data Files
-- `state/shadow-compare.jsonl`
+- `state/shadow-compare.jsonl` (includes success + failure rows)
+- `state/shadow-kpi-summary.json`
+- `state/shadow-alerts.jsonl`
 - `state/last-scan.json`
 - `state/reconciliation.json`
 - `state/positions.json`
 - `state/trade-history.json`
 
 ## Deployment Checklist
-1. `npm run verify:stability` passes
-2. Recent `shadow:compare` samples are healthy
-3. Dashboard `/api/health` + `/api/agent-health` are healthy
-4. Auto-trading controls confirmed active ($2 size, cooldown, max entry price)
+1. `bash scripts/verify-stability.sh` passes
+2. Recent light + full shadow samples are healthy (`state/shadow-compare.jsonl`)
+3. KPI watchdog status is `ok` (`state/shadow-kpi-summary.json`)
+4. Dashboard `/api/health` + `/api/agent-health` are healthy
+5. Auto-trading controls confirmed active ($2 size, cooldown, max entry price)

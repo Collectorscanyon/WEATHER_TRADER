@@ -20,7 +20,16 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname);
-const CALIBRATION_FILE = path.join(ROOT, 'state', 'confidence-calibration.json');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+try {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.accessSync(STATE_DIR, fs.constants.R_OK | fs.constants.W_OK);
+} catch {
+  STATE_DIR = path.join(ROOT, 'state');
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+}
+const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 let LAST_DISCOVERY_STATS = null;
 
 // Load ML forecaster if available

@@ -20,8 +20,9 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const SCRIPTS = path.join(ROOT, 'scripts');
 const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
-const STATE_DIR = path.join(ROOT, 'state');
-const LOG_DIR = path.join(ROOT, 'logs');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+const LOG_DIR = process.env.WEATHERCLAW_LOG_DIR || process.env.LOG_DIR || path.join(ROOT, 'logs');
 const POSITIONS_PATH = path.join(STATE_DIR, 'positions.json');
 const HISTORY_PATH = path.join(STATE_DIR, 'trade-history.json');
 

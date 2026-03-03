@@ -29,7 +29,16 @@ const DailyRotateFile = require('winston-daily-rotate-file');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const ROOT = path.join(__dirname, '..');
-const STATE_FILE = path.join(ROOT, 'state', 'positions.json');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+const STATE_FILE = path.join(STATE_DIR, 'positions.json');
+try {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.accessSync(STATE_DIR, fs.constants.W_OK);
+} catch {
+  STATE_DIR = path.join(ROOT, 'state');
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+}
 
 // Configure Winston logger with rotation
 const logger = winston.createLogger({
@@ -85,7 +94,7 @@ function isAuthorizedUser(userId) {
 }
 
 function checkRateLimit(userId) {
-  const rateFile = path.join(ROOT, 'state', 'rate-limits.json');
+  const rateFile = path.join(STATE_DIR, 'rate-limits.json');
   const now = Date.now();
   const windowMs = 60000;
   

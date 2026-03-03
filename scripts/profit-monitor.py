@@ -12,7 +12,15 @@ from datetime import datetime
 from collections import defaultdict
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-POSITIONS_FILE = os.path.join(BASE_DIR, "state", "positions.json")
+STATE_DIR = os.getenv('WEATHERCLAW_STATE_DIR') or ('/state' if os.path.isdir('/state') else os.path.join(BASE_DIR, 'state'))
+try:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    if not os.access(STATE_DIR, os.W_OK):
+        raise PermissionError('state dir not writable')
+except Exception:
+    STATE_DIR = os.path.join(BASE_DIR, 'state')
+    os.makedirs(STATE_DIR, exist_ok=True)
+POSITIONS_FILE = os.path.join(STATE_DIR, "positions.json")
 LOG_FILE = os.path.join(BASE_DIR, "logs", "profit-monitor.log")
 ALERT_FILE = os.path.join(BASE_DIR, "logs", "alerts.json")
 

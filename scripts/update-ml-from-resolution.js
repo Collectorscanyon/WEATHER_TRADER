@@ -20,7 +20,16 @@ const path = require('path');
 const axios = require('axios');
 
 const ROOT = path.join(__dirname, '..');
-const ML_STATE_FILE = path.join(ROOT, 'state', 'ml-forecaster.json');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+const ML_STATE_FILE = path.join(STATE_DIR, 'ml-forecaster.json');
+try {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.accessSync(STATE_DIR, fs.constants.W_OK);
+} catch {
+  STATE_DIR = path.join(ROOT, 'state');
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+}
 const GAMMA_API_BASE = 'https://gamma-api.polymarket.com';
 
 async function main() {

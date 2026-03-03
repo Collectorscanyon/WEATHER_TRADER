@@ -15,8 +15,10 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const ML_STATE_FILE = path.join(ROOT, 'state', 'ml-forecaster.json');
-const HISTORICAL_DATA_FILE = path.join(ROOT, 'state', 'historical-temps.json');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+const ML_STATE_FILE = path.join(STATE_DIR, 'ml-forecaster.json');
+const HISTORICAL_DATA_FILE = path.join(STATE_DIR, 'historical-temps.json');
 
 // Historical temperature data (90 days)
 const HISTORICAL_TEMPS = {

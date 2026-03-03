@@ -85,6 +85,16 @@ const https = require('https');
 const { getMLCalibratedForecast, updateSourcePerformance } = require('../src/ml-forecaster');
 
 const ROOT = path.join(__dirname, '..');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+const statePath = (...parts) => path.join(STATE_DIR, ...parts);
+try {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.accessSync(STATE_DIR, fs.constants.W_OK);
+} catch {
+  STATE_DIR = path.join(ROOT, 'state');
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+}
 
 // Configure logger
 const logger = winston.createLogger({
@@ -135,8 +145,8 @@ const RISK = {
 const TEST_MODE = process.env.TEST_MODE === 'true' || false;
 
 // State file
-const STATE_FILE = path.join(ROOT, 'state', 'clob-positions.json');
-const PNL_FILE = path.join(ROOT, 'state', 'daily-pnl.json');
+const STATE_FILE = statePath('clob-positions.json');
+const PNL_FILE = statePath('daily-pnl.json');
 
 // ============ CITY COORDINATES ============
 
@@ -401,7 +411,7 @@ async function withRetry(fn, maxRetries = RISK.maxRetries, baseDelay = RISK.retr
 
 // ============ CREDENTIALS CACHE ============
 
-const CRED_PATH = path.join(ROOT, 'state', '.clob-creds.json');
+const CRED_PATH = statePath('.clob-creds.json');
 
 /**
  * Load cached API credentials
@@ -507,7 +517,7 @@ async function initClobClient() {
 const GAMMA_API_BASE = 'https://gamma-api.polymarket.com';
 
 // Tag cache (populated dynamically)
-const TAG_CACHE_FILE = path.join(ROOT, 'state', 'tag_cache.json');
+const TAG_CACHE_FILE = statePath('tag_cache.json');
 let tagCache = { weather: null, climateScience: null };
 
 /**
@@ -578,7 +588,7 @@ async function getTagId(slug) {
 }
 
 // Seen markets tracking
-const SEEN_MARKETS_FILE = path.join(ROOT, 'state', 'seen_markets.json');
+const SEEN_MARKETS_FILE = statePath('seen_markets.json');
 
 /**
  * Load seen market IDs

@@ -33,7 +33,15 @@ PROFIT_GAIN_ALERT = 0.20  # +20%
 PROFIT_LOSS_ALERT = -0.30  # -30%
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-POSITIONS_FILE = os.path.join(BASE_DIR, "state", "positions.json")
+STATE_DIR = os.getenv('WEATHERCLAW_STATE_DIR') or ('/state' if os.path.isdir('/state') else os.path.join(BASE_DIR, 'state'))
+try:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    if not os.access(STATE_DIR, os.W_OK):
+        raise PermissionError('state dir not writable')
+except Exception:
+    STATE_DIR = os.path.join(BASE_DIR, 'state')
+    os.makedirs(STATE_DIR, exist_ok=True)
+POSITIONS_FILE = os.path.join(STATE_DIR, "positions.json")
 LOG_FILE = os.path.join(BASE_DIR, "logs", "dip-buyer.log")
 
 # State

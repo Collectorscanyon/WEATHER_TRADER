@@ -19,8 +19,17 @@ const SKIP_STARTUP_SCAN = String(process.env.SKIP_STARTUP_SCAN || '').toLowerCas
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = path.join(__dirname, '..');
-const STATE_DIR = path.join(ROOT, 'state');
-const LOGS_DIR = path.join(ROOT, 'logs');
+const DEFAULT_STATE_DIR = fs.existsSync('/state') ? '/state' : path.join(ROOT, 'state');
+let STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || process.env.STATE_DIR || DEFAULT_STATE_DIR;
+const LOGS_DIR = process.env.WEATHERCLAW_LOG_DIR || process.env.LOG_DIR || path.join(ROOT, 'logs');
+try {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.accessSync(STATE_DIR, fs.constants.W_OK);
+} catch {
+  STATE_DIR = path.join(ROOT, 'state');
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+}
+fs.mkdirSync(LOGS_DIR, { recursive: true });
 const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
 const QUICK_EDGE = path.join(ROOT, 'quick-edge.js');
 const POSITIONS_FILE = path.join(STATE_DIR, 'positions.json');
@@ -920,7 +929,7 @@ const server = http.createServer((req, res) => {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ positions, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!bankrOpenCache?.reliable, source: richPositions.length > 0 ? 'bankr-table' : (ids.length > 0 ? 'bankr' : null) }));
   }
   if (pathname === '/api/health') {
-    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null, stateDir: STATE_DIR, logsDir: LOGS_DIR }));
   }
   if (pathname === '/api/agent-health') {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({

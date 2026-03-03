@@ -21,8 +21,16 @@ logging.basicConfig(
 logger = logging.getLogger('production')
 
 # Config
-BASE_DIR = '/home/perry/clawd/WEATHER_TRADER'
-STATE_FILE = f'{BASE_DIR}/state/production-state.json'
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE_DIR = os.getenv('WEATHERCLAW_STATE_DIR') or ('/state' if os.path.isdir('/state') else os.path.join(BASE_DIR, 'state'))
+try:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    if not os.access(STATE_DIR, os.W_OK):
+        raise PermissionError('state dir not writable')
+except Exception:
+    STATE_DIR = os.path.join(BASE_DIR, 'state')
+    os.makedirs(STATE_DIR, exist_ok=True)
+STATE_FILE = os.path.join(STATE_DIR, 'production-state.json')
 BANKR_API_KEY = os.getenv('BANKRBOT_API_KEY', 'bk_V23QF54XSDTT4BUKT62V7K4CH887JYBF')
 
 # Telegram config (user will fill in)
