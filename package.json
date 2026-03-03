@@ -12,9 +12,9 @@
     "auto-trader-test": "node auto-trader-daemon.js --test",
     "clob-scan": "WEATHERCLAW_STATE_DIR=/state node scripts/clob-trader.js --scan",
     "clob-live": "WEATHERCLAW_STATE_DIR=/state node scripts/clob-trader.js --live",
-    "shadow:compare": "WEATHERCLAW_STATE_DIR=/state AGENT_SCAN_MAX_OLD_SPACE_MB=384 QUICK_EDGE_MAX_OLD_SPACE_MB=384 AGENT_SCAN_TIMEOUT_MS=300000 node scripts/shadow-compare.js --light",
-    "shadow:compare:full": "WEATHERCLAW_STATE_DIR=/state AGENT_SCAN_MAX_OLD_SPACE_MB=448 QUICK_EDGE_MAX_OLD_SPACE_MB=448 AGENT_SCAN_TIMEOUT_MS=360000 node scripts/shadow-compare.js --full",
-    "verify:stability": "WEATHERCLAW_STATE_DIR=/state AGENT_SCAN_MAX_OLD_SPACE_MB=448 QUICK_EDGE_MAX_OLD_SPACE_MB=448 AGENT_SCAN_TIMEOUT_MS=360000 bash scripts/verify-stability.sh",
+    "shadow:compare": "WEATHERCLAW_STATE_DIR=${WEATHERCLAW_STATE_DIR:-/state} AGENT_SCAN_MAX_OLD_SPACE_MB=${AGENT_SCAN_MAX_OLD_SPACE_MB:-512} QUICK_EDGE_MAX_OLD_SPACE_MB=${QUICK_EDGE_MAX_OLD_SPACE_MB:-512} AGENT_SCAN_TIMEOUT_MS=${AGENT_SCAN_TIMEOUT_MS:-480000} node scripts/shadow-compare.js --light",
+    "shadow:compare:full": "WEATHERCLAW_STATE_DIR=${WEATHERCLAW_STATE_DIR:-/state} AGENT_SCAN_MAX_OLD_SPACE_MB=${AGENT_SCAN_MAX_OLD_SPACE_MB:-512} QUICK_EDGE_MAX_OLD_SPACE_MB=${QUICK_EDGE_MAX_OLD_SPACE_MB:-512} AGENT_SCAN_TIMEOUT_MS=${AGENT_SCAN_TIMEOUT_MS:-480000} node scripts/shadow-compare.js --full",
+    "verify:stability": "WEATHERCLAW_STATE_DIR=${WEATHERCLAW_STATE_DIR:-/state} AGENT_SCAN_MAX_OLD_SPACE_MB=${AGENT_SCAN_MAX_OLD_SPACE_MB:-512} QUICK_EDGE_MAX_OLD_SPACE_MB=${QUICK_EDGE_MAX_OLD_SPACE_MB:-512} AGENT_SCAN_TIMEOUT_MS=${AGENT_SCAN_TIMEOUT_MS:-480000} bash scripts/verify-stability.sh",
     "shadow:kpi": "WEATHERCLAW_STATE_DIR=/state node scripts/shadow-kpi-summary.js --hours=24"
   },
   "dependencies": {
