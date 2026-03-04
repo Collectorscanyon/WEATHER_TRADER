@@ -4,3 +4,4 @@ state/rate-limits.json
 state/.clob-creds.json
 state/seen_markets.json
 state/tag_cache.json
+.ecmwfapirc
