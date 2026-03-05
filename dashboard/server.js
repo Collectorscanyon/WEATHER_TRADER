@@ -947,7 +947,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/scan-results') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(lastScan));
   if (pathname === '/api/edge-opportunities') {
     const opportunities = (lastScan?.edges || []).map((e, i) => ({
-      id: e.id || e.slug,
+      id: (e.id || e.slug || 'unknown_' + e.city || 'unknown'),
       title: e.market || e.title || 'Unknown Market',
       recommendedSide: e.direction?.replace('BUY ', '') || 'NO',
       edgePct: Number(e.edge) || 0,
