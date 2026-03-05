@@ -175,7 +175,7 @@
      const e = await fetch('/api/scan-results').then(r=>r.json()).catch(()=>({edges:[]}));
      const cal = await fetch('/api/calibration').then(r=>r.json()).catch(()=>({}));
 
-     document.getElementById('bankroll').textContent = '$' + (r.state?.dailyHighBalanceUsd || 1000).toFixed(0);
+     document.getElementById('bankroll').textContent = '$' + (r.state?.dailyStartBalanceUsd || r.state?.dailyHighBalanceUsd || 1000).toFixed(2);
      const open = p.positions?.filter(x=>x.status==='open') || [];
      document.getElementById('openPos').textContent = open.length;
 
@@ -206,7 +206,7 @@
      if(edges.length) {
        ol.innerHTML = edges.slice(0,10).map(x => `<div class="border border-[#00ff41]/30 p-1 cursor-pointer hover:bg-[#00ff41]/10" onclick="fillTrade('${x.marketId}','${x.marketTitle||x.market}')">
          <div class="flex justify-between"><span>${(x.marketTitle||x.market||x.marketId||'').slice(0,25)}</span><span class="text-green-400">${x.edge?.toFixed(1)||0}%</span></div>
-         <div class="text-[10px] text-[#00ff41]/60">Conf: ${x.confidence?.toFixed(0)||0}% | ${x.marketProb?.toFixed(2)||0}</div>
+         <div class="text-[10px] text-[#00ff41]/60">Conf: ${Math.round((x.confidence||x.overallConfidence||0)*100)}% | ${x.marketProb?.toFixed(2)||0}</div>
        </div>`).join('');
      }
 
@@ -235,7 +235,8 @@
        if(d.type === 'scan_results') { addThought('[SCAN] New market scan complete'); fetchData(); }
        if(d.type === 'trade_executed') { addThought('[AGENT 03] Trade: ' + (d.data?.market||'executed')); }
        if(d.type === 'risk_guardian') { addThought('[AGENT 05] Risk: ' + (d.data?.allowTrading?'PASSED':'BLOCKED')); }
-       if(d.type === 'ticker') { document.getElementById('ticker').textContent = (d.data||[]).map(t=>`${t.city}: ${t.temp}°F`).join(' • ') || 'No data'; }
+       if(d.type === 'ticker') { document.getElementById('ticker').textContent = (d.data||[]).map(t=>`${t.city}: ${t.temp_f || t.temp}°F`).join(' • ') || 'No data'; }
+       if(d.type === 'scan_results') { fetchWeatherTickers(); }
        if(d.type === 'agent-thought') { addThought(d.data?.message || d.message || JSON.stringify(d)); }
      } catch(e) {}
    };
@@ -244,6 +245,16 @@
  connectWS();
  setInterval(fetchData,5000);
  initCharts();
+
+ async function fetchWeatherTickers() {
+   try {
+     const w = await fetch('https://api.open-meteo.com/v1/forecast?latitude=40.7128,47.6062,32.7767,25.7617,41.8781,33.4484,51.5074,37.5665&longitude=-74.0060,-122.3321,-96.7970,-80.1918,-87.6298,-112.0740,-0.1278,126.9780&hourly=temperature_2m&temperature_unit=fahrenheit&forecast_days=1').then(r=>r.json());
+     const cities = ['New York','Seattle','Dallas','Miami','Chicago','Atlanta','London','Seoul'];
+     const temps = w.map((x,i)=>`${cities[i]}: ${Math.round(x.hours[0].temperature_2m)}°F`).join(' • ');
+     document.getElementById('ticker').textContent = temps;
+   } catch(e) { document.getElementById('ticker').textContent = 'Weather unavailable'; }
+ }
+ fetchWeatherTickers();
  fetchData();
 
  function loadBankr() { addThought('[USER] Loading Bankr positions...'); ws.send(JSON.stringify({type:'load_bankr_positions'})); }
