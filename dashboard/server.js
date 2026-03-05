@@ -259,10 +259,15 @@ function getCalibrationDiagnostics() {
       const delta = Math.round((winRate - 0.5) * 20);
       const pre = 70;
       const post = Math.max(1, Math.min(99, pre + delta));
+      const wins = Number(v.wins || 0);
+      const losses = Number(v.n || 0) - wins;
       return {
         city,
         bucketExample: `${city}|NO`,
         samples: v.n,
+        wins,
+        losses,
+        accuracy: v.n > 0 ? Math.round(winRate * 100) : null,
         preConfidence: pre,
         calibrationDelta: delta,
         postConfidence: post,
@@ -291,10 +296,16 @@ function getCalibrationDiagnostics() {
       const delta = Math.round((adj - 1) * 100);
       const pre = 70;
       const post = Math.max(1, Math.min(99, pre + delta));
+      // Estimate wins from accuracy proportion; losses derived as remainder to keep wins+losses===samples
+      const wins = Math.min(samples, Math.round(samples * accuracy));
+      const losses = samples - wins;
       return {
         city,
         bucketExample: `${city}|NO`,
         samples,
+        wins,
+        losses,
+        accuracy: samples > 0 ? Math.round(accuracy * 100) : null,
         preConfidence: pre,
         calibrationDelta: delta,
         postConfidence: post,
@@ -327,8 +338,16 @@ function getCalibrationDiagnostics() {
     ? (cityRows.reduce((sum, r) => sum + Number(r.calibrationDelta || 0), 0) / cityRows.length)
     : 0;
 
+  const totalWins = cityRows.reduce((s, r) => s + Number(r.wins || 0), 0);
+  const totalLosses = cityRows.reduce((s, r) => s + Number(r.losses || 0), 0);
+  const totalTrades = totalWins + totalLosses;
+
   return {
     overview: {
+      wins: totalWins,
+      losses: totalLosses,
+      total: totalTrades,
+      accuracy: totalTrades > 0 ? Math.round(totalWins / totalTrades * 100) : 0,
       confidenceImpact: Number(avgDelta.toFixed(2)),
       maeReduction: sourceRows.length
         ? Number((Math.max(0, 1 - (sourceRows.reduce((s, r) => s + Number(r.mae || 0), 0) / sourceRows.length))).toFixed(3))
@@ -1118,7 +1137,7 @@ async function runQuickEdge(opts = {}) {
           addRationale(`Scan note: ${data.message}`);
         }
         addRationale(`Scan complete: ${allEdges.length} candidates, ${(data.edges || []).length} autotrade-qualified.`);
-  broadcastAgentThought('02', 'Mispricing', `${(data.edges || []).length} edges detected, ${candidates.length} qualified for trading`);
+        broadcastAgentThought('02', 'Mispricing', `${(data.edges || []).length} edges detected, ${allEdges.length} total candidates`);
         return resolve({ success: true, data: lastScan });
       } catch (e) {
         addRationale(`Scan parse error: ${e.message}`);
@@ -2677,6 +2696,36 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'manual_cancel') {
       ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: false, error: 'Bankr job cancel is not supported by this dashboard yet.' } }));
+    }
+
+    if (cmd.type === 'lockdown') {
+      autoTradingEnabled = false;
+      broadcast('auto_trading_status', { enabled: false });
+      if (!riskGuardianState || typeof riskGuardianState !== 'object') riskGuardianState = {};
+      riskGuardianState.manualLockdown = true;
+      riskGuardianState.lockedDownAt = new Date().toISOString();
+      saveRiskGuardianState();
+      addRationale('🔒 MANUAL LOCKDOWN activated via dashboard. Auto-trading disabled.');
+      broadcastAgentThought('05', 'Risk Guardian', 'MANUAL LOCKDOWN activated — all auto-trading halted');
+      appendEvent('MANUAL_LOCKDOWN', { source: 'dashboard', ts: new Date().toISOString() });
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'lockdown' } }));
+    }
+
+    if (cmd.type === 'quarantine') {
+      autoTradingEnabled = false;
+      broadcast('auto_trading_status', { enabled: false });
+      if (!riskGuardianState || typeof riskGuardianState !== 'object') riskGuardianState = {};
+      riskGuardianState.manualLockdown = true;
+      riskGuardianState.quarantine = true;
+      riskGuardianState.lockedDownAt = new Date().toISOString();
+      riskGuardianState.pausedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      riskGuardianState.pauseReason = 'Manual quarantine via dashboard';
+      saveRiskGuardianState();
+      addRationale('☢ QUARANTINE activated via dashboard. All auto-trading halted and risk guardian paused for 24h.');
+      broadcastAgentThought('05', 'Risk Guardian', 'QUARANTINE activated — system fully halted for 24h');
+      appendEvent('QUARANTINE', { source: 'dashboard', ts: new Date().toISOString() });
+      broadcast('risk_guardian', { state: riskGuardianState, config: RISK_GUARDIAN_CONFIG });
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'quarantine' } }));
     }
   });
 });
