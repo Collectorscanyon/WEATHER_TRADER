@@ -50,11 +50,11 @@
  <div class="w-56 border-2 border-[#00ff41]/50 bg-black/80 p-3 flex flex-col overflow-y-auto">
  <div class="text-xs tracking-widest mb-3">══ NAVIGATION ═══</div>
  <div class="space-y-1 text-xs">
- <div class="p-1 border border-[#00ff41]/30">● AGENT 01 — FORECAST</div>
- <div class="p-1 border border-[#00ff41]/30">● AGENT 02 — EDGE CALC</div>
- <div class="p-1 border border-[#00ff41]/30">● AGENT 03 — EXECUTION</div>
- <div class="p-1 border border-[#00ff41]/30">● AGENT 04 — POSITIONS</div>
- <div class="p-1 border border-[#00ff41]/30">● AGENT 05 — RISK</div>
+ <div class="p-1 border border-[#00ff41]/30 cursor-pointer hover:bg-[#00ff41]/10" onclick="scrollTo('section-forecast')">● AGENT 01 — FORECAST</div>
+ <div class="p-1 border border-[#00ff41]/30 cursor-pointer hover:bg-[#00ff41]/10" onclick="scrollTo('section-edge')">● AGENT 02 — EDGE CALC</div>
+ <div class="p-1 border border-[#00ff41]/30 cursor-pointer hover:bg-[#00ff41]/10" onclick="scrollTo('section-trade')">● AGENT 03 — EXECUTION</div>
+ <div class="p-1 border border-[#00ff41]/30 cursor-pointer hover:bg-[#00ff41]/10" onclick="scrollTo('section-positions')">● AGENT 04 — POSITIONS</div>
+ <div class="p-1 border border-[#00ff41]/30 cursor-pointer hover:bg-[#00ff41]/10" onclick="scrollTo('section-risk')">● AGENT 05 — RISK</div>
  </div>
 
  <div class="border-t border-[#00ff41]/30 my-2"></div>
@@ -65,7 +65,7 @@
  </div>
 
  <div class="border-t border-[#00ff41]/30 my-2"></div>
- <div class="text-xs tracking-widest mb-2">══ DRAWDOWN ═══</div>
+ <div class="text-xs tracking-widest mb-2"><div id="section-risk">══ DRAWDOWN ═══</div>
  <div class="h-2 border border-[#00ff41]/30"><div id="drawBar" class="h-full bg-[#00ff41] transition-all" style="width:0%"></div></div>
  <div id="drawText" class="text-xs text-right mt-1">0%</div>
 
@@ -81,13 +81,13 @@
  <div class="flex gap-3 h-48">
  <!-- EDGE CHART -->
  <div class="flex-1 border-2 border-[#00ff41]/50 bg-black/80 p-2">
- <div class="text-xs tracking-widest mb-1">══ EDGE / CONFIDENCE ═══</div>
+ <div class="text-xs tracking-widest mb-1"><div id="section-forecast">══ EDGE / CONFIDENCE ═══</div>
  <canvas id="edgeChart" class="w-full h-32"></canvas>
  </div>
 
  <!-- POSITIONS -->
  <div class="w-80 border-2 border-[#00ff41]/50 bg-black/80 p-2 flex flex-col">
- <div class="text-xs tracking-widest mb-1 flex justify-between">══ POSITIONS ══<button onclick="loadBankr()" class="text-[10px] text-[#00ff41]/60">[REFRESH]</button></div>
+ <div class="text-xs tracking-widest mb-1 flex justify-between"><div id="section-positions">══ POSITIONS ══<button onclick="loadBankr()" class="text-[10px] text-[#00ff41]/60">[REFRESH]</button></div>
  <div id="positionsList" class="flex-1 overflow-y-auto text-xs space-y-1">
  <div class="text-[#00ff41]/50">Loading...</div>
  </div>
@@ -98,7 +98,7 @@
  <div class="flex-1 flex gap-3 overflow-hidden">
  <!-- EDGE OPPORTUNITIES -->
  <div class="flex-1 border-2 border-[#00ff41]/50 bg-black/80 p-2 flex flex-col overflow-hidden">
- <div class="text-xs tracking-widest mb-1">══ EDGE OPPORTUNITIES ═══</div>
+ <div class="text-xs tracking-widest mb-1"><div id="section-edge">══ EDGE OPPORTUNITIES ═══</div>
  <div id="opportunitiesList" class="flex-1 overflow-y-auto text-xs space-y-1">
  <div class="text-[#00ff41]/50">Loading...</div>
  </div>
@@ -106,7 +106,7 @@
 
  <!-- RIGHT PANEL -->
  <div class="w-72 border-2 border-[#00ff41]/50 bg-black/80 p-2 flex flex-col">
- <div class="text-xs tracking-widest mb-1">══ CORE THINKING ═══</div>
+ <div class="text-xs tracking-widest mb-1"><div id="section-thinking">══ CORE THINKING ═══</div>
  <div id="thoughtStream" class="flex-1 overflow-y-auto text-[10px] space-y-1 text-green-300 font-mono"></div>
  </div>
  </div>
@@ -115,7 +115,7 @@
  <div class="h-40 border-2 border-[#00ff41]/50 bg-black/80 p-2 flex gap-3 overflow-hidden">
  <!-- MANUAL TRADE -->
  <div class="w-72 flex flex-col">
- <div class="text-xs tracking-widest mb-1">══ MANUAL TRADE ═══</div>
+ <div class="text-xs tracking-widest mb-1"><div id="section-trade">══ MANUAL TRADE ═══</div>
  <input id="trade-market" placeholder="Market ID" class="bg-black border border-[#00ff41]/30 p-1 text-[10px] mb-1"/>
  <input id="trade-amount" placeholder="$" type="number" value="3" class="bg-black border border-[#00ff41]/30 p-1 text-[10px] mb-1"/>
  <div class="flex gap-1">
@@ -126,7 +126,7 @@
 
  <!-- CALIBRATION -->
  <div class="flex-1 flex flex-col overflow-hidden">
- <div class="text-xs tracking-widest mb-1">══ CALIBRATION DIAGNOSTICS ═══</div>
+ <div class="text-xs tracking-widest mb-1"><div id="section-calibration">══ CALIBRATION DIAGNOSTICS ═══</div>
  <div class="flex gap-2 flex-1 overflow-hidden">
  <div class="flex-1"><canvas id="calChart"></canvas></div>
  <div class="w-48 overflow-y-auto text-[10px]">
@@ -242,7 +242,8 @@
  fetchData();
 
  function loadBankr() { addThought('[USER] Loading positions...'); ws?.send(JSON.stringify({type:'load_bankr_positions'})); fetchData(); }
- function fillTrade(id, title) { document.getElementById('trade-market').value = id; addThought('[USER] Selected: '+(title||id).slice(0,30)); }
+ function scrollTo(id) { document.getElementById(id)?.scrollIntoView({behavior:"smooth"}); }
+function fillTrade(id, title) { document.getElementById('trade-market').value = id; addThought('[USER] Selected: '+(title||id).slice(0,30)); }
  function submitTrade() {
    const id = document.getElementById('trade-market').value;
    const amt = document.getElementById('trade-amount').value;
