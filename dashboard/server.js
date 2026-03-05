@@ -830,6 +830,7 @@ async function checkExits() {
       const reason = decision.reason || 'Exit condition met';
 
       addRationale(reason + ` | ${pos.marketTitle || pos.marketId}`);
+  broadcastAgentThought('04', 'Position Manager', `EXIT: ${pos.marketTitle || pos.marketId} — ${reason}`);
       appendEvent('EXIT_SIGNAL', { marketId: pos.marketId, reason, rule: decision?.rule || null, pnlPercent, currentEdge, hoursToEnd, heldHours });
 
       updatePositionLifecycle(pos, {
@@ -994,6 +995,14 @@ function broadcast(type, data) {
   }
 }
 
+// Agent thought broadcast helper
+function broadcastAgentThought(agentNum, agentName, message) {
+  const ts = new Date().toISOString().slice(11,19);
+  const formatted = `[${ts}] Agent ${agentNum} (${agentName}): ${message}`;
+  broadcast('agent-thought', { agent: agentNum, name: agentName, message: formatted, ts: ts });
+}
+
+
 function wsHeartbeat() { this.isAlive = true; }
 
 setInterval(() => {
@@ -1086,6 +1095,7 @@ async function runQuickEdge(opts = {}) {
           addRationale(`Scan note: ${data.message}`);
         }
         addRationale(`Scan complete: ${allEdges.length} candidates, ${(data.edges || []).length} autotrade-qualified.`);
+  broadcastAgentThought('02', 'Mispricing', `${(data.edges || []).length} edges detected, ${candidates.length} qualified for trading`);
         return resolve({ success: true, data: lastScan });
       } catch (e) {
         addRationale(`Scan parse error: ${e.message}`);
@@ -1205,6 +1215,7 @@ function evaluateRiskGuardianGate(balanceUsd) {
       const dd = result?.metrics?.drawdownFromStartPct;
       const reason = result.pauseReason || `Daily drawdown hard stop (${dd}%)`;
       addRationale(`🛑 Risk Guardian hard stop triggered: ${reason}. Trading paused until ${result.pauseUntil}.`);
+  broadcastAgentThought('05', 'Risk Guardian', `HARD STOP TRIGGERED: ${reason} — auto-trading paused`);
       appendEvent('RISK_HARD_STOP', {
         reason,
         pauseUntil: result.pauseUntil,
@@ -1338,6 +1349,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}) {
     saveAutoState(autoState);
 
     addRationale(`Bankr job submitted for ${edge.market} (job ${jobId}).`);
+  broadcastAgentThought('03', 'Execution', `BUY ${edge.side || 'YES'} $${edge.sizeUsd || 2} on ${edge.market} — order submitted`);
     appendEvent('TRADE_SUBMITTED', { jobId, marketId: edge.id, market: edge.market, direction: edge.direction, amount });
     progressCb({ phase: 'submitted', jobId, message: `Bankr job submitted: ${jobId}` });
 
