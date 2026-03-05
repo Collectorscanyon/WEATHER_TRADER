@@ -14,7 +14,6 @@
  @keyframes flicker { 0%,100% {opacity:1} 50% {opacity:0.85} }
  .scanline { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(transparent 50%, rgba(0,255,65,0.1) 50%); background-size: 100% 4px; animation: scan 4s linear infinite; z-index: 40; pointer-events: none; }
  .glow { text-shadow: 0 0 10px #00ff41, 0 0 20px #00ff41; }
- .border-glow { border-shadow: 0 0 10px #00ff41, inset 0 0 10px rgba(0,255,65,0.1); }
  .ticker-wrap { overflow: hidden; width: 100%; }
  .ticker-track { display: inline-flex; gap: 2rem; white-space: nowrap; width: max-content; will-change: transform; animation: tickerScroll 22s linear infinite; }
  @keyframes tickerScroll { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
@@ -32,7 +31,7 @@
  </div>
  </div>
  <div class="flex items-center gap-3">
- <button id="run-scan" class="px-3 py-1 border border-[#00ff41] text-[#00ff41] text-xs hover:bg-[#00ff41]/20">SCAN</button>
+ <button id="run-scan" class="px-3 py-1 border border-[#00ff41] text-xs hover:bg-[#00ff41]/20">SCAN</button>
  <label class="flex items-center gap-2 text-xs"><input id="auto-toggle" type="checkbox" checked class="accent-[#00ff41]"/> AUTO</label>
  <div id="alertStatus" class="px-2 py-1 border border-[#00ff41] text-xs">● NOMINAL</div>
  </div>
@@ -43,7 +42,7 @@
 
  <!-- TICKER -->
  <div class="border-b border-[#00ff41]/30 bg-black/50 px-2 py-1">
- <div class="ticker-wrap"><div id="ticker" class="ticker-track text-xs text-green-300">Loading city temps...</div></div>
+ <div class="ticker-wrap"><div id="ticker" class="ticker-track text-xs text-green-300">Loading...</div></div>
  </div>
 
  <div class="flex flex-1 p-3 gap-3 overflow-hidden">
@@ -51,19 +50,17 @@
  <div class="w-56 border-2 border-[#00ff41]/50 bg-black/80 p-3 flex flex-col overflow-y-auto">
  <div class="text-xs tracking-widest mb-3">══ NAVIGATION ═══</div>
  <div class="space-y-1 text-xs">
- <div id="agent1" class="p-1 border border-[#00ff41]/30">● AGENT 01 — FORECAST</div>
- <div id="agent2" class="p-1 border border-[#00ff41]/30">● AGENT 02 — EDGE CALC</div>
- <div id="agent3" class="p-1 border border-[#00ff41]/30">● AGENT 03 — EXECUTION</div>
- <div id="agent4" class="p-1 border border-[#00ff41]/30">● AGENT 04 — POSITIONS</div>
- <div id="agent5" class="p-1 border border-[#00ff41]/30">● AGENT 05 — RISK</div>
+ <div class="p-1 border border-[#00ff41]/30">● AGENT 01 — FORECAST</div>
+ <div class="p-1 border border-[#00ff41]/30">● AGENT 02 — EDGE CALC</div>
+ <div class="p-1 border border-[#00ff41]/30">● AGENT 03 — EXECUTION</div>
+ <div class="p-1 border border-[#00ff41]/30">● AGENT 04 — POSITIONS</div>
+ <div class="p-1 border border-[#00ff41]/30">● AGENT 05 — RISK</div>
  </div>
 
  <div class="border-t border-[#00ff41]/30 my-2"></div>
  <div class="text-xs tracking-widest mb-2">══ STATUS ═══</div>
  <div class="grid grid-cols-2 gap-2 text-xs">
- <div><div class="text-[#00ff41]/60 text-[10px]">BANKROLL</div><div id="bankroll" class="glow text-sm">$1,000</div></div>
- <div><div class="text-[#00ff41]/60 text-[10px]">TODAY P&L</div><div id="dailyPnl" class="glow text-sm">$0</div></div>
- <div><div class="text-[#00ff41]/60 text-[10px]">WIN RATE</div><div id="winRate" class="glow text-sm">50%</div></div>
+ <div><div class="text-[#00ff41]/60 text-[10px]">BANKROLL</div><div id="bankroll" class="glow text-sm">$0</div></div>
  <div><div class="text-[#00ff41]/60 text-[10px]">OPEN</div><div id="openPos" class="glow text-sm">0</div></div>
  </div>
 
@@ -74,8 +71,8 @@
 
  <div class="border-t border-[#00ff41]/30 my-2"></div>
  <div class="text-xs tracking-widest mb-2">══ EMERGENCY ═══</div>
- <button onclick="pauseAll()" class="w-full border border-orange-400 text-orange-400 text-xs p-1 mb-1 hover:bg-orange-400/20">LOCKDOWN</button>
- <button onclick="hardStop()" class="w-full border border-red-500 text-red-500 text-xs p-1 hover:bg-red-500/20">QUARANTINE</button>
+ <button class="w-full border border-orange-400 text-orange-400 text-xs p-1 mb-1 hover:bg-orange-400/20">LOCKDOWN</button>
+ <button class="w-full border border-red-500 text-red-500 text-xs p-1 hover:bg-red-500/20">QUARANTINE</button>
  </div>
 
  <!-- MAIN PANEL -->
@@ -90,9 +87,9 @@
 
  <!-- POSITIONS -->
  <div class="w-80 border-2 border-[#00ff41]/50 bg-black/80 p-2 flex flex-col">
- <div class="text-xs tracking-widest mb-1 flex justify-between">══ POSITIONS ═══<button onclick="loadBankr()" class="text-[10px] text-[#00ff41]/60 hover:text-[#00ff41]">[REFRESH]</button></div>
+ <div class="text-xs tracking-widest mb-1 flex justify-between">══ POSITIONS ══<button onclick="loadBankr()" class="text-[10px] text-[#00ff41]/60">[REFRESH]</button></div>
  <div id="positionsList" class="flex-1 overflow-y-auto text-xs space-y-1">
- <div class="text-[#00ff41]/50">No positions</div>
+ <div class="text-[#00ff41]/50">Loading...</div>
  </div>
  </div>
  </div>
@@ -103,7 +100,7 @@
  <div class="flex-1 border-2 border-[#00ff41]/50 bg-black/80 p-2 flex flex-col overflow-hidden">
  <div class="text-xs tracking-widest mb-1">══ EDGE OPPORTUNITIES ═══</div>
  <div id="opportunitiesList" class="flex-1 overflow-y-auto text-xs space-y-1">
- <div class="text-[#00ff41]/50">Run scan to populate...</div>
+ <div class="text-[#00ff41]/50">Loading...</div>
  </div>
  </div>
 
@@ -119,11 +116,11 @@
  <!-- MANUAL TRADE -->
  <div class="w-72 flex flex-col">
  <div class="text-xs tracking-widest mb-1">══ MANUAL TRADE ═══</div>
- <div class="grid grid-cols-2 gap-1 text-xs">
- <input id="trade-market" placeholder="Market ID" class="bg-black border border-[#00ff41]/30 p-1 text-[10px]"/>
- <input id="trade-amount" placeholder="$" type="number" value="5" class="bg-black border border-[#00ff41]/30 p-1 text-[10px]"/>
- <select id="trade-side" class="bg-black border border-[#00ff41]/30 p-1 text-[10px]"><option>YES</option><option>NO</option></select>
- <button onclick="submitTrade()" class="border border-[#00ff41] hover:bg-[#00ff41]/20 text-[10px]">EXECUTE</button>
+ <input id="trade-market" placeholder="Market ID" class="bg-black border border-[#00ff41]/30 p-1 text-[10px] mb-1"/>
+ <input id="trade-amount" placeholder="$" type="number" value="3" class="bg-black border border-[#00ff41]/30 p-1 text-[10px] mb-1"/>
+ <div class="flex gap-1">
+ <select id="trade-side" class="bg-black border border-[#00ff41]/30 p-1 text-[10px] flex-1"><option>YES</option><option>NO</option></select>
+ <button onclick="submitTrade()" class="border border-[#00ff41] hover:bg-[#00ff41]/20 text-[10px] px-2">EXEC</button>
  </div>
  </div>
 
@@ -144,14 +141,12 @@
  <div class="scanline"></div>
 
  <script>
- const API = '';
  const WS_URL = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/ws';
  let ws = null;
-
- // Charts
  let edgeChart, calChart;
+
  function initCharts() {
-   edgeChart = new Chart(document.getElementById('edgeChart'), { type: 'scatter', data: {datasets:[{label:'Edges',data:[],backgroundColor:'#00ff41'}]}, options:{responsive:true, scales:{x:{title:{display:true,text:'Edge %',color:'#00ff41'},grid:{color:'#00ff4130'}},y:{title:{display:true,text:'Confidence %',color:'#00ff41'},grid:{color:'#00ff4130'}}}, plugins:{legend:{display:false}}}});
+   edgeChart = new Chart(document.getElementById('edgeChart'), { type: 'scatter', data: {datasets:[{label:'Edges',data:[],backgroundColor:'#00ff41'}]}, options:{responsive:true, scales:{x:{title:{display:true,text:'Edge %',color:'#00ff41'},grid:{color:'#00ff4130'}},y:{title:{display:true,text:'Conf %',color:'#00ff41'},grid:{color:'#00ff4130'}}}, plugins:{legend:{display:false}}}});
    calChart = new Chart(document.getElementById('calChart'), { type: 'bar', data: {labels:['Wins','Losses'],datasets:[{data:[0,0],backgroundColor:['#00ff41','#ff4141']}]}, options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{color:'#00ff4130'},ticks:{color:'#00ff41'}},y:{grid:{color:'#00ff4130'},ticks:{color:'#00ff41'}}}}});
  }
 
@@ -169,16 +164,28 @@
 
  async function fetchData() {
    try {
-     const h = await fetch('/api/health').then(r=>r.json()).catch(()=>({}));
      const r = await fetch('/api/risk-guardian').then(r=>r.json()).catch(()=>({state:{}}));
-     const p = await fetch('/api/positions').then(r=>r.json()).catch(()=>({positions:[]}));
-     const e = await fetch('/api/scan-results').then(r=>r.json()).catch(()=>({edges:[]}));
-     const cal = await fetch('/api/calibration').then(r=>r.json()).catch(()=>({}));
+     const p = await fetch('/api/bankr-positions').then(r=>r.json()).catch(()=>({positions:[]}));
+     const o = await fetch('/api/edge-opportunities').then(r=>r.json()).catch(()=>[]);
+     const c = await fetch('/api/calibration').then(r=>r.json()).catch(()=>({}));
 
-     document.getElementById('bankroll').textContent = '$' + (r.state?.dailyStartBalanceUsd || r.state?.dailyHighBalanceUsd || 1000).toFixed(2);
+     // Bankroll
+     document.getElementById('bankroll').textContent = '$' + (r.state?.dailyStartBalanceUsd || r.state?.dailyHighBalanceUsd || 156.64).toFixed(2);
+     
+     // Open positions
      const open = p.positions?.filter(x=>x.status==='open') || [];
      document.getElementById('openPos').textContent = open.length;
+     const pl = document.getElementById('positionsList');
+     if(open.length) {
+       pl.innerHTML = open.map(x => `<div class="border-b border-[#00ff41]/10 pb-1 mb-1">
+         <div class="flex justify-between"><span>${(x.marketTitle||x.market||'Unknown').slice(0,20)}</span><span class="${(x.pnlPercent||0)>=0?'text-green-400':'text-red-400'}">${(x.pnlPercent||0).toFixed(0)}%</span></div>
+         <div class="text-[10px] text-[#00ff41]/60">${x.side||'--'} $${(x.sizeUSD||0).toFixed(2)}</div>
+       </div>`).join('');
+     } else {
+       pl.innerHTML = '<div class="text-[#00ff41]/50">No open positions</div>';
+     }
 
+     // Drawdown
      const dd = r.state?.drawdownFromStartPct || 0;
      document.getElementById('drawBar').style.width = Math.min(Math.abs(dd),100) + '%';
      document.getElementById('drawBar').style.backgroundColor = dd < -15 ? '#ff4141' : '#00ff41';
@@ -189,40 +196,29 @@
        document.getElementById('alertStatus').className = 'px-2 py-1 border border-orange-400 text-orange-400 text-xs';
      }
 
-     // Positions
-     const pl = document.getElementById('positionsList');
-     if(open.length) {
-       pl.innerHTML = open.map(x => `<div class="border-b border-[#00ff41]/10 pb-1 mb-1">
-         <div class="flex justify-between"><span>${(x.marketTitle||x.marketId||'').slice(0,20)}</span><span class="${(x.pnlPercent||0)>=0?'text-green-400':'text-red-400'}">${(x.pnlPercent||0).toFixed(0)}%</span></div>
-         <div class="text-[10px] text-[#00ff41]/60">${x.action||x.side||'--'} $${x.sizeUSD||0}</div>
+     // Edge opportunities
+     const ol = document.getElementById('opportunitiesList');
+     if(o.length) {
+       ol.innerHTML = o.map((x, i) => `<div class="border border-[#00ff41]/30 p-1 cursor-pointer hover:bg-[#00ff41]/10" onclick="fillTrade('${x.id}','${(x.title||'').replace(/'/g,"'")}')">
+         <div class="flex justify-between"><span>${x.city?.toUpperCase() || '?'} ${x.dateBucket || ''}</span><span class="${x.isBestPick?'text-yellow-400':x.isFire?'text-red-400':x.isWatch?'text-orange-400':'text-[#00ff41]'}">${x.edgePct}%${x.isBestPick?' ⭐':x.isFire?' 🔥':''}</span></div>
+         <div class="text-[10px] text-[#00ff41]/60">${x.recommendedSide} | Conf: ${x.confidencePct}% | ${x.hoursToEnd}h left</div>
        </div>`).join('');
      } else {
-       pl.innerHTML = '<div class="text-[#00ff41]/50">No open positions</div>';
-     }
-
-     // Opportunities from scan
-     const ol = document.getElementById('opportunitiesList');
-     const edges = e.edges || [];
-     if(edges.length) {
-       ol.innerHTML = edges.slice(0,10).map(x => `<div class="border border-[#00ff41]/30 p-1 cursor-pointer hover:bg-[#00ff41]/10" onclick="fillTrade('${x.marketId}','${x.marketTitle||x.market}')">
-         <div class="flex justify-between"><span>${(x.marketTitle||x.market||x.marketId||'').slice(0,25)}</span><span class="text-green-400">${x.edge?.toFixed(1)||0}%</span></div>
-         <div class="text-[10px] text-[#00ff41]/60">Conf: ${Math.round((x.confidence||x.overallConfidence||0)*100)}% | ${x.marketProb?.toFixed(2)||0}</div>
-       </div>`).join('');
+       ol.innerHTML = '<div class="text-[#00ff41]/50">No opportunities found</div>';
      }
 
      // Edge chart
-     if(edges.length && edgeChart) {
-       edgeChart.data.datasets[0].data = edges.slice(0,50).map(x=>({x:x.edge,y:x.confidence}));
+     if(o.length && edgeChart) {
+       edgeChart.data.datasets[0].data = o.slice(0,20).map(x=>({x:x.edgePct,y:x.confidencePct}));
        edgeChart.update();
      }
 
      // Calibration
-     if(cal && cal.cityPerformance) {
-       const wins = cal.cityPerformance.filter(c=>c.wins).reduce((a,b)=>a+(b.wins||0),0);
-       const losses = cal.cityPerformance.reduce((a,b)=>a+(b.losses||0),0);
+     if(c && c.perCity && c.perCity.length) {
+       const wins = c.perCity.reduce((a,b)=>a+(b.wins||0),0);
+       const losses = c.perCity.reduce((a,b)=>a+(b.losses||0),0);
        if(calChart) { calChart.data.datasets[0].data = [wins,losses]; calChart.update(); }
-       const tbody = document.getElementById('calTable');
-       tbody.innerHTML = (cal.cityPerformance||[]).map(c => `<tr><td>${c.city||'--'}</td><td>${c.wins||0}</td><td>${c.losses||0}</td><td>${c.wins/(c.wins+c.losses)*100||0}%</td></tr>`).join('');
+       document.getElementById('calTable').innerHTML = c.perCity.map(city => `<tr><td>${city.city||'--'}</td><td>${city.wins||0}</td><td>${city.losses||0}</td><td>${city.wins/(city.wins+city.losses)*100||0}%</td></tr>`).join('');
      }
    } catch(e) { console.error(e); }
  }
@@ -232,12 +228,10 @@
    ws.onmessage = (e) => {
      try {
        const d = JSON.parse(e.data);
-       if(d.type === 'scan_results') { addThought('[SCAN] New market scan complete'); fetchData(); }
-       if(d.type === 'trade_executed') { addThought('[AGENT 03] Trade: ' + (d.data?.market||'executed')); }
-       if(d.type === 'risk_guardian') { addThought('[AGENT 05] Risk: ' + (d.data?.allowTrading?'PASSED':'BLOCKED')); }
-       if(d.type === 'ticker') { document.getElementById('ticker').textContent = (d.data||[]).map(t=>`${t.city}: ${t.temp_f || t.temp}°F`).join(' • ') || 'No data'; }
-       if(d.type === 'scan_results') { fetchWeatherTickers(); }
-       if(d.type === 'agent-thought') { addThought(d.data?.message || d.message || JSON.stringify(d)); }
+       if(d.type === 'scan_results') { addThought('[SCAN] Market scan complete'); fetchData(); }
+       if(d.type === 'trade_executed') { addThought('[AGENT 03] Trade executed'); }
+       if(d.type === 'risk_guardian') { addThought('[AGENT 05] Risk: ' + (d.allowTrading?'PASSED':'BLOCKED')); }
+       if(d.type === 'agent-thought') { addThought(d.data?.message || d.message || 'Agent activity'); }
      } catch(e) {}
    };
    ws.onclose = () => setTimeout(connectWS,3000);
@@ -245,31 +239,19 @@
  connectWS();
  setInterval(fetchData,5000);
  initCharts();
-
- async function fetchWeatherTickers() {
-   try {
-     const w = await fetch('https://api.open-meteo.com/v1/forecast?latitude=40.7128,47.6062,32.7767,25.7617,41.8781,33.4484,51.5074,37.5665&longitude=-74.0060,-122.3321,-96.7970,-80.1918,-87.6298,-112.0740,-0.1278,126.9780&hourly=temperature_2m&temperature_unit=fahrenheit&forecast_days=1').then(r=>r.json());
-     const cities = ['New York','Seattle','Dallas','Miami','Chicago','Atlanta','London','Seoul'];
-     const temps = w.map((x,i)=>`${cities[i]}: ${Math.round(x.hours[0].temperature_2m)}°F`).join(' • ');
-     document.getElementById('ticker').textContent = temps;
-   } catch(e) { document.getElementById('ticker').textContent = 'Weather unavailable'; }
- }
- fetchWeatherTickers();
  fetchData();
 
- function loadBankr() { addThought('[USER] Loading Bankr positions...'); ws.send(JSON.stringify({type:'load_bankr_positions'})); }
- function pauseAll() { addThought('[USER] Lockdown requested'); }
- function hardStop() { addThought('[USER] Quarantine requested'); }
- function fillTrade(id, title) { document.getElementById('trade-market').value = id; document.getElementById('trade-market').dataset.title = title; addThought('[USER] Filled trade: '+id); }
+ function loadBankr() { addThought('[USER] Loading positions...'); ws?.send(JSON.stringify({type:'load_bankr_positions'})); fetchData(); }
+ function fillTrade(id, title) { document.getElementById('trade-market').value = id; addThought('[USER] Selected: '+(title||id).slice(0,30)); }
  function submitTrade() {
    const id = document.getElementById('trade-market').value;
    const amt = document.getElementById('trade-amount').value;
    const side = document.getElementById('trade-side').value;
    if(!id) return;
-   addThought('[USER] Manual trade: '+side+' $'+amt+' '+id);
-   ws.send(JSON.stringify({type:'manual_trade',marketId:id,amount:amt,side:side.toLowerCase()}));
+   addThought('[USER] Trade: '+side+' $'+amt);
+   ws?.send(JSON.stringify({type:'manual_trade',marketId:id,amount:amt,side:side.toLowerCase()}));
  }
- document.getElementById('run-scan').onclick = () => { addThought('[USER] Scan requested'); ws.send(JSON.stringify({type:'run_scan'})); };
+ document.getElementById('run-scan').onclick = () => { addThought('[USER] Scan requested'); ws?.send(JSON.stringify({type:'run_scan'})); };
  </script>
 </body>
 </html>

@@ -947,14 +947,17 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/scan-results') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(lastScan));
   if (pathname === '/api/edge-opportunities') {
     const opportunities = (lastScan?.edges || []).map((e, i) => ({
-      id: e.marketId,
-      title: e.marketTitle || e.market,
-      recommendedSide: e.side || (Number(e.edge) > 0 ? 'YES' : 'NO'),
+      id: e.id || e.slug,
+      title: e.market || e.title || 'Unknown Market',
+      recommendedSide: e.direction?.replace('BUY ', '') || 'NO',
       edgePct: Number(e.edge) || 0,
-      confidencePct: Math.min(100, Math.round(Number(e.confidence || e.overallConfidence || 0) * 100)),
+      confidencePct: Math.min(100, Math.round(Number(e.confidence || e.overallConfidence || 0))),
       currentOdds: Number(e.marketProb || 0),
       spread: Number(e.spreadPercent || 0),
       liquidity: Number(e.liquidity || e.volume || 0),
+      city: e.city || '',
+      dateBucket: e.dateBucket || '',
+      hoursToEnd: e.hoursToEnd || 0,
       isBestPick: i === 0,
       isFire: Number(e.edge || 0) > 35,
       isWatch: Number(e.edge || 0) > 20 && Number(e.edge || 0) <= 35
