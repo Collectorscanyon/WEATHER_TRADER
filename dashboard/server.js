@@ -966,7 +966,44 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(edgeHistory.slice(-400)));
   if (pathname === '/api/ticker') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(cityTicker));
-  if (pathname === '/api/calibration') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(getCalibrationDiagnostics()));
+  if (pathname === '/api/calibration') {
+    // Read directly from training-data.json for calibration
+    let trainingData = { records: [] };
+    try { trainingData = JSON.parse(fs.readFileSync(path.join(STATE_DIR, 'training-data.json'), 'utf8')); } catch {}
+    const records = trainingData.records || [];
+    const resolved = records.filter(r => r.result === 'WIN' || r.result === 'LOSS');
+    const wins = resolved.filter(r => r.result === 'WIN').length;
+    const losses = resolved.filter(r => r.result === 'LOSS').length;
+    
+    // Group by city
+    const byCity = {};
+    for (const r of resolved) {
+      const city = r.city || 'unknown';
+      if (!byCity[city]) byCity[city] = { wins: 0, losses: 0, total: 0 };
+      if (r.result === 'WIN') byCity[city].wins++;
+      else byCity[city].losses++;
+      byCity[city].total++;
+    }
+    const perCity = Object.entries(byCity).map(([city, v]) => ({
+      city, wins: v.wins, losses: v.losses, accuracy: v.total > 0 ? Math.round(v.wins / v.total * 100) : 0, samples: v.total
+    })).sort((a,b) => b.samples - a.samples);
+    
+    // Group by source
+    const bySource = {};
+    for (const r of resolved) {
+      const src = r.forecast?.source || 'unknown';
+      if (!bySource[src]) bySource[src] = { wins: 0, losses: 0, total: 0 };
+      if (r.result === 'WIN') bySource[src].wins++;
+      else bySource[src].losses++;
+      bySource[src].total++;
+    }
+    const perSource = Object.entries(bySource).map(([source, v]) => ({
+      source, wins: v.wins, losses: v.losses, accuracy: v.total > 0 ? Math.round(v.wins / v.total * 100) : 0, samples: v.total
+    }));
+    
+    res.json({ overview: { total: resolved.length, wins, losses, accuracy: resolved.length ? Math.round(wins / resolved.length * 100) : 0 }, perCity, perSource, records: resolved.slice(0,20) });
+    return;
+  }
   if (pathname === '/api/positions') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(loadPositions()));
   if (pathname === '/api/ml-model') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mlModel));
   if (pathname === '/api/training-data') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(trainingData));

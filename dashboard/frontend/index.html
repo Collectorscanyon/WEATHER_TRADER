@@ -218,7 +218,12 @@
        const wins = c.perCity.reduce((a,b)=>a+(b.wins||0),0);
        const losses = c.perCity.reduce((a,b)=>a+(b.losses||0),0);
        if(calChart) { calChart.data.datasets[0].data = [wins,losses]; calChart.update(); }
-       document.getElementById('calTable').innerHTML = c.perCity.map(city => `<tr><td>${city.city||'--'}</td><td>${city.wins||0}</td><td>${city.losses||0}</td><td>${city.wins/(city.wins+city.losses)*100||0}%</td></tr>`).join('');
+       document.getElementById('calTotal').textContent = c.overview?.total || 0;
+       document.getElementById('calWins').textContent = c.overview?.wins || 0;
+       document.getElementById('calLosses').textContent = c.overview?.losses || 0;
+       document.getElementById('calAccuracy').textContent = (c.overview?.accuracy || 0) + '%';
+       document.getElementById('calCityTable').innerHTML = (c.perCity || []).map(x => `<tr><td>${x.city||'--'}</td><td>${x.wins||0}</td><td>${x.losses||0}</td><td class="${x.accuracy>=50?'text-green-400':'text-red-400'}">${x.accuracy||0}%</td></tr>`).join('');
+       document.getElementById('calSourceTable').innerHTML = (c.perSource || []).map(x => `<tr><td>${x.source||'--'}</td><td>${x.wins||0}</td><td>${x.losses||0}</td><td class="${x.accuracy>=50?'text-green-400':'text-red-400'}">${x.accuracy||0}%</td></tr>`).join('');
      }
    } catch(e) { console.error(e); }
  }
