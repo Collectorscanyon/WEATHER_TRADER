@@ -1,221 +1,192 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WeatherClaw Dashboard</title>
-  <link rel="stylesheet" href="style.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <style>
-    .top-ticker { background:#111; border:1px solid #2a2a2a; border-radius:8px; padding:8px 12px; margin-bottom:12px; overflow:hidden; white-space:nowrap; }
-    .ticker-track { display:inline-block; animation: ticker 28s linear infinite; color:#ddd; }
-    @keyframes ticker { from { transform: translateX(0%);} to { transform: translateX(-40%);} }
-    .control-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:10px 0; }
-    .market-card { border:1px solid #2f2f2f; border-radius:8px; padding:10px; margin-bottom:8px; cursor:pointer; }
-    .market-card:hover { border-color:#00d4ff; background:rgba(0,212,255,.08); }
-    .selected { border-color:#00d4ff; box-shadow:0 0 0 1px #00d4ff inset; }
-    .pill { padding:2px 8px; border-radius:999px; font-size:12px; }
-    .ok { background:rgba(24,180,24,.2); color:#8eff8e; }
-    .bad { background:rgba(220,60,60,.2); color:#ff9f9f; }
-  </style>
+ <meta charset="UTF-8">
+ <title>WEATHERCLAW :: NOSTROMO</title>
+ <script src="https://cdn.tailwindcss.com"></script>
+ <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+ <style>
+ @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap');
+ body { font-family: 'Share Tech Mono', monospace; background: #000; color: #00ff41; }
+ .crt { position: relative; overflow: hidden; }
+ .crt:: ''; position: absolute; top:before { content: 0; left: 0; width: 100%; height: 100%; background: repeating-linear-gradient(transparent 0px, rgba(0,255,65,0.03) 1px, transparent 2px); pointer-events: none; animation: flicker 0.15s infinite; z-index: 50; }
+ @keyframes flicker { 0%,100% {opacity:1} 50% {opacity:0.85} }
+ .scanline { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(transparent 50%, rgba(0,255,65,0.1) 50%); background-size: 100% 4px; animation: scan 4s linear infinite; z-index: 40; pointer-events: none; }
+ .glow { text-shadow: 0 0 10px #00ff41, 0 0 20px #00ff41; }
+ .border-glow { border-shadow: 0 0 10px #00ff41, inset 0 0 10px rgba(0,255,65,0.1); }
+ </style>
 </head>
-<body>
-  <div class="container">
-    <header>
-      <h1>🌧️ WeatherClaw Dashboard</h1>
-      <div class="status-bar">
-        <span id="connection-status" class="status disconnected">Disconnected</span>
-        <span id="last-update">Last update: Never</span>
-        <span id="auto-trading-indicator" class="auto-trading-status auto-trading-disabled">🤖 Auto: OFF</span>
-      </div>
-    </header>
+<body class="bg-black text-[#00ff41] overflow-hidden h-screen">
+ <div class="crt h-screen flex flex-col">
+ <!-- HEADER -->
+ <header class="border-b-2 border-[#00ff41] bg-black/80 p-4 flex items-center justify-between">
+ <div class="flex items-center gap-4">
+ <div class="w-14 h-14 border-2 border-[#00ff41] flex items-center justify-center text-2xl font-bold glow">W-Y</div>
+ <div>
+ <div class="text-xl tracking-[4px] glow">WEATHERCLAW SOVEREIGN SYSTEMS</div>
+ <div class="text-xs text-green-300 tracking-widest">AUTONOMOUS TRADING VESSEL :: WEATHERCLAW</div>
+ <div class="text-[10px] opacity-70 tracking-widest">PRINTING FREEDOM SINCE 2026</div>
+ </div>
+ </div>
+ <div class="text-right">
+ <div id="alertStatus" class="inline-flex items-center gap-2 px-4 py-1 border-2 border-[#00ff41] text-xs tracking-widest">● ALL SYSTEMS NOMINAL</div>
+ <div id="shipTime" class="text-sm mt-1">SHIP TIME --:--:-- GMT</div>
+ </div>
+ </header>
 
-    <div class="top-ticker" id="top-ticker"><span class="ticker-track">Loading city temps...</span></div>
+ <div class="flex flex-1 p-4 gap-4 overflow-hidden">
+ <!-- LEFT NAV -->
+ <div class="w-64 border-2 border-[#00ff41]/50 bg-black/80 p-4 flex flex-col">
+ <div class="text-xs tracking-widest mb-4">╔══ NAVIGATION ═══╗</div>
+ <div class="space-y-2 text-sm">
+ <div id="agent1" class="flex items-center gap-3 p-2 border border-[#00ff41]/30 hover:bg-[#00ff41]/10">● AGENT 01 — FORECAST</div>
+ <div id="agent2" class="flex items-center gap-3 p-2 border border-[#00ff41]/30 hover:bg-[#00ff41]/10">● AGENT 02 — EDGE CALC</div>
+ <div id="agent3" class="flex items-center gap-3 p-2 border border-[#00ff41]/30 hover:bg-[#00ff41]/10">● AGENT 03 — EXECUTION</div>
+ <div id="agent4" class="flex items-center gap-3 p-2 border border-[#00ff41]/30 hover:bg-[#00ff41]/10">● AGENT 04 — POSITIONS</div>
+ <div id="agent5" class="flex items-center gap-3 p-2 border border-[#00ff41]/30 hover:bg-[#00ff41]/10">● AGENT 05 — RISK GUARDIAN</div>
+ <div class="border-t border-[#00ff41]/30 my-2"></div>
+ <div id="autoStatus" class="flex items-center gap-3 p-2 border border-[#00ff41] bg-[#00ff41]/10">● AUTO MODE: ACTIVE</div>
+ </div>
+ </div>
 
-    <div class="grid">
-      <section class="card commands">
-        <h2>⚡ Controls</h2>
-        <div class="control-row">
-          <button id="run-scan" class="btn-primary">🔍 Scan Markets</button>
-          <label class="toggle-switch">
-            <input type="checkbox" id="auto-trading-toggle" />
-            <span class="slider"></span>
-          </label>
-          <span>Auto trade: edge ≥25%, confidence ≥80%, good price checks ON</span>
-        </div>
-        <div class="command-output" id="command-output"><p class="empty">Ready.</p></div>
-      </section>
+ <!-- MAIN CONTENT -->
+ <div class="flex-1 grid grid-cols-2 gap-4 overflow-auto">
+ <!-- Status Grid -->
+ <div class="border-2 border-[#00ff41]/50 bg-black/80 p-4">
+ <div class="text-xs tracking-widest mb-4">╔══ STATUS GRID ═════╗</div>
+ <div class="grid grid-cols-2 gap-4 text-sm">
+ <div><div class="text-[#00ff41]/60">BANKROLL</div><div id="bankroll" class="text-xl glow">$1,000.00</div></div>
+ <div><div class="text-[#00ff41]/60">TODAY P&L</div><div id="dailyPnl" class="text-xl glow">$0.00</div></div>
+ <div><div class="text-[#00ff41]/60">WIN RATE</div><div id="winRate" class="text-xl glow">50%</div></div>
+ <div><div class="text-[#00ff41]/60">OPEN POS</div><div id="openPos" class="text-xl glow">0</div></div>
+ </div>
+ </div>
 
-      <section class="card edge-chart">
-        <h2>Edge Detection History</h2>
-        <canvas id="edgeChart"></canvas>
-      </section>
+ <!-- Resource Monitor -->
+ <div class="border-2 border-[#00ff41]/50 bg-black/80 p-4">
+ <div class="text-xs tracking-widest mb-4">╔══ RESOURCE MONITOR ═╗</div>
+ <div class="space-y-3 text-sm">
+ <div><div class="flex justify-between"><span>SCAN HEALTH</span><span id="scanHealth">100%</span></div><div class="h-2 border border-[#00ff41]/30"><div id="scanBar" class="h-full bg-[#00ff41]" style="width:100%"></div></div></div>
+ <div><div class="flex justify-between"><span>DRAWDOWN</span><span id="drawdown">0%</span></div><div class="h-2 border border-[#00ff41]/30"><div id="drawBar" class="h-full bg-[#00ff41]" style="width:0%"></div></div>
+ <div><div class="flex justify-between"><span>RISK GUARDIAN</span><span id="riskStatus">ACTIVE</span></div><div class="h-2 border border-[#00ff41]/30"><div id="riskBar" class="h-full bg-[#00ff41]" style="width:100%"></div></div></div>
+ </div>
+ </div>
 
-      <section class="card scan-results">
-        <h2>📊 Temperature Markets (>12h)</h2>
-        <div id="scan-summary" class="summary"></div>
-        <div class="scan-results-container" id="scan-results-list"><p class="empty">Run scan to load opportunities.</p></div>
-      </section>
+ <!-- Sensor Array - Positions -->
+ <div class="border-2 border-[#00ff41]/50 bg-black/80 p-4 col-span-2">
+ <div class="text-xs tracking-widest mb-4">╔══ SENSOR ARRAY — POSITIONS ════════════════╗</div>
+ <div id="positionsTable" class="text-xs font-mono">
+ <div class="grid grid-cols-5 border-b border-[#00ff41]/30 pb-1 mb-1">
+ <div>CITY</div><div>SIDE</div><div>SIZE</div><div>P&L</div><div>STATUS</div>
+ </div>
+ <div id="positionsList" class="text-[#00ff41]/70">NO POSITIONS DETECTED</div>
+ </div>
+ </div>
 
-      <section class="card manual">
-        <h2>✋ Manual Trade (auto-populates on market click)</h2>
-        <div class="manual-controls">
-          <div class="input-group"><label>Market ID:</label><input id="manual-market-id" type="text" /></div>
-          <div class="input-group"><label>Market Title:</label><input id="manual-market-title" type="text" /></div>
-          <div class="input-group"><label>Outcome:</label><select id="manual-outcome"><option value="yes">Yes</option><option value="no">No</option></select></div>
-          <div class="input-group"><label>Amount (USD):</label><input id="manual-amount" type="number" min="1" max="10" value="10" /></div>
-          <div class="input-group"><label>Rationale:</label><input id="manual-edge" type="text" readonly /></div>
-          <button id="execute-trade" class="btn-primary">Execute via Bankr</button>
-        </div>
-      </section>
+ <!-- Emergency Protocols -->
+ <div class="border-2 border-red-500/50 bg-black/80 p-4">
+ <div class="text-xs tracking-widest mb-4 text-red-500">╔══ EMERGENCY PROTOCOLS ════════╗</div>
+ <div class="space-y-2 text-sm">
+ <button onclick="toggleAuto()" class="w-full border border-[#00ff41] p-2 hover:bg-[#00ff41]/20">◉ TOGGLE AUTO MODE</button>
+ <button onclick="pauseAll()" class="w-full border border-orange-400 text-orange-400 p-2 hover:bg-orange-400/20">◉ INITIATE LOCKDOWN</button>
+ <button onclick="hardStop()" class="w-full border border-red-500 text-red-500 p-2 hover:bg-red-500/20">◉ QUARANTINE (-15%)</button>
+ </div>
+ </div>
 
-      <section class="card positions">
-        <h2>📊 Current Positions</h2>
-        <div id="positions-table"><table><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Exit</th><th>PnL%</th><th>Edge</th><th>Status</th><th>Verify</th></tr></thead><tbody id="positions-body"><tr><td colspan="9" class="empty">No open positions</td></tr></tbody></table></div>
-      </section>
+ <!-- Mother Interface - Agent Thoughts -->
+ <div class="border-2 border-[#00ff41]/50 bg-black/80 p-4">
+ <div class="text-xs tracking-widest mb-4">╔══ WEATHERCLAW CORE THINKING ════╗</div>
+ <div id="agentThoughts" class="text-xs font-mono h-32 overflow-y-auto text-[#00ff41]/80">
+ <div class="mb-2">[SYSTEM] WeatherClaw initialized</div>
+ <div class="mb-2">[SYSTEM] Connecting to agent mesh...</div>
+ </div>
+ </div>
+ </div>
+ </div>
+ </div>
+ <div class="scanline"></div>
 
-      <section class="card logs">
-        <h2>📝 Live Rationale Logs</h2>
-        <div id="log-container" class="log-container"><p class="empty">Waiting...</p></div>
-      </section>
-    </div>
-  </div>
+ <script>
+ const API = '';
+ const WS_URL = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/ws';
+ let ws = null;
 
-<script>
-const ws = new WebSocket(`ws://${window.location.host}`);
-let edgeChart; let scanResults = [];
+ function addThought(msg) {
+   const d = document.getElementById('agentThoughts');
+   const ts = new Date().toISOString().slice(11,19);
+   d.innerHTML = `<div class="mb-1">[${ts}] ${msg}</div>` + d.innerHTML;
+   if (d.children.length > 20) d.removeChild(d.lastChild);
+ }
 
-function initChart() {
-  const ctx = document.getElementById('edgeChart').getContext('2d');
-  edgeChart = new Chart(ctx, {
-    type: 'line',
-    data: { labels: [], datasets: [
-      { label:'Top Edge %', data:[], borderColor:'#00d4ff', yAxisID:'y' },
-      { label:'Top Confidence %', data:[], borderColor:'#ff8a00', yAxisID:'y' },
-      { label:'Qualified Count', data:[], borderColor:'#6bff6b', yAxisID:'y1' }
-    ]},
-    options: { responsive:true, scales:{ y:{ beginAtZero:true, max:100 }, y1:{ beginAtZero:true, position:'right', grid:{ drawOnChartArea:false } } } }
-  });
-}
+ function updateTime() {
+   document.getElementById('shipTime').textContent = 'SHIP TIME ' + new Date().toISOString().slice(11,19) + ' GMT';
+ }
+ setInterval(updateTime,1000); updateTime();
 
-function updateChart(points) {
-  if (!points || !edgeChart) return;
-  edgeChart.data.labels = points.map(p => new Date(p.timestamp).toLocaleTimeString());
-  edgeChart.data.datasets[0].data = points.map(p => p.topEdge || 0);
-  edgeChart.data.datasets[1].data = points.map(p => p.topConfidence || 0);
-  edgeChart.data.datasets[2].data = points.map(p => p.qualifyingCount || 0);
-  edgeChart.update();
-}
+ async function fetchData() {
+   try {
+     const h = await fetch('/api/health').then(r=>r.json()).catch(()=>({}));
+     const r = await fetch('/api/risk-guardian').then(r=>r.json()).catch(()=>({state:{}}));
+     const p = await fetch('/api/positions').then(r=>r.json()).catch(()=>({positions:[]}));
 
-function updateTicker(data) {
-  if (!data || !data.length) return;
-  const txt = data.map(x => `${x.city.toUpperCase()}: ${x.f}°F / ${x.c}°C`).join('  •  ');
-  document.getElementById('top-ticker').innerHTML = `<span class="ticker-track">${txt}  •  ${txt}</span>`;
-}
+     document.getElementById('bankroll').textContent = '$' + (r.state?.dailyHighBalanceUsd || 1000).toFixed(2);
+     document.getElementById('openPos').textContent = p.positions?.filter(x=>x.status==='open').length || 0;
+     
+     const dd = r.state?.drawdownFromStartPct || 0;
+     document.getElementById('drawdown').textContent = dd.toFixed(1) + '%';
+     document.getElementById('drawBar').style.width = Math.min(Math.abs(dd),100) + '%';
+     document.getElementById('drawBar').style.backgroundColor = dd < -15 ? '#ff0000' : '#00ff41';
 
-function updateScan(data) {
-  const edges = data.edges || [];
-  scanResults = edges;
-  document.getElementById('scan-summary').textContent = `Markets: ${data.summary?.totalMarkets || 0} | Qualified: ${data.summary?.qualifyingEdges || 0} | Buckets: ${JSON.stringify(data.summary?.dateBuckets || {})}`;
-  const list = document.getElementById('scan-results-list');
-  if (!edges.length) { list.innerHTML = '<p class="empty">No qualified opportunities.</p>'; return; }
-  list.innerHTML = edges.map((e, i) => `
-    <div class="market-card" onclick="selectMarket(${i})" id="m-${i}">
-      <div><b>${e.market}</b></div>
-      <div>Edge: <b>${e.edge}%</b> | Confidence: <b>${e.overallConfidence || e.confidence}%</b> | Hours: ${e.hoursToEnd}h</div>
-      <div>Spread: ${e.spreadPercent}% | Slippage: ${e.slippageEstimatePercent}% | Vol/Liq: $${e.volume}/$${e.liquidity}</div>
-      <div><span class="pill ${e.goodPrice ? 'ok' : 'bad'}">${e.goodPrice ? 'GOOD PRICE' : 'PRICE BLOCKED'}</span> ${e.direction}</div>
-    </div>`).join('');
-}
+     if (r.state?.pausedUntil) {
+       document.getElementById('riskStatus').textContent = 'PAUSED';
+       document.getElementById('riskBar').style.width = '20%';
+       document.getElementById('riskBar').style.backgroundColor = '#ff6600';
+       document.getElementById('alertStatus').textContent = '● RISK PAUSED';
+       document.getElementById('alertStatus').className = 'inline-flex items-center gap-2 px-4 py-1 border-2 border-orange-400 text-orange-400 text-xs tracking-widest';
+     } else {
+       document.getElementById('riskStatus').textContent = 'ACTIVE';
+       document.getElementById('riskBar').style.width = '100%';
+       document.getElementById('alertStatus').textContent = '● ALL SYSTEMS NOMINAL';
+     }
 
-window.selectMarket = function(i) {
-  const m = scanResults[i]; if (!m) return;
-  document.querySelectorAll('.market-card').forEach(x => x.classList.remove('selected'));
-  const el = document.getElementById(`m-${i}`); if (el) el.classList.add('selected');
-  document.getElementById('manual-market-id').value = m.id;
-  document.getElementById('manual-market-title').value = m.market;
-  document.getElementById('manual-outcome').value = m.direction.includes('YES') ? 'yes' : 'no';
-  document.getElementById('manual-amount').value = Math.min(10, m.recommendedSize || 10);
-  document.getElementById('manual-edge').value = `Edge ${m.edge}% | Conf ${m.overallConfidence || m.confidence}% | GoodPrice=${m.goodPrice}`;
-};
+     const pl = document.getElementById('positionsList');
+     const open = p.positions?.filter(x=>x.status==='open') || [];
+     if (open.length) {
+       pl.innerHTML = open.map(x => `
+         <div class="grid grid-cols-5 py-1 border-b border-[#00ff41]/10">
+           <div>${(x.marketTitle||x.marketId||'').slice(0,12)}</div>
+           <div>${x.action||x.side||'--'}</div>
+           <div>$${x.sizeUSD||0}</div>
+           <div class="${(x.pnlPercent||0)>=0?'text-green-400':'text-red-400'}">${(x.pnlPercent||0).toFixed(1)}%</div>
+           <div>${x.status}</div>
+         </div>
+       `).join('');
+     } else {
+       pl.innerHTML = '<div class="text-[#00ff41]/50">NO ACTIVE POSITIONS</div>';
+     }
+   } catch(e) { console.error(e); }
+ }
 
-function updateLogs(lines){
-  const el = document.getElementById('log-container');
-  el.innerHTML = (lines||[]).slice(-80).map(l => `<div class="log-line">${l}</div>`).join('');
-  el.scrollTop = el.scrollHeight;
-}
+ function connectWS() {
+   ws = new WebSocket(WS_URL);
+   ws.onmessage = (e) => {
+     try {
+       const d = JSON.parse(e.data);
+       if (d.type === 'scan_results') addThought('[AGENTS] New market scan complete');
+       if (d.type === 'trade_executed') addThought('[AGENT 03] Trade executed: ' + d.data?.market);
+       if (d.type === 'risk_guardian') addThought('[AGENT 05] Risk check: ' + (d.allowTrading?'PASSED':'BLOCKED'));
+       if (d.type === 'positions') fetchData();
+     } catch(e) {}
+   };
+   ws.onclose = () => setTimeout(connectWS,3000);
+ }
+ connectWS();
+ setInterval(fetchData,5000);
+ fetchData();
 
-function updatePositions(data){
-  const body = document.getElementById('positions-body');
-  const rows = (data.positions || []).map(p => {
-    const entry = p.entryYesProb!=null ? `${(Number(p.entryYesProb)*100).toFixed(1)}% YES` : '-';
-    const exit = p.exitPriceYesProb!=null ? `${(Number(p.exitPriceYesProb)*100).toFixed(1)}% YES` : '-';
-    const pnl = p.pnlPercent!=null ? `${Number(p.pnlPercent).toFixed(1)}%` : '-';
-    const verify = p.verificationStatus || (String(p.status||'').includes('verified') ? 'verified' : '-');
-    return `<tr><td>${(p.marketTitle||p.marketId||'').slice(0,36)}</td><td>${p.action||p.side||'-'}</td><td>$${p.sizeUSD||p.size||0}</td><td>${entry}</td><td>${exit}</td><td>${pnl}</td><td>${p.edgePercent||p.edge||0}%</td><td>${p.status||'-'}</td><td>${verify}</td></tr>`;
-  }).join('');
-  body.innerHTML = rows || '<tr><td colspan="9" class="empty">No open positions</td></tr>';
-}
-
-function setAuto(enabled){
-  const ind = document.getElementById('auto-trading-indicator');
-  document.getElementById('auto-trading-toggle').checked = enabled;
-  ind.textContent = `🤖 Auto: ${enabled ? 'ON' : 'OFF'}`;
-  ind.className = `auto-trading-status ${enabled ? 'auto-trading-enabled' : 'auto-trading-disabled'}`;
-}
-
-ws.onopen = () => {
-  document.getElementById('connection-status').textContent = 'Connected';
-  document.getElementById('connection-status').className = 'status connected';
-};
-ws.onclose = () => {
-  document.getElementById('connection-status').textContent = 'Disconnected';
-  document.getElementById('connection-status').className = 'status disconnected';
-};
-
-ws.onmessage = (event) => {
-  const msg = JSON.parse(event.data);
-  document.getElementById('last-update').textContent = `Last update: ${new Date().toLocaleTimeString()}`;
-  if (msg.type === 'scan_results') updateScan(msg.data || {});
-  if (msg.type === 'edges') updateChart(msg.data || []);
-  if (msg.type === 'log') updateLogs(msg.data || []);
-  if (msg.type === 'ticker') updateTicker(msg.data || []);
-  if (msg.type === 'positions') updatePositions(msg.data || {});
-  if (msg.type === 'auto_trading_status') setAuto(!!msg.data.enabled);
-  if (msg.type === 'trade_result') document.getElementById('command-output').innerHTML = `<pre>${msg.data.success ? '✅ Trade sent to Bankr' : '❌ Trade failed: ' + msg.data.error}</pre>`;
-  if (msg.type === 'bankr_status') {
-    const d = msg.data || {};
-    const line = `[${new Date().toLocaleTimeString()}] ${d.message || d.status || d.phase || 'Bankr update'}${d.jobId ? ` (job ${d.jobId})` : ''}`;
-    const el = document.getElementById('command-output');
-    const prev = el.innerText || '';
-    el.innerHTML = `<pre>${(prev ? prev + '\n' : '') + line}</pre>`;
-  }
-  if (msg.type === 'command_result') document.getElementById('command-output').innerHTML = `<pre>${msg.data.success ? '✅ Scan complete' : '❌ ' + msg.data.error}</pre>`;
-};
-
-document.getElementById('run-scan').addEventListener('click', ()=>{
-  document.getElementById('command-output').innerHTML = '<p class="loading">Scanning...</p>';
-  ws.send(JSON.stringify({ type:'run_scan' }));
-});
-
-document.getElementById('auto-trading-toggle').addEventListener('change', (e)=>{
-  ws.send(JSON.stringify({ type:'toggle_auto_trading', data:{ enabled:e.target.checked } }));
-});
-
-document.getElementById('execute-trade').addEventListener('click', ()=>{
-  ws.send(JSON.stringify({
-    type: 'manual_trade',
-    data: {
-      marketId: document.getElementById('manual-market-id').value,
-      marketTitle: document.getElementById('manual-market-title').value,
-      outcome: document.getElementById('manual-outcome').value,
-      amount: Number(document.getElementById('manual-amount').value || 5)
-    }
-  }));
-  document.getElementById('command-output').innerHTML = '<p class="loading">Submitting trade...</p>';
-});
-
-initChart();
-</script>
+ function toggleAuto() { addThought('[USER] Toggle auto requested'); }
+ function pauseAll() { addThought('[USER] Lockdown requested'); }
+ function hardStop() { addThought('[USER] Quarantine requested'); }
+ </script>
 </body>
 </html>
