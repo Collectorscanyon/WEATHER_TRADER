@@ -945,6 +945,22 @@ const server = http.createServer((req, res) => {
   if (pathname === '/manifest.json') return writeStatic(req, res, path.join(FRONTEND_DIR, 'manifest.json'), 'application/json');
   if (pathname === '/sw.js') return writeStatic(req, res, path.join(FRONTEND_DIR, 'sw.js'), 'application/javascript');
   if (pathname === '/api/scan-results') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(lastScan));
+  if (pathname === '/api/edge-opportunities') {
+    const opportunities = (lastScan?.edges || []).map((e, i) => ({
+      id: e.marketId,
+      title: e.marketTitle || e.market,
+      recommendedSide: e.side || (Number(e.edge) > 0 ? 'YES' : 'NO'),
+      edgePct: Number(e.edge) || 0,
+      confidencePct: Number(e.confidence || e.overallConfidence || 0) * 100,
+      currentOdds: Number(e.marketProb || 0),
+      spread: Number(e.spreadPercent || 0),
+      liquidity: Number(e.liquidity || e.volume || 0),
+      isBestPick: i === 0,
+      isFire: Number(e.edge || 0) > 35,
+      isWatch: Number(e.edge || 0) > 20 && Number(e.edge || 0) <= 35
+    }));
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(opportunities));
+  }
   if (pathname === '/api/history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(edgeHistory.slice(-400)));
   if (pathname === '/api/ticker') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(cityTicker));
   if (pathname === '/api/calibration') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(getCalibrationDiagnostics()));
