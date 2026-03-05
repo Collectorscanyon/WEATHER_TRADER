@@ -951,7 +951,7 @@ const server = http.createServer((req, res) => {
       title: e.marketTitle || e.market,
       recommendedSide: e.side || (Number(e.edge) > 0 ? 'YES' : 'NO'),
       edgePct: Number(e.edge) || 0,
-      confidencePct: Number(e.confidence || e.overallConfidence || 0) * 100,
+      confidencePct: Math.min(100, Math.round(Number(e.confidence || e.overallConfidence || 0) * 100)),
       currentOdds: Number(e.marketProb || 0),
       spread: Number(e.spreadPercent || 0),
       liquidity: Number(e.liquidity || e.volume || 0),
