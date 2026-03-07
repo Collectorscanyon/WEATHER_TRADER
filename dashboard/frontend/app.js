@@ -210,6 +210,7 @@ function renderOpportunities(rows){
   list.innerHTML=rows.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
     <div class="flex items-start justify-between gap-2">
       <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
+        ${m.marketClass ? `<div class="text-xs ${m.tradeEligible ? 'text-green-400' : 'text-amber-400'}">📋 ${m.marketClass}${m.tradeEligible ? ' ✅' : ' ⏸️'}${m.excludedReason ? ' - ' + m.excludedReason.slice(0,30) + '...' : ''}</div>` : ''}
       <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
     </div>
     <div class="text-xs text-amber-300 font-semibold">${badgeFor(Number(m.edge||0), i)}</div>
