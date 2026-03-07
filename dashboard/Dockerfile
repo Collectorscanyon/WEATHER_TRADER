@@ -8,8 +8,7 @@ RUN npm install
 COPY dashboard/ ./
 COPY quick-edge.js ./
 COPY src/ ./src/
-COPY scripts/ ./scripts/
-COPY state/ ./state/
+COPY scripts/ ./
 
 EXPOSE 10000
 
