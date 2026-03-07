@@ -299,9 +299,12 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       threshold = parseInt(singleMatch[1], 10);
     }
 
+    // For global temperature markets, use London as representative
+    const effectiveCity = isGlobalTemp ? 'london' : city;
+    
     allMarkets.push({
       id: market.id,
-      city,
+      city: effectiveCity,
       question: market.question,
       threshold,
       type,
