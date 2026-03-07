@@ -128,6 +128,68 @@ function updateBankrPositions(data){
   renderPositionCards(getFilteredPositions());
 }
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
+
+// Governance status
+let recentDecisions = [];
+function updateGovernanceStatus(data) {
+  const mode = document.getElementById('gov-mode');
+  const dryrun = document.getElementById('gov-dryrun-badge');
+  const count = document.getElementById('gov-decision-count');
+  if (mode) mode.textContent = data.canonicalExecutor || 'dashboard';
+  if (dryrun) {
+    if (data.dryRunMode) {
+      dryrun.textContent = 'DRY-RUN';
+      dryrun.className = 'px-2 py-0.5 rounded text-xs bg-yellow-600/20 text-yellow-400 border border-yellow-600/30';
+    } else {
+      dryrun.textContent = 'LIVE';
+      dryrun.className = 'px-2 py-0.5 rounded text-xs bg-red-600/20 text-red-400 border border-red-600/30';
+    }
+  }
+  if (count) count.textContent = 'Decisions: ' + (data.decisionCount || 0);
+}
+
+// Decision feed
+function updateDecisionFeed(data) {
+  recentDecisions.unshift({
+    decisionId: data.decisionId,
+    status: data.status,
+    marketId: data.marketId,
+    side: data.side,
+    source: data.source,
+    timestamp: data.timestamp
+  });
+  // Keep only last 20
+  recentDecisions = recentDecisions.slice(0, 20);
+  updateDecisionFeedUI();
+}
+
+function updateDecisionFeedUI() {
+  const container = document.getElementById('decision-feed');
+  if (!container) return;
+  container.innerHTML = recentDecisions.slice(0, 10).map(d => {
+    const statusColor = d.status.includes('BLOCKED') || d.status.includes('FAILED') ? 'text-red-400' : 
+                       d.status.includes('COMMITTED') || d.status.includes('CONFIRMED') ? 'text-green-400' : 'text-yellow-400';
+    return '<div class="text-xs border-b border-slate-700 py-1">' +
+      '<span class="' + statusColor + '">[' + d.status + ']</span> ' +
+      (d.marketId || 'unknown') + ' ' + (d.side || '') +
+      ' <span class="text-slate-500">' + (d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : '') + '</span>' +
+    '</div>';
+  }).join('');
+}
+
+// Poll governance status every 30 seconds
+setInterval(async () => {
+  try {
+    const res = await fetch('/api/governance');
+    const data = await res.json();
+    updateGovernanceStatus(data);
+  } catch (e) {
+    console.error('Governance status error:', e);
+  }
+}, 30000);
+
+// Initial fetch
+fetch('/api/governance').then(r => r.json()).then(updateGovernanceStatus).catch(() => {});
 function updateTicker(data){
   const txt=(data||[]).map(x=>`${x.city}: ${x.f}°F`).join(' • ') || 'Waiting for ticker…';
   document.getElementById('ticker').innerHTML=`<div class="ticker-track"><span class="ticker-item">${txt}</span><span class="ticker-item">${txt}</span></div>`;
@@ -258,6 +320,7 @@ ws.onmessage=(ev)=>{
   }
   if(msg.type==='log') updateLogs(msg.data);
   if(msg.type==='ticker') updateTicker(msg.data);
+  if(msg.type==='decision') updateDecisionFeed(msg.data);
   if(msg.type==='scan_results') updateScanList(msg.data);
   if(msg.type==='command_result') {
     if (msg.data?.scope === 'load_bankr_positions') {

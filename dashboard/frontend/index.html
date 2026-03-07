@@ -21,6 +21,11 @@
       <div>
         <h1 class="text-xl sm:text-2xl font-bold">🌦️ WeatherClaw Elite</h1>
         <p id="last-update" class="text-xs text-slate-400">Waiting for data…</p>
+        <div id="governance-status" class="text-xs flex flex-wrap gap-2">
+          <span class="px-2 py-0.5 rounded bg-slate-700 text-slate-300">⚙️ <span id="gov-mode">--</span></span>
+          <span class="px-2 py-0.5 rounded text-xs" id="gov-dryrun-badge"></span>
+          <span class="px-2 py-0.5 rounded text-xs" id="gov-decision-count">Decisions: --</span>
+        </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <button id="run-scan" class="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-sm font-semibold inline-flex items-center gap-2">
@@ -110,6 +115,9 @@
       <div class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
         <h2 class="font-semibold mb-2">Rationale / Alerts</h2>
         <div id="log-container" class="text-xs text-slate-300 space-y-1 max-h-56 overflow-auto"></div>
+        <div id="decision-feed" class="text-xs text-slate-300 space-y-1 max-h-32 overflow-auto mt-2 border-t border-slate-700 pt-2">
+          <div class="text-xs text-slate-500">Decision feed will appear here...</div>
+        </div>
       </div>
     </section>
 
