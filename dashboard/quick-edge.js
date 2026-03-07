@@ -320,7 +320,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     console.log('🔎 Debug weather candidates (top 10):');
     debugCandidates.slice(0, 10).forEach((c, i) => {
       console.log(`${i + 1}. ${c.question}`);
-      console.log(`   hasTemp=${c.hasTemp} isHighMax=${c.isHighMax} hasNumber=${c.hasNumber} hasFocusCity=${c.hasFocusCity} hours=${c.hoursToEnd}`);
+      if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   hasTemp=${c.hasTemp} isHighMax=${c.isHighMax} hasNumber=${c.hasNumber} hasFocusCity=${c.hasFocusCity} hours=${c.hoursToEnd}`);
     });
   }
 
@@ -596,11 +596,11 @@ async function fetchEnsembleForecast(city, date) {
   
   // Fetch all sources in parallel
   const [ecmwf, openMeteo, noaa, xweather, wttr] = await Promise.all([
-    fetchECMWF(lat, lon, city, date).catch(e => { console.log('ECMWF error:', e.message); return null; }),
-    fetchOpenMeteo(lat, lon, date).catch(e => { console.log('Open-Meteo error:', e.message); return null; }),
-    fetchNOAA(city, date).catch(e => { console.log('NOAA error:', e.message); return null; }),
-    fetchXweather(city, date, lat, lon).catch(e => { console.log('Xweather error:', e.message); return null; }),
-    fetchWttrIn(city).catch(e => { console.log('wttr.in error:', e.message); return null; })
+    fetchECMWF(lat, lon, city, date),
+    fetchOpenMeteo(lat, lon, date),
+    fetchNOAA(city, date),
+    fetchXweather(city, date, lat, lon),
+    fetchWttrIn(city)
   ]);
 
   if (ecmwf) {
@@ -648,16 +648,16 @@ async function fetchEnsembleForecast(city, date) {
   }
   
   // Report source contributions for debugging
-  console.log('=== ENSEMBLE SOURCE REPORT ===');
-  console.log('City:', city, 'Date:', date);
+  if (process.env.ENSEMBLE_DEBUG === 'true') console.error('=== ENSEMBLE SOURCE REPORT ===');
+  if (process.env.ENSEMBLE_DEBUG === 'true') console.error('City:', city, 'Date:', date);
   for (const [name, data] of [['ECMWF', ecmwf], ['Open-Meteo', openMeteo], ['NOAA', noaa], ['Xweather', xweather], ['wttr.in', wttr]]) {
     if (data) {
-      console.log(`  ${name}: ✓ avgTemp=${data.avgTemp?.toFixed(1)}°C`);
+      if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${name}: ✓ avgTemp=${data.avgTemp?.toFixed(1)}°C`);
     } else {
-      console.log(`  ${name}: ✗ (no data)`);
+      if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${name}: ✗ (no data)`);
     }
   }
-  console.log('===========================');
+  if (process.env.ENSEMBLE_DEBUG === 'true') console.error('===========================');
   
   // Calculate weighted ensemble
   const totalWeight = sources.reduce((sum, s) => sum + s.weight, 0);
@@ -1006,13 +1006,13 @@ async function scan() {
     }, {});
 
     console.log(`📊 RESULTS SUMMARY:`);
-    console.log(`   Markets scanned: ${markets.length}`);
-    console.log(`   Scored: ${edges.length}`);
-    console.log(`   Tier A (AUTO 25/80+price): ${tierA.length}`);
-    console.log(`   Tier B (LEADS 15/70): ${tierB.length}`);
-    console.log(`   Tier C (watchlist): ${tierC.length}`);
-    console.log(`   Skipped: ${skipped.length}`);
-    console.log(`   Date buckets: ${Object.entries(buckets).map(([d, c]) => `${d} (${c})`).join(', ') || 'none'}\n`);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   Markets scanned: ${markets.length}`);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   Scored: ${edges.length}`);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   Tier A (AUTO 25/80+price): ${tierA.length}`);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   Tier B (LEADS 15/70): ${tierB.length}`);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   Tier C (watchlist): ${tierC.length}`);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   Skipped: ${skipped.length}`);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   Date buckets: ${Object.entries(buckets).map(([d, c]) => `${d} (${c})`).join(', ') || 'none'}\n`);
     
     if (tierA.length === 0 && tierB.length === 0) {
       console.log('❌ No Tier A/B opportunities this scan\n');
@@ -1021,7 +1021,7 @@ async function scan() {
         console.log('📊 All markets scanned:');
         edges.forEach(e => {
           const confEmoji = e.confidence >= 80 ? '✅' : e.confidence >= 65 ? '⚠️' : '❌';
-          console.log(`   ${e.edge}% edge | ${confEmoji} ${e.confidence}% conf | ${e.market} (${e.sources})`);
+          if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   ${e.edge}% edge | ${confEmoji} ${e.confidence}% conf | ${e.market} (${e.sources})`);
         });
       }
       console.log('');
@@ -1037,18 +1037,18 @@ async function scan() {
         const confEmoji = e.confidence >= 80 ? '✅' : '⚠️';
         
         console.log(`${fire} #${i+1}: ${e.edge}% EDGE${mlBadge}`);
-        console.log(`   📊 Confidence: ${confEmoji} ${e.confidence}% (${e.confidenceRating})`);
-        console.log(`   📈 Model Spread: ±${e.modelSpread}°C`);
-        console.log(`   🎯 Market: ${e.market}`);
-        console.log(`   📡 Sources: ${e.sources}`);
-        console.log(`   🌡️  Forecast: ${e.forecast}°C (${(e.forecast * 9/5 + 32).toFixed(1)}°F)`);
-        console.log(`   💰 Market Odds: ${e.marketProb}%`);
-        console.log(`   📍 Action: ${e.direction}`);
-        console.log(`   💵 Volume: $${e.volume}`);
-        console.log(`   📐 Size: $${e.recommendedSize}`);
-        console.log(`   ⏰ Hours to end: ${e.hoursToEnd}h`);
-        console.log(`   🔗 https://polymarket.com/market/${e.slug}`);
-        console.log(`   🆔 ${e.id}\n`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   📊 Confidence: ${confEmoji} ${e.confidence}% (${e.confidenceRating})`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   📈 Model Spread: ±${e.modelSpread}°C`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   🎯 Market: ${e.market}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   📡 Sources: ${e.sources}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   🌡️  Forecast: ${e.forecast}°C (${(e.forecast * 9/5 + 32).toFixed(1)}°F)`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   💰 Market Odds: ${e.marketProb}%`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   📍 Action: ${e.direction}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   💵 Volume: $${e.volume}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   📐 Size: $${e.recommendedSize}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   ⏰ Hours to end: ${e.hoursToEnd}h`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   🔗 https://polymarket.com/market/${e.slug}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   🆔 ${e.id}\n`);
       });
     }
     
@@ -1057,7 +1057,7 @@ async function scan() {
       console.log(`⚠️  TIER B LEADS (≥15% edge, ≥70% confidence):\n`);
       
       tierB.slice(0, 8).forEach((e) => {
-        console.log(`   ${e.edge}% | ${e.confidence}% | EV ${e.evScore} | ${e.market}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   ${e.edge}% | ${e.confidence}% | EV ${e.evScore} | ${e.market}`);
       });
       console.log('');
     }
@@ -1065,7 +1065,7 @@ async function scan() {
     if (tierC.length > 0) {
       console.log(`🧭 TIER C WATCHLIST (top 5 by EV):`);
       tierC.slice(0, 5).forEach((e) => {
-        console.log(`   EV ${e.evScore} | ${e.edge}% | ${e.confidence}% | ${e.market}`);
+        if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`   EV ${e.evScore} | ${e.edge}% | ${e.confidence}% | ${e.market}`);
       });
       console.log('');
     }
