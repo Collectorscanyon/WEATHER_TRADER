@@ -197,7 +197,17 @@ function updateTicker(data){
 
 function renderOpportunities(rows){
   const list=document.getElementById('scan-list');
-  if(!rows.length){ list.innerHTML='<div class="text-slate-400 text-sm">No opportunities yet.</div>'; return; }
+  
+  // Also get watchlist edges for split display
+  const scan = window.lastScanData;
+  const allEdges = (scan?.allEdges||scan?.edges||[]);
+  const actionableEdges = rows; // Already filtered to actionable
+  const watchlistEdges = allEdges.filter(e => e.tradeEligible === false);
+  
+  if(!actionableEdges.length && !watchlistEdges.length){ 
+    list.innerHTML='<div class="text-slate-400 text-sm">No opportunities yet.</div>'; 
+    return; 
+  }
 
   const badgeFor=(edge,i)=>{
     if(i===0) return '⭐ Best Pick';
@@ -207,10 +217,14 @@ function renderOpportunities(rows){
     return '🧊 Watch';
   };
 
-  list.innerHTML=rows.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
+  let html = '';
+  
+  // Section 1: Actionable Weather Opportunities
+  if (actionableEdges.length > 0) {
+    html += '<h2 class="text-lg font-bold text-green-400 mb-3">🌡️ Actionable Weather Opportunities</h2>';
+    html += '<div class="grid gap-3 mb-6">' + actionableEdges.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-green-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
     <div class="flex items-start justify-between gap-2">
       <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
-        ${m.marketClass ? `<div class="text-xs ${m.tradeEligible ? 'text-green-400' : 'text-amber-400'}">📋 ${m.marketClass}${m.tradeEligible ? ' ✅' : ' ⏸️'}${m.excludedReason ? ' - ' + m.excludedReason.slice(0,30) + '...' : ''}</div>` : ''}
       <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
     </div>
     <div class="text-xs text-amber-300 font-semibold">${badgeFor(Number(m.edge||0), i)}</div>
@@ -222,7 +236,27 @@ function renderOpportunities(rows){
       <div><span class="text-slate-400">Spread:</span> ${m.spreadPercent??'-'}%</div>
       <div><span class="text-slate-400">Liquidity:</span> ${m.liquidity??m.volume??'-'}</div>
     </div>
-  </article>`).join('');
+  </article>`).join('') + '</div>';
+  }
+  
+  // Section 2: Watchlist / Excluded Climate Markets
+  if (watchlistEdges.length > 0) {
+    html += '<h2 class="text-lg font-bold text-amber-400 mb-3">📋 Watchlist / Excluded Climate Markets</h2>';
+    html += '<div class="grid gap-3">' + watchlistEdges.slice(0,10).map((m,i)=>`<article class="cursor-pointer rounded-xl border border-amber-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
+    <div class="flex items-start justify-between gap-2">
+      <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
+      <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
+    </div>
+    <div class="text-xs text-amber-400">📋 ${m.marketClass || 'excluded'} ⏸️</div>
+    <div class="text-xs text-slate-400">${m.excludedReason ? m.excludedReason.slice(0,50) + '...' : 'Climate anomaly - not local weather'}</div>
+    <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+      <div><span class="text-slate-400">Edge:</span> ${m.edge||0}%</div>
+      <div><span class="text-slate-400">Current Odds:</span> ${m.marketProbPercent??m.marketProb??'-'}%</div>
+    </div>
+  </article>`).join('') + '</div>';
+  }
+  
+  list.innerHTML = html;
 
   list.querySelectorAll('article[data-id]').forEach(card=>card.onclick=()=>{
     document.getElementById('manual-market-id').value=card.dataset.id||'';
@@ -247,7 +281,11 @@ function applyOppSort(sortKey){
 }
 
 function updateScanList(scan){
-  lastOpportunities = (scan?.allEdges||scan?.edges||[]);
+  window.lastScanData = scan; // Store for UI split
+  const allEdges = (scan?.allEdges||scan?.edges||[]);
+  const actionableEdges = allEdges.filter(e => e.tradeEligible === true);
+  const watchlistEdges = allEdges.filter(e => e.tradeEligible === false);
+  lastOpportunities = actionableEdges;
   const sortKey = document.getElementById('opp-sort')?.value || 'rank';
   applyOppSort(sortKey);
 }
