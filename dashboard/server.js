@@ -1,0 +1,2493 @@
+const WebSocket = require('ws');
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+const axios = require('axios');
+require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: true, quiet: true });
+
+const PORT = Number(process.env.DASHBOARD_PORT || 3000);
+const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
+const ROOT = path.join(__dirname, '..');
+const STATE_DIR = path.join(ROOT, 'state');
+const LOGS_DIR = path.join(ROOT, 'logs');
+const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
+const QUICK_EDGE = path.join(ROOT, 'quick-edge.js');
+const POSITIONS_FILE = path.join(STATE_DIR, 'positions.json');
+const TRADE_HISTORY_FILE = path.join(STATE_DIR, 'trade-history.json');
+const AUTO_STATE_FILE = path.join(STATE_DIR, 'auto-trader-state.json');
+const LAST_SCAN_FILE = path.join(STATE_DIR, 'last-scan.json');
+const EDGE_HISTORY_FILE = path.join(STATE_DIR, 'edge-history.json');
+const EVENTS_FILE = path.join(STATE_DIR, 'events.jsonl');
+const MARKET_WATCH_FILE = path.join(STATE_DIR, 'market-watch.json');
+const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
+const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
+const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
+const BANKR_OPEN_CACHE_FILE = path.join(STATE_DIR, 'bankr-open-cache.json');
+const DECISION_LEDGER_FILE = path.join(STATE_DIR, 'decision-ledger.json');
+const BANKR_BUDGET_FILE = path.join(STATE_DIR, 'bankr-budget.json');
+
+const CANONICAL_EXECUTOR = String(process.env.CANONICAL_EXECUTOR || 'dashboard').toLowerCase();
+const ENFORCE_CANONICAL_PATH = String(process.env.ENFORCE_CANONICAL_PATH || 'true').toLowerCase() !== 'false';
+const LIVE_TRADING_ENABLED = String(process.env.LIVE_TRADING_ENABLED || 'false').toLowerCase() === 'true';
+const DRY_RUN_MODE = String(process.env.DRY_RUN || 'true').toLowerCase() !== 'false';
+const EXECUTION_ENABLED = LIVE_TRADING_ENABLED && !DRY_RUN_MODE;
+
+const BANKR_DAILY_PROMPT_BUDGET = Number(process.env.BANKR_DAILY_PROMPT_BUDGET || 900);
+const BANKR_PROMPT_RESERVE_FOR_TRADES = Number(process.env.BANKR_PROMPT_RESERVE_FOR_TRADES || 200);
+const BANKR_BALANCE_CACHE_MS = Number(process.env.BANKR_BALANCE_CACHE_MS || (15 * 60 * 1000));
+const BANKR_POSITIONS_CACHE_MS = Number(process.env.BANKR_POSITIONS_CACHE_MS || (10 * 60 * 1000));
+
+const AUTO_SCAN_MS = 5 * 60 * 1000;
+const AUTO_RULES = {
+  minEdge: 25,
+  minConfidence: 80,
+  maxSpreadPct: 20,
+  maxSlippagePct: 5,
+  minLiquidity: 500,
+  sizePct: 1,
+  maxPerTrade: 5,
+  maxConcurrent: 6
+};
+
+let autoTradingEnabled = false;
+let autoLoop = null;
+let exitLoop = null;
+let scanInFlight = false;
+let exitCheckInFlight = false;
+let lastScan = loadJson(LAST_SCAN_FILE, { timestamp: null, edges: [], allEdges: [], summary: {} });
+let edgeHistory = loadJson(EDGE_HISTORY_FILE, []);
+let rationaleLogs = [];
+let cityTicker = [];
+let marketWatch = loadJson(MARKET_WATCH_FILE, { seenMarketIds: [], firstSeenAt: {}, lastAlertAt: null });
+let calibrationState = loadJson(CALIBRATION_FILE, { byCity: {}, byBucket: {}, totalClosed: 0, updatedAt: null });
+let reconciliationState = loadJson(RECON_FILE, { lastRunAt: null, openLocal: [], openBankr: [], mismatches: {}, notes: [] });
+let sourceReliability = loadJson(SOURCE_RELIABILITY_FILE, { sources: {}, updatedAt: null });
+let bankrOpenCache = loadJson(BANKR_OPEN_CACHE_FILE, { ids: [], fetchedAt: null, reliable: false, raw: '' });
+let decisionLedger = loadJson(DECISION_LEDGER_FILE, { version: 1, lastUpdated: null, decisions: {} });
+let bankrBudget = loadJson(BANKR_BUDGET_FILE, { dayKey: null, promptCalls: 0, directCalls: 0, tradeCalls: 0, lastUpdated: null });
+let bankrBalanceCache = { value: null, fetchedAt: null };
+let bankrSyncInFlight = null;
+let scanRefreshInFlight = false;
+
+const REENTRY_RULES = {
+  minEdgeDelta: 8,
+  minConfidenceDelta: 6,
+  cooldownMinutes: 60,
+  maxAddOnsPerMarketPerDay: 1,
+  maxPerMarketExposureUsd: 20
+};
+
+function canonicalExecutionAllowed() {
+  if (!ENFORCE_CANONICAL_PATH) return true;
+  return CANONICAL_EXECUTOR === 'dashboard';
+}
+
+function liveExecutionAllowed() {
+  return canonicalExecutionAllowed() && EXECUTION_ENABLED;
+}
+
+function addRationale(line) {
+  const entry = `[${new Date().toISOString()}] ${line}`;
+  rationaleLogs.push(entry);
+  if (rationaleLogs.length > 300) rationaleLogs = rationaleLogs.slice(-300);
+  broadcast('log', rationaleLogs.slice(-80));
+}
+
+function loadJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+
+// Load ML model data at startup
+let mlModel = loadJson(path.join(STATE_DIR, 'ml-forecaster.json'), { trainedWeights: { cityBiases: {} }, modelVersion: '1.0.0' });
+let trainingData = loadJson(path.join(STATE_DIR, 'training-data.json'), { records: [] });
+console.log(`ML Model loaded: ${Object.keys(mlModel.trainedWeights?.cityBiases || {}).length} cities`);
+console.log(`Training data: ${trainingData.records?.length || 0} records`);
+
+function atomicWriteJson(file, payload) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function getDayKey() {
+  return nowIso().slice(0, 10);
+}
+
+function refreshBankrBudget() {
+  bankrBudget = bankrBudget || {};
+  const dayKey = getDayKey();
+  if (bankrBudget.dayKey !== dayKey) {
+    bankrBudget = {
+      dayKey,
+      promptCalls: 0,
+      directCalls: 0,
+      tradeCalls: 0,
+      lastUpdated: nowIso()
+    };
+    atomicWriteJson(BANKR_BUDGET_FILE, bankrBudget);
+  }
+}
+
+function saveBankrBudget() {
+  refreshBankrBudget();
+  bankrBudget.lastUpdated = nowIso();
+  atomicWriteJson(BANKR_BUDGET_FILE, bankrBudget);
+}
+
+function bankrPromptBudgetRemaining() {
+  refreshBankrBudget();
+  const used = Number(bankrBudget.promptCalls || 0);
+  return Math.max(0, Number(BANKR_DAILY_PROMPT_BUDGET || 0) - used);
+}
+
+function canSpendBankrPrompt(scope = 'ops') {
+  const remaining = bankrPromptBudgetRemaining();
+  if (remaining <= 0) return false;
+
+  const normalized = String(scope || 'ops').toLowerCase();
+  if (normalized === 'trade') return true;
+
+  return remaining > Number(BANKR_PROMPT_RESERVE_FOR_TRADES || 0);
+}
+
+function spendBankrPromptBudget(scope = 'ops') {
+  if (!canSpendBankrPrompt(scope)) return false;
+  refreshBankrBudget();
+  bankrBudget.promptCalls = Number(bankrBudget.promptCalls || 0) + 1;
+  if (String(scope || '').toLowerCase() === 'trade') {
+    bankrBudget.tradeCalls = Number(bankrBudget.tradeCalls || 0) + 1;
+  }
+  saveBankrBudget();
+  return true;
+}
+
+function spendBankrDirectCall() {
+  refreshBankrBudget();
+  bankrBudget.directCalls = Number(bankrBudget.directCalls || 0) + 1;
+  saveBankrBudget();
+}
+
+function saveDecisionLedger() {
+  decisionLedger = decisionLedger || { version: 1, lastUpdated: null, decisions: {} };
+  decisionLedger.version = 1;
+  decisionLedger.lastUpdated = nowIso();
+
+  // Keep ledger bounded (14 days)
+  const cutoff = Date.now() - (14 * 24 * 60 * 60 * 1000);
+  const decisions = decisionLedger.decisions || {};
+  for (const [id, d] of Object.entries(decisions)) {
+    const ts = new Date(d.updatedAt || d.createdAt || 0).getTime();
+    if (!Number.isFinite(ts) || ts < cutoff) delete decisions[id];
+  }
+
+  decisionLedger.decisions = decisions;
+  atomicWriteJson(DECISION_LEDGER_FILE, decisionLedger);
+}
+
+function makeRunId(prefix = 'run') {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function makeDecisionBucket(windowMs = AUTO_SCAN_MS) {
+  const w = Math.max(1000, Number(windowMs || AUTO_SCAN_MS));
+  return Math.floor(Date.now() / w);
+}
+
+function makeDecisionId(marketId, side, bucket = makeDecisionBucket()) {
+  return `${String(marketId || 'unknown')}:${String(side || 'UNKNOWN').replace(/\s+/g, '_')}:${bucket}`;
+}
+
+function isDuplicateDecision(decisionId) {
+  const entry = decisionLedger?.decisions?.[decisionId];
+  if (!entry) return false;
+  const status = String(entry.status || '').toUpperCase();
+  return [
+    'DECISION_GENERATED',
+    'ORDER_NOT_SENT',
+    'ORDER_SUBMITTED',
+    'ORDER_CONFIRMED',
+    'STATE_COMMITTED'
+  ].includes(status);
+}
+
+function checkpointDecision(ctx = {}, status = '', extra = {}) {
+  const decisionId = String(ctx.decisionId || '').trim();
+  if (!decisionId || !status) return null;
+
+  const decisions = decisionLedger.decisions || {};
+  const prev = decisions[decisionId] || {
+    decisionId,
+    runId: ctx.runId || null,
+    marketId: ctx.marketId || null,
+    side: ctx.side || null,
+    source: ctx.source || null,
+    decisionType: ctx.decisionType || 'open',
+    createdAt: nowIso()
+  };
+
+  const next = {
+    ...prev,
+    runId: ctx.runId || prev.runId || null,
+    marketId: ctx.marketId || prev.marketId || null,
+    side: ctx.side || prev.side || null,
+    source: ctx.source || prev.source || null,
+    decisionType: ctx.decisionType || prev.decisionType || 'open',
+    status,
+    updatedAt: nowIso(),
+    ...extra
+  };
+
+  decisions[decisionId] = next;
+  decisionLedger.decisions = decisions;
+  saveDecisionLedger();
+
+  appendEvent('DECISION_CHECKPOINT', {
+    decisionId,
+    runId: next.runId,
+    status,
+    marketId: next.marketId,
+    side: next.side,
+    source: next.source,
+    decisionType: next.decisionType
+  });
+
+  addRationale(`[Decision ${decisionId}] ${status}`);
+  return next;
+}
+
+function getDecisionEntry(decisionId) {
+  return decisionLedger?.decisions?.[decisionId] || null;
+}
+
+function appendEvent(type, data = {}) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const event = { ts: new Date().toISOString(), type, ...data };
+  fs.appendFileSync(EVENTS_FILE, JSON.stringify(event) + '\n');
+}
+
+function saveMarketWatch() {
+  atomicWriteJson(MARKET_WATCH_FILE, marketWatch);
+}
+
+function saveCalibrationState() {
+  calibrationState.updatedAt = new Date().toISOString();
+  atomicWriteJson(CALIBRATION_FILE, calibrationState);
+}
+
+function saveBankrOpenCache() {
+  bankrOpenCache.fetchedAt = bankrOpenCache.fetchedAt || new Date().toISOString();
+  atomicWriteJson(BANKR_OPEN_CACHE_FILE, bankrOpenCache);
+}
+
+function updateSourceReliabilityFromEdges(edges = []) {
+  sourceReliability.sources = sourceReliability.sources || {};
+  for (const e of edges) {
+    const srcs = String(e.sources || '').split(',').map(s => s.trim()).filter(Boolean);
+    const proxyMae = Number(e.sigmaC || 0);
+    for (const s of srcs) {
+      const cur = sourceReliability.sources[s] || { samples: 0, avgMae: 0, weight: 0 };
+      cur.samples += 1;
+      cur.avgMae = Number((((cur.avgMae * (cur.samples - 1)) + proxyMae) / cur.samples).toFixed(3));
+      const weight = Math.max(0.05, 1 / Math.max(0.6, cur.avgMae));
+      cur.weight = Number(weight.toFixed(3));
+      sourceReliability.sources[s] = cur;
+    }
+  }
+  sourceReliability.updatedAt = new Date().toISOString();
+  atomicWriteJson(SOURCE_RELIABILITY_FILE, sourceReliability);
+}
+
+function getCalibrationDiagnostics() {
+  const calCities = calibrationState.byCity || {};
+  const trainedCities = mlModel?.trainedWeights?.cityBiases || {};
+  const trainedSources = mlModel?.trainedWeights?.sourceAccuracy || {};
+  const hasCalibration = Object.keys(calCities).length > 0;
+
+  let cityRows;
+  let sourceRows;
+  let totalSamples;
+
+  if (hasCalibration) {
+    cityRows = Object.entries(calCities).map(([city, v]) => {
+      const winRate = v.n ? (v.wins / v.n) : 0.5;
+      const delta = Math.round((winRate - 0.5) * 20);
+      const pre = 70;
+      const post = Math.max(1, Math.min(99, pre + delta));
+      return {
+        city,
+        bucketExample: `${city}|NO`,
+        samples: v.n,
+        preConfidence: pre,
+        calibrationDelta: delta,
+        postConfidence: post,
+        mae: Math.abs(Number(v.avgPnl || 0)) / 10,
+        notes: delta >= 0 ? `Stable bias +${delta}` : `Penalty ${delta}`
+      };
+    }).sort((a, b) => b.samples - a.samples);
+
+    sourceRows = Object.entries(sourceReliability.sources || {}).map(([source, v]) => ({
+      source,
+      samples: v.samples,
+      mae: v.avgMae,
+      weight: v.weight
+    })).sort((a, b) => a.mae - b.mae);
+
+    totalSamples = Number(calibrationState.totalClosed || 0);
+  } else {
+    cityRows = Object.entries(trainedCities).map(([city, v]) => {
+      const samples = Number(v.sampleSize || v.samples || 0);
+      const accuracy = Number(v.accuracy ?? 0.5);
+      const adj = Number(v.adjustment || 1);
+      const delta = Math.round((adj - 1) * 100);
+      const pre = 70;
+      const post = Math.max(1, Math.min(99, pre + delta));
+      return {
+        city,
+        bucketExample: `${city}|NO`,
+        samples,
+        preConfidence: pre,
+        calibrationDelta: delta,
+        postConfidence: post,
+        mae: Number((1 - Math.max(0, Math.min(1, accuracy))).toFixed(3)),
+        notes: `${Math.round(accuracy * 100)}% accuracy | x${adj}`
+      };
+    }).sort((a, b) => b.samples - a.samples);
+
+    sourceRows = Object.entries(trainedSources).map(([source, v]) => {
+      const samples = Number(v.sampleSize || v.samples || 0);
+      const accuracy = Number(v.accuracy ?? 0.5);
+      const adj = Number(v.adjustment || 1);
+      return {
+        source,
+        samples,
+        mae: Number((1 - Math.max(0, Math.min(1, accuracy))).toFixed(3)),
+        weight: Number(adj.toFixed(3))
+      };
+    }).sort((a, b) => b.samples - a.samples);
+
+    const resolved = (trainingData?.records || []).filter(r => r?.marketClosed && r?.outcome).length;
+    totalSamples = Number(resolved || trainingData?.records?.length || 0);
+  }
+
+  const avgDelta = cityRows.length
+    ? (cityRows.reduce((sum, r) => sum + Number(r.calibrationDelta || 0), 0) / cityRows.length)
+    : 0;
+
+  return {
+    overview: {
+      confidenceImpact: Number(avgDelta.toFixed(2)),
+      maeReduction: sourceRows.length
+        ? Number((Math.max(0, 1 - (sourceRows.reduce((s, r) => s + Number(r.mae || 0), 0) / sourceRows.length))).toFixed(3))
+        : 0,
+      activeCities: cityRows.length,
+      totalSamples
+    },
+    perCity: cityRows,
+    sourceReliability: sourceRows,
+    impactSeries: edgeHistory.slice(-120).map(p => ({
+      timestamp: p.timestamp,
+      pre: Number((p.topConfidence || 0) - avgDelta),
+      post: Number(p.topConfidence || 0),
+      samples: totalSamples
+    }))
+  };
+}
+
+function normalizeCityFromTitle(title = '') {
+  const t = String(title || '').toLowerCase();
+  return t.split(/[0-9]/)[0].replace(/[^a-z\s]/g, '').trim() || 'unknown';
+}
+
+function updateConfidenceCalibration(position, pnlPercent) {
+  const pnl = Number(pnlPercent);
+  if (!isFinite(pnl)) return;
+
+  const win = pnl > 0 ? 1 : 0;
+  const city = normalizeCityFromTitle(position.marketTitle);
+  const bucket = `${city}|${(position.action || '').toUpperCase().includes('YES') ? 'YES' : 'NO'}`;
+
+  calibrationState.totalClosed = Number(calibrationState.totalClosed || 0) + 1;
+  calibrationState.byCity = calibrationState.byCity || {};
+  calibrationState.byBucket = calibrationState.byBucket || {};
+
+  const c = calibrationState.byCity[city] || { n: 0, wins: 0, avgPnl: 0 };
+  c.n += 1;
+  c.wins += win;
+  c.avgPnl = Number((((c.avgPnl * (c.n - 1)) + pnl) / c.n).toFixed(2));
+  calibrationState.byCity[city] = c;
+
+  const b = calibrationState.byBucket[bucket] || { n: 0, wins: 0, avgPnl: 0 };
+  b.n += 1;
+  b.wins += win;
+  b.avgPnl = Number((((b.avgPnl * (b.n - 1)) + pnl) / b.n).toFixed(2));
+  calibrationState.byBucket[bucket] = b;
+
+  saveCalibrationState();
+}
+
+function getAdaptiveRules() {
+  const recent = edgeHistory.slice(-12);
+  const avgQualifying = recent.length ? (recent.reduce((s, x) => s + Number(x.qualifyingCount || 0), 0) / recent.length) : 0;
+
+  const rules = {
+    minEdge: AUTO_RULES.minEdge,
+    minConfidence: AUTO_RULES.minConfidence,
+    regime: 'base'
+  };
+
+  if (avgQualifying < 0.8) {
+    rules.minEdge = Math.max(22, AUTO_RULES.minEdge - 3);
+    rules.minConfidence = Math.max(78, AUTO_RULES.minConfidence - 2);
+    rules.regime = 'quiet-flex';
+  } else if (avgQualifying > 2.5) {
+    rules.minEdge = AUTO_RULES.minEdge + 2;
+    rules.minConfidence = AUTO_RULES.minConfidence + 2;
+    rules.regime = 'busy-tight';
+  }
+
+  return rules;
+}
+
+function detectNewEmergingMarkets(allEdges = []) {
+  const seen = new Set((marketWatch.seenMarketIds || []).map(String));
+  const fresh = allEdges.filter(e => e?.id && !seen.has(String(e.id)));
+  if (!fresh.length) return;
+
+  const nowIso = new Date().toISOString();
+  for (const edge of fresh) {
+    const id = String(edge.id);
+    seen.add(id);
+    if (!marketWatch.firstSeenAt[id]) {
+      marketWatch.firstSeenAt[id] = nowIso;
+    }
+  }
+  marketWatch.seenMarketIds = Array.from(seen);
+  marketWatch.lastAlertAt = nowIso;
+  saveMarketWatch();
+
+  const byDate = fresh.reduce((acc, e) => {
+    const k = e.date || e.dateBucket || 'unknown';
+    acc[k] = acc[k] || [];
+    acc[k].push(e);
+    return acc;
+  }, {});
+
+  const dates = Object.keys(byDate);
+  const top = fresh
+    .slice()
+    .sort((a, b) => Number(b.edge || 0) - Number(a.edge || 0))
+    .slice(0, 3)
+    .map(e => `${e.market} | edge ${e.edge}% | conf ${e.overallConfidence || e.confidence || 0}%`);
+
+  const note = `New daily weather markets detected (${fresh.length}) across ${dates.join(', ')}. Top: ${top.join(' || ')}`;
+  addRationale(`🚨 ${note}`);
+  appendEvent('NEW_MARKETS_DETECTED', {
+    count: fresh.length,
+    dates,
+    top: top.slice(0, 3)
+  });
+  broadcast('new_markets_alert', { count: fresh.length, dates, fresh, top });
+}
+
+function loadAutoState() {
+  return loadJson(AUTO_STATE_FILE, { pendingJobs: {}, walletBalanceUsd: 1000 });
+}
+
+function saveAutoState(state) {
+  atomicWriteJson(AUTO_STATE_FILE, state);
+}
+
+function loadTradeHistory() {
+  return loadJson(TRADE_HISTORY_FILE, { trades: [] });
+}
+
+function recordTradeHistory(entry) {
+  const h = loadTradeHistory();
+  h.trades = Array.isArray(h.trades) ? h.trades : [];
+  h.trades.push({ ...entry, timestamp: new Date().toISOString() });
+  atomicWriteJson(TRADE_HISTORY_FILE, h);
+  broadcast('history', h);
+}
+
+function loadConfig() {
+  return loadJson(CONFIG_PATH, { trading: { minEdgePercent: 25, minForecastConfidence: 80 } });
+}
+
+function loadPositions() {
+  return loadJson(POSITIONS_FILE, { positions: [], summary: {} });
+}
+
+function savePositions(payload) {
+  atomicWriteJson(POSITIONS_FILE, payload);
+}
+
+function recordPosition({ marketId, marketTitle, side, sizeUSD, edgePercent, confidencePercent, entryYesProb, source = 'manual' }) {
+  const data = loadPositions();
+  data.positions = Array.isArray(data.positions) ? data.positions : [];
+  data.summary = data.summary || {};
+
+  const nowIso = new Date().toISOString();
+  const entry = {
+    marketId,
+    marketTitle,
+    action: side,
+    sizeUSD,
+    edgePercent: edgePercent ?? null,
+    confidencePercent: confidencePercent ?? null,
+    entryYesProb: entryYesProb ?? null,
+    status: 'open',
+    source,
+    timestamp: nowIso
+  };
+
+  data.positions.push(entry);
+
+  const totalDeployed = data.positions
+    .filter(p => (p.status || '').toLowerCase() === 'open')
+    .reduce((sum, p) => sum + Number(p.sizeUSD || 0), 0);
+
+  const bankrollBase = Number(data.summary.bankrollBase || 200);
+  data.summary = {
+    ...data.summary,
+    totalDeployed,
+    bankrollBase,
+    bankrollRemaining: Math.max(0, bankrollBase - totalDeployed),
+    lastUpdated: nowIso
+  };
+
+  savePositions(data);
+  appendEvent('POSITION_OPENED', { marketId, side, sizeUSD, edgePercent, confidencePercent, source });
+  recordTradeHistory({ marketId, marketTitle, action: side, sizeUSD, edgePercent, confidencePercent, status: 'filled', source });
+  broadcast('positions', data);
+}
+
+function parseWalletBalance() {
+  const state = loadAutoState();
+  return Number(state.walletBalanceUsd || 1000);
+}
+
+function getBankrApiKey() {
+  const key = String(process.env.BANKR_API_KEY || process.env.BANKRBOT_API_KEY || '').trim();
+  if (!key || !key.startsWith('bk_') || key === 'your-bankr-api-key-here') return '';
+  return key;
+}
+
+// Check actual Bankr balance before trading
+async function getBankrRealBalance(progressCb = () => {}) {
+  const apiKey = getBankrApiKey();
+  if (!apiKey) return null;
+
+  const cachedAt = bankrBalanceCache?.fetchedAt ? new Date(bankrBalanceCache.fetchedAt).getTime() : 0;
+  const ageMs = cachedAt ? (Date.now() - cachedAt) : Infinity;
+  if (Number.isFinite(bankrBalanceCache?.value) && ageMs >= 0 && ageMs < BANKR_BALANCE_CACHE_MS) {
+    progressCb({ phase: 'cache-hit', message: `Using cached Bankr balance (${Math.round(ageMs / 1000)}s old)` });
+    return Number(bankrBalanceCache.value);
+  }
+
+  const baseUrl = 'https://api.bankr.bot';
+
+  // Fast path: direct balance endpoint if available
+  try {
+    spendBankrDirectCall();
+    const res = await axios.get(`${baseUrl}/agent/balance`, { headers: { 'x-api-key': apiKey }, timeout: 12000 });
+    const data = res.data;
+    const direct = Number(data?.balance ?? data?.usdc ?? data?.wallet?.usdc ?? NaN);
+    if (Number.isFinite(direct)) {
+      bankrBalanceCache = { value: direct, fetchedAt: nowIso() };
+      return direct;
+    }
+  } catch {}
+
+  if (!canSpendBankrPrompt('balance')) {
+    progressCb({ phase: 'budget-blocked', message: 'Skipping Bankr balance prompt: reserved prompt budget for trades.' });
+    return null;
+  }
+
+  // Fallback: ask Bankr agent directly
+  const prompt = [
+    'Return my current USDC.e balance on Polygon.',
+    'Reply EXACTLY one line as JSON:',
+    '{"polygon_usdc_e":"<amount>"}',
+    'Do not include extra text.'
+  ].join(' ');
+
+  const r = await runBankrPrompt(prompt, progressCb, {
+    scope: 'balance',
+    maxPolls: 6,
+    pollMs: 12000,
+    attempts: 2,
+    backoffBaseMs: 8000
+  });
+  if (!r.success) return null;
+  const txt = String(r.response || '');
+
+  try {
+    const m = txt.match(/\{[\s\S]*\}/);
+    if (m) {
+      const j = JSON.parse(m[0]);
+      const n = Number(j?.polygon_usdc_e);
+      if (Number.isFinite(n)) {
+        bankrBalanceCache = { value: n, fetchedAt: nowIso() };
+        return n;
+      }
+    }
+  } catch {}
+
+  const fallback = txt.match(/(\d+\.?\d*)\s*(?:USDC\.E|USDC|usdc\.e|usdc)/i);
+  if (fallback) {
+    const n = Number(fallback[1]);
+    if (Number.isFinite(n)) {
+      bankrBalanceCache = { value: n, fetchedAt: nowIso() };
+      return n;
+    }
+  }
+  return null;
+}
+
+function currentOpenPositions() {
+  const p = loadPositions();
+  return (p.positions || []).filter(x => (x.status || '').toLowerCase() === 'open').length;
+}
+
+function evaluateReentry(edge) {
+  const p = loadPositions();
+  const all = (p.positions || []);
+  const lockedStatuses = new Set(['exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified']);
+  const hasLock = all.some(x => x.marketId === edge.id && lockedStatuses.has(String(x.status || '').toLowerCase()));
+  if (hasLock) return { allow: false, reason: 'Market locked: pending/unverified exit exists' };
+
+  const reconMismatch = reconciliationState?.mismatches?.[String(edge.id)];
+  if (reconMismatch) {
+    const ageMs = reconMismatch.ts ? (Date.now() - new Date(reconMismatch.ts).getTime()) : 0;
+    if (ageMs < 6 * 60 * 60 * 1000) {
+      return { allow: false, reason: `Reconciliation lock: ${reconMismatch.type}` };
+    }
+  }
+
+  const open = all.filter(x => (x.status || '').toLowerCase() === 'open');
+  const same = open.filter(x => x.marketId === edge.id && x.action === edge.direction);
+  if (!same.length) return { allow: true };
+
+  const marketExposure = open
+    .filter(x => x.marketId === edge.id)
+    .reduce((sum, x) => sum + Number(x.sizeUSD || 0), 0);
+
+  if (marketExposure >= REENTRY_RULES.maxPerMarketExposureUsd) {
+    return { allow: false, reason: `Market exposure cap hit ($${marketExposure})` };
+  }
+
+  const latest = same.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))[0];
+  const edgeDelta = Number(edge.edge || 0) - Number(latest.edgePercent || 0);
+  const confDelta = Number(edge.overallConfidence || edge.confidence || 0) - Number(latest.confidencePercent || 0);
+
+  const minsSince = (Date.now() - new Date(latest.timestamp).getTime()) / 60000;
+  if (minsSince < REENTRY_RULES.cooldownMinutes) {
+    return { allow: false, reason: `Cooldown active (${Math.round(minsSince)}m/${REENTRY_RULES.cooldownMinutes}m)` };
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const addOnsToday = same.filter(x => String(x.timestamp || '').startsWith(today)).length - 1;
+  if (addOnsToday >= REENTRY_RULES.maxAddOnsPerMarketPerDay) {
+    return { allow: false, reason: `Max add-ons reached today (${addOnsToday})` };
+  }
+
+  if (edgeDelta < REENTRY_RULES.minEdgeDelta || confDelta < REENTRY_RULES.minConfidenceDelta) {
+    return { allow: false, reason: `Insufficient signal increase (Δedge ${edgeDelta.toFixed(1)}, Δconf ${confDelta.toFixed(1)})` };
+  }
+
+  return { allow: true };
+}
+
+async function getMarketSnapshot(marketId) {
+  const res = await axios.get(`https://gamma-api.polymarket.com/markets/${marketId}`, { timeout: 12000 });
+  const m = res.data || {};
+  const bestBid = Number(m.bestBid || 0);
+  const bestAsk = Number(m.bestAsk || 1);
+  const yesMid = (bestBid + bestAsk) / 2;
+  return { yesMid, endDate: m.endDate, slug: m.slug };
+}
+
+function estimatePnlPercent(position, yesMid) {
+  const entryYes = Number(position.entryYesProb);
+  if (!isFinite(entryYes) || entryYes <= 0 || entryYes >= 1) return null;
+
+  if ((position.action || '').includes('YES')) {
+    return ((yesMid - entryYes) / entryYes) * 100;
+  }
+
+  const entryNo = 1 - entryYes;
+  const currentNo = 1 - yesMid;
+  if (entryNo <= 0) return null;
+  return ((currentNo - entryNo) / entryNo) * 100;
+}
+
+function updatePositionLifecycle(position, patch = {}) {
+  const data = loadPositions();
+  const idx = (data.positions || []).findIndex(p => p.marketId === position.marketId && p.timestamp === position.timestamp);
+  if (idx < 0) return false;
+
+  data.positions[idx] = {
+    ...data.positions[idx],
+    ...patch,
+    lastLifecycleUpdate: new Date().toISOString()
+  };
+
+  const totalDeployed = (data.positions || [])
+    .filter(p => (p.status || '').toLowerCase() === 'open')
+    .reduce((sum, p) => sum + Number(p.sizeUSD || 0), 0);
+
+  const bankrollBase = Number(data.summary?.bankrollBase || 200);
+  data.summary = {
+    ...(data.summary || {}),
+    totalDeployed,
+    bankrollBase,
+    bankrollRemaining: Math.max(0, bankrollBase - totalDeployed),
+    lastUpdated: new Date().toISOString()
+  };
+
+  savePositions(data);
+  broadcast('positions', data);
+  return true;
+}
+
+function closePositionRecord(position, reason, pnlPercent = null, extra = {}) {
+  const ok = updatePositionLifecycle(position, {
+    status: 'closed_verified',
+    verificationStatus: 'verified',
+    closedAt: new Date().toISOString(),
+    exitReason: reason,
+    pnlPercent,
+    ...extra
+  });
+  if (ok) updateConfidenceCalibration(position, pnlPercent);
+  return ok;
+}
+
+async function executeExitViaBankr(position, reason, progressCb = () => {}) {
+  const edge = {
+    id: position.marketId,
+    market: position.marketTitle || position.marketId,
+    direction: position.action || 'BUY YES'
+  };
+
+  const side = (position.action || '').includes('YES') ? 'YES' : 'NO';
+  const reverse = side === 'YES' ? 'NO' : 'YES';
+  const promptEdge = {
+    ...edge,
+    direction: `BUY ${reverse}`
+  };
+
+  return executeViaBankr(promptEdge, Number(position.sizeUSD || 1), progressCb);
+}
+
+async function checkExits() {
+  if (exitCheckInFlight) return;
+  exitCheckInFlight = true;
+  try {
+    const allPositions = (loadPositions().positions || []);
+
+    // Reconcile pending/unverified closes first
+    const pendingVerify = allPositions.filter(p => ['close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase()));
+    for (const pos of pendingVerify) {
+      const verify = await verifyPositionClosedWithBankr(pos, (u) => {
+        broadcast('bankr_status', { scope: 'exit-verify', market: pos.marketTitle || pos.marketId, ...u });
+      });
+      if (verify.verified) {
+        closePositionRecord(pos, pos.exitReason || 'Verified close', pos.pnlPercent ?? null, { verificationNote: verify.reason });
+        appendEvent('POSITION_CLOSED_VERIFIED', { marketId: pos.marketId, verification: verify.reason, fromStatus: pos.status });
+      } else {
+        updatePositionLifecycle(pos, {
+          status: 'close_unverified',
+          verificationStatus: 'unverified',
+          verificationNote: verify.reason,
+          closeVerificationCheckedAt: new Date().toISOString()
+        });
+      }
+    }
+
+    const positions = allPositions.filter(p => (p.status || '').toLowerCase() === 'open');
+    if (!positions.length) return;
+
+    const latestByMarket = new Map((lastScan.allEdges || lastScan.edges || []).map(e => [String(e.id), e]));
+
+    for (const pos of positions) {
+      let snapshot;
+      try {
+        snapshot = await getMarketSnapshot(pos.marketId);
+      } catch (e) {
+        addRationale(`Exit check skip ${pos.marketId}: market snapshot failed (${e.message})`);
+        continue;
+      }
+
+      const hoursToEnd = snapshot.endDate ? ((new Date(snapshot.endDate) - Date.now()) / (1000 * 60 * 60)) : null;
+      const currentEdge = latestByMarket.get(String(pos.marketId))?.edge;
+      const pnlPercent = estimatePnlPercent(pos, snapshot.yesMid);
+
+      let reason = null;
+      if (currentEdge !== undefined && Number(currentEdge) < 5) reason = `Exited due to edge collapse: ${Number(currentEdge).toFixed(1)}% < 5%`;
+      else if (pnlPercent !== null && pnlPercent > 50) reason = `Exited due to TP: ${pnlPercent.toFixed(1)}% > 50%`;
+      else if (pnlPercent !== null && pnlPercent < -10) reason = `Exited due to SL: ${pnlPercent.toFixed(1)}% < -10%`;
+      else if (hoursToEnd !== null && hoursToEnd < 12) reason = `Exited due to time-to-res: ${hoursToEnd.toFixed(1)}h < 12h`;
+
+      if (!reason) continue;
+
+      addRationale(reason + ` | ${pos.marketTitle || pos.marketId}`);
+      appendEvent('EXIT_SIGNAL', { marketId: pos.marketId, reason, pnlPercent, currentEdge, hoursToEnd });
+
+      updatePositionLifecycle(pos, {
+        status: 'exit_requested',
+        verificationStatus: 'pending',
+        exitReason: reason,
+        plannedExitAt: new Date().toISOString()
+      });
+
+      const result = await executeExitViaBankr(pos, reason, (u) => {
+        broadcast('bankr_status', { scope: 'exit', market: pos.marketTitle || pos.marketId, ...u });
+      });
+
+      if (result.success) {
+        updatePositionLifecycle(pos, {
+          status: 'close_pending_verification',
+          verificationStatus: 'pending',
+          closeRequestJobId: result.jobId || null,
+          closeSubmittedAt: new Date().toISOString()
+        });
+
+        const verify = await verifyPositionClosedWithBankr(pos, (u) => {
+          broadcast('bankr_status', { scope: 'exit-verify', market: pos.marketTitle || pos.marketId, ...u });
+        });
+
+        if (verify.verified) {
+          closePositionRecord(pos, reason, pnlPercent, {
+            exitPriceYesProb: snapshot.yesMid,
+            verificationNote: verify.reason
+          });
+          recordTradeHistory({ marketId: pos.marketId, marketTitle: pos.marketTitle, action: 'EXIT', sizeUSD: pos.sizeUSD, edgePercent: currentEdge ?? null, confidencePercent: null, status: 'closed_verified', source: 'auto-exit', reason, pnlPercent, verification: verify.reason });
+          appendEvent('POSITION_CLOSED_VERIFIED', { marketId: pos.marketId, reason, pnlPercent, verification: verify.reason });
+          addRationale(`Exit verified closed: ${pos.marketId} (${verify.reason})`);
+        } else {
+          updatePositionLifecycle(pos, {
+            status: 'close_unverified',
+            verificationStatus: 'unverified',
+            verificationNote: verify.reason,
+            closeVerificationCheckedAt: new Date().toISOString()
+          });
+          appendEvent('POSITION_CLOSE_UNVERIFIED', { marketId: pos.marketId, reason, verify: verify.reason });
+          addRationale(`Exit unverified: ${pos.marketId} (${verify.reason})`);
+        }
+      } else {
+        updatePositionLifecycle(pos, {
+          status: 'open',
+          verificationStatus: 'failed',
+          verificationNote: `Exit submit failed: ${result.error}`
+        });
+        addRationale(`Exit failed ${pos.marketId}: ${result.error}`);
+        appendEvent('EXIT_FAILED', { marketId: pos.marketId, reason, error: result.error });
+      }
+    }
+  } finally {
+    exitCheckInFlight = false;
+  }
+}
+
+function writeStatic(req, res, file, contentType) {
+  fs.readFile(file, (err, data) => {
+    if (err) return res.writeHead(500).end('Error');
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+      'Pragma': 'no-cache',
+      'Expires': '0'
+    });
+    res.end(data);
+  });
+}
+
+function ipAllowed(ip='') {
+  const v = String(ip || '');
+  return v.includes('127.0.0.1') || v.includes('::1') || /^100\./.test(v) || /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(v);
+}
+
+function isAuthorized(req, res) {
+  const pass = process.env.DASHBOARD_PASSWORD || '';
+  const tailscaleOnly = String(process.env.DASHBOARD_TAILSCALE_ONLY || 'false') === 'true';
+  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
+
+  if (tailscaleOnly && !ipAllowed(String(ip))) {
+    res.writeHead(403).end('Forbidden');
+    return false;
+  }
+
+  if (!pass) return true;
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Basic ')) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="WeatherClaw"' }).end('Auth required');
+    return false;
+  }
+  const raw = Buffer.from(auth.slice(6), 'base64').toString('utf8');
+  const [, provided] = raw.split(':');
+  if (provided !== pass) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="WeatherClaw"' }).end('Invalid auth');
+    return false;
+  }
+  return true;
+}
+
+const FRONTEND_DIR = path.join(__dirname, 'frontend');
+
+const server = http.createServer((req, res) => {
+  if (!isAuthorized(req, res)) return;
+
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname;
+
+  if (pathname === '/' || pathname === '/index.html') return writeStatic(req, res, path.join(FRONTEND_DIR, 'index.html'), 'text/html');
+  if (pathname === '/app.js') return writeStatic(req, res, path.join(FRONTEND_DIR, 'app.js'), 'application/javascript');
+  if (pathname === '/manifest.json') return writeStatic(req, res, path.join(FRONTEND_DIR, 'manifest.json'), 'application/json');
+  if (pathname === '/sw.js') return writeStatic(req, res, path.join(FRONTEND_DIR, 'sw.js'), 'application/javascript');
+  if (pathname === '/api/scan-results') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(lastScan));
+  if (pathname === '/api/history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(edgeHistory.slice(-400)));
+  if (pathname === '/api/ticker') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(cityTicker));
+  if (pathname === '/api/calibration') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(getCalibrationDiagnostics()));
+  if (pathname === '/api/positions') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(loadPositions()));
+  if (pathname === '/api/ml-model') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mlModel));
+  if (pathname === '/api/training-data') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(trainingData));
+  if (pathname === '/api/bankr-positions') {
+    const ids = bankrOpenCache?.ids || [];
+    const positions = ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: 'bankr-cache' }));
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ positions, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!bankrOpenCache?.reliable }));
+  }
+  if (pathname === '/api/health') {
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
+  }
+  res.writeHead(404).end('Not found');
+});
+
+const wss = new WebSocket.Server({ server });
+function broadcast(type, data) {
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type, data }));
+  }
+}
+
+function wsHeartbeat() { this.isAlive = true; }
+
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      try { client.terminate(); } catch {}
+      continue;
+    }
+    client.isAlive = false;
+    try { client.ping(); } catch {}
+  }
+}, 30000);
+
+async function runQuickEdge() {
+  if (scanInFlight) return { success: false, error: 'Scan already running' };
+  scanInFlight = true;
+  addRationale('Scan started (dynamic >12h temperature markets).');
+
+  return await new Promise((resolve) => {
+    const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => { addRationale('Scan timeout (600s) — killing child process.'); child.kill('SIGTERM'); setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000); }, 600000);
+
+    child.stdout.on('data', d => stdout += d.toString());
+    child.stderr.on('data', d => stderr += d.toString());
+
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      scanInFlight = false;
+      if (code !== 0 || signal) {
+        const reason = signal ? `killed by ${signal} (likely OOM or timeout)` : (stderr.slice(0, 200) || `exit ${code}`);
+        addRationale(`Scan failed: ${reason}`);
+        return resolve({ success: false, error: reason, output: stdout });
+      }
+      try {
+        const data = JSON.parse(stdout);
+        const allEdges = data.allEdges || data.highConfidenceSet || data.edges || [];
+        detectNewEmergingMarkets(allEdges);
+        updateSourceReliabilityFromEdges(allEdges);
+
+        lastScan = {
+          timestamp: new Date().toISOString(),
+          edges: data.edges || [],
+          allEdges,
+          summary: {
+            totalMarkets: data.totalMarkets || 0,
+            qualifyingEdges: data.qualifyingEdges || 0,
+            dateBuckets: data.dateBuckets || {}
+          }
+        };
+        atomicWriteJson(LAST_SCAN_FILE, lastScan);
+        appendEvent('SCAN_COMPLETED', {
+          totalMarkets: lastScan.summary.totalMarkets,
+          qualifyingEdges: lastScan.summary.qualifyingEdges
+        });
+
+        const point = {
+          timestamp: new Date().toISOString(),
+          topEdge: allEdges[0]?.edge || 0,
+          topConfidence: allEdges[0]?.overallConfidence || allEdges[0]?.confidence || 0,
+          qualifyingCount: (data.edges || []).length
+        };
+        edgeHistory.push(point);
+        if (edgeHistory.length > 1000) edgeHistory = edgeHistory.slice(-1000);
+        atomicWriteJson(EDGE_HISTORY_FILE, edgeHistory);
+
+        broadcast('scan_results', lastScan);
+        broadcast('edges', edgeHistory.slice(-200));
+        broadcast('calibration_diagnostics', getCalibrationDiagnostics());
+
+        const topCal = allEdges.find(e => Number(e.calibrationDelta || 0) !== 0);
+        if (topCal) {
+          addRationale(`Calibration applied: ${topCal.market} (samples ${topCal.calibrationSamplesCity || 0}) → Conf ${topCal.preCalibrationConfidence || topCal.confidence}% → ${topCal.confidence}%`);
+        }
+        addRationale(`Scan complete: ${allEdges.length} candidates, ${(data.edges || []).length} autotrade-qualified.`);
+        return resolve({ success: true, data: lastScan });
+      } catch (e) {
+        addRationale(`Scan parse error: ${e.message}`);
+        resolve({ success: false, error: e.message, output: stdout });
+      }
+    });
+  });
+}
+
+function goodPrice(edge) {
+  return Number(edge.spreadPercent || 100) <= AUTO_RULES.maxSpreadPct &&
+    Number(edge.slippageEstimatePercent || 100) <= AUTO_RULES.maxSlippagePct &&
+    Math.max(Number(edge.volume || 0), Number(edge.liquidity || 0)) >= AUTO_RULES.minLiquidity;
+}
+
+function pickAmount(walletBalance) {
+  const pctAmount = walletBalance * (AUTO_RULES.sizePct / 100);
+  return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
+}
+
+function parseBankrExecutionResult(responseText = '') {
+  const raw = String(responseText || '').trim();
+  const txt = raw.toLowerCase();
+  const failurePatterns = [
+    'not enough',
+    'insufficient',
+    'balance',
+    'failed',
+    'unable to',
+    'cannot place',
+    'could not place',
+    'error',
+    'rejected'
+  ];
+  const hardFail = failurePatterns.some(p => txt.includes(p));
+  if (hardFail) {
+    const m = raw.match(/([^\n.]*?(?:not enough|insufficient|failed|error|rejected)[^\n.]*)/i);
+    return { ok: false, reason: m ? m[1].trim() : 'Bankr response indicates failure', raw };
+  }
+
+  const successPatterns = [
+    'order submitted',
+    'order placed',
+    'bet placed',
+    'position opened',
+    'tx hash',
+    'transaction',
+    'filled',
+    'successfully'
+  ];
+  const softSuccess = successPatterns.some(p => txt.includes(p));
+  if (softSuccess) return { ok: true, reason: 'Execution confirmed in Bankr response', raw };
+
+  // If Bankr completed but message is neutral, accept as submitted but mark unverified.
+  return { ok: true, unverified: true, reason: 'Execution completion without explicit fill markers', raw };
+}
+
+async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
+  const decisionCtx = {
+    runId: ctx.runId || null,
+    decisionId: ctx.decisionId || null,
+    marketId: String(edge?.id || ctx.marketId || ''),
+    side: String(edge?.direction || ctx.side || ''),
+    source: ctx.source || 'unknown',
+    decisionType: ctx.decisionType || 'open'
+  };
+
+  if (!canonicalExecutionAllowed()) {
+    checkpointDecision(decisionCtx, 'ORDER_NOT_SENT', {
+      reason: `Canonical path lock active (CANONICAL_EXECUTOR=${CANONICAL_EXECUTOR})`
+    });
+    return { success: false, error: `Canonical path lock active (CANONICAL_EXECUTOR=${CANONICAL_EXECUTOR})` };
+  }
+
+  if (!liveExecutionAllowed()) {
+    checkpointDecision(decisionCtx, 'ORDER_NOT_SENT', {
+      reason: 'Dry-run safety harness active (set LIVE_TRADING_ENABLED=true and DRY_RUN=false to send orders)'
+    });
+    appendEvent('TRADE_DRY_RUN', {
+      runId: decisionCtx.runId,
+      decisionId: decisionCtx.decisionId,
+      marketId: decisionCtx.marketId,
+      side: decisionCtx.side,
+      amount
+    });
+    return {
+      success: true,
+      dryRun: true,
+      message: 'Dry-run safety harness active (order not sent)'
+    };
+  }
+
+  try {
+    const apiKey = getBankrApiKey();
+    if (!apiKey) {
+      checkpointDecision(decisionCtx, 'ORDER_FAILED', { reason: 'Invalid/missing Bankr API key in environment' });
+      return { success: false, error: 'Invalid/missing Bankr API key in environment' };
+    }
+
+    if (!spendBankrPromptBudget('trade')) {
+      const remaining = bankrPromptBudgetRemaining();
+      const msg = `Bankr prompt budget exhausted (remaining=${remaining}).`;
+      checkpointDecision(decisionCtx, 'ORDER_FAILED', { reason: msg });
+      return { success: false, error: msg };
+    }
+
+    const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
+    const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
+
+    const side = String(edge.direction || '').includes('YES') ? 'YES' : 'NO';
+    const prompt = `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${edge.id}).`;
+
+    progressCb({ phase: 'submit', message: 'Submitting job to Bankr...' });
+    const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
+      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+    });
+
+    if (!submit.data?.success || !submit.data?.jobId) {
+      checkpointDecision(decisionCtx, 'ORDER_FAILED', { reason: 'Bankr submit failed' });
+      return { success: false, error: 'Bankr submit failed', raw: submit.data };
+    }
+
+    const jobId = submit.data.jobId;
+    checkpointDecision(decisionCtx, 'ORDER_SUBMITTED', { jobId, amount: Number(amount), submittedAt: nowIso() });
+
+    const autoState = loadAutoState();
+    autoState.pendingJobs = autoState.pendingJobs || {};
+    autoState.pendingJobs[jobId] = {
+      marketId: edge.id,
+      market: edge.market,
+      direction: edge.direction,
+      amount,
+      decisionId: decisionCtx.decisionId || null,
+      runId: decisionCtx.runId || null,
+      createdAt: nowIso()
+    };
+    saveAutoState(autoState);
+
+    addRationale(`Bankr job submitted for ${edge.market} (job ${jobId}).`);
+    appendEvent('TRADE_SUBMITTED', {
+      runId: decisionCtx.runId,
+      decisionId: decisionCtx.decisionId,
+      jobId,
+      marketId: edge.id,
+      market: edge.market,
+      direction: edge.direction,
+      amount
+    });
+    progressCb({ phase: 'submitted', jobId, message: `Bankr job submitted: ${jobId}` });
+
+    const maxPolls = 30;
+    const pollInterval = 10000; // 10s per poll, ~5min total
+    for (let i = 0; i < maxPolls; i++) {
+      await new Promise(r => setTimeout(r, pollInterval));
+      progressCb({ phase: 'polling', jobId, attempt: i + 1, message: `Polling Bankr job (${i + 1}/${maxPolls})...` });
+
+      const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
+        headers: { 'X-API-Key': apiKey }, timeout: 15000
+      });
+
+      const status = poll.data?.status;
+      progressCb({ phase: 'status', jobId, status, response: poll.data?.response || null });
+
+      if (status === 'completed') {
+        const st = loadAutoState();
+        if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
+        const verdict = parseBankrExecutionResult(poll.data?.response || '');
+        if (!verdict.ok) {
+          checkpointDecision(decisionCtx, 'ORDER_FAILED', { jobId, reason: verdict.reason });
+          appendEvent('TRADE_FAILED', { jobId, status: 'completed_with_failure_message', error: verdict.reason });
+          return { success: false, jobId, error: verdict.reason, response: poll.data?.response || '' };
+        }
+        checkpointDecision(decisionCtx, 'ORDER_CONFIRMED', {
+          jobId,
+          confirmedAt: nowIso(),
+          unverified: !!verdict.unverified
+        });
+        appendEvent('TRADE_FILLED', { jobId, status, unverified: !!verdict.unverified });
+        return { success: true, jobId, response: poll.data.response, unverified: !!verdict.unverified };
+      }
+      if (status === 'failed' || status === 'cancelled') {
+        const st = loadAutoState();
+        if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
+        checkpointDecision(decisionCtx, 'ORDER_FAILED', { jobId, reason: poll.data.error || status });
+        appendEvent('TRADE_FAILED', { jobId, status, error: poll.data.error || status });
+        return { success: false, jobId, error: poll.data.error || status, raw: poll.data };
+      }
+    }
+
+    const st = loadAutoState();
+    if (st.pendingJobs) { delete st.pendingJobs[jobId]; saveAutoState(st); }
+    checkpointDecision(decisionCtx, 'ORDER_FAILED', { jobId, reason: 'Bankr job poll timeout (~5min at 10s polling interval)' });
+    return { success: false, error: 'Bankr job poll timeout (~5min at 10s polling interval)', jobId };
+  } catch (err) {
+    const status = err?.response?.status;
+    const detail = err?.response?.data || err.message;
+    const msg = `Bankr request error${status ? ` (${status})` : ''}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`;
+    checkpointDecision(decisionCtx, 'ORDER_FAILED', { reason: msg });
+    return { success: false, error: msg };
+  }
+}
+
+async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
+  const apiKey = getBankrApiKey();
+  if (!apiKey) return { success: false, error: 'Invalid/missing Bankr API key in environment' };
+
+  const scope = String(opts.scope || 'ops').toLowerCase();
+  const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
+  const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
+
+  const maxPolls = Number(opts.maxPolls || 4);
+  const pollMs = Number(opts.pollMs || 15000);
+  const attempts = Number(opts.attempts || 1);
+  const backoffBaseMs = Number(opts.backoffBaseMs || 15000);
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (!spendBankrPromptBudget(scope)) {
+      const remaining = bankrPromptBudgetRemaining();
+      const msg = `Bankr prompt budget blocked for scope=${scope} (remaining=${remaining}, reserve=${BANKR_PROMPT_RESERVE_FOR_TRADES}).`;
+      progressCb({ phase: 'budget-blocked', attempt, message: msg });
+      return { success: false, error: msg };
+    }
+
+    try {
+      progressCb({ phase: 'submit', attempt, message: `Submitting Bankr verification query (attempt ${attempt}/${attempts})...` });
+      const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
+        headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+      });
+      if (!submit.data?.success || !submit.data?.jobId) {
+        if (attempt === attempts) return { success: false, error: 'Bankr verification submit failed' };
+      } else {
+        const jobId = submit.data.jobId;
+        for (let i = 0; i < maxPolls; i++) {
+          await new Promise(r => setTimeout(r, pollMs));
+          const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
+            headers: { 'X-API-Key': apiKey }, timeout: 20000
+          });
+          const status = poll.data?.status;
+          progressCb({ phase: 'status', status, jobId, attempt, message: `Verification poll ${i + 1}/${maxPolls}: ${status}` });
+          if (status === 'completed') return { success: true, response: String(poll.data?.response || ''), jobId };
+          if (status === 'failed' || status === 'cancelled') return { success: false, error: poll.data?.error || status, jobId };
+        }
+        if (attempt === attempts) return { success: false, error: `Verification poll timeout after ${attempts} attempts`, jobId };
+      }
+    } catch (e) {
+      if (attempt === attempts) return { success: false, error: e.message };
+    }
+
+    const waitMs = backoffBaseMs * Math.pow(2, attempt - 1);
+    progressCb({ phase: 'retry_backoff', attempt, message: `Verification retry backoff ${Math.round(waitMs / 1000)}s` });
+    await new Promise(r => setTimeout(r, waitMs));
+  }
+
+  return { success: false, error: 'Verification failed after retries' };
+}
+
+async function verifyPositionClosedWithBankr(position, progressCb = () => {}) {
+  // Verify by refreshing open-position list and checking whether this market is absent.
+  const synced = await syncBankrOpenPositions(progressCb, {
+    force: true,
+    maxPolls: 12,
+    pollMs: 15000,
+    attempts: 3,
+    backoffBaseMs: 15000
+  });
+
+  if (!synced.success) {
+    return { verified: false, reason: `Bankr verify failed: ${synced.error}` };
+  }
+
+  const id = String(position.marketId);
+  const isOpen = new Set((synced.ids || []).map(String)).has(id);
+  if (isOpen) {
+    return { verified: false, reason: `Bankr still reports market ${id} as open` };
+  }
+
+  return { verified: true, reason: `Market ${id} not present in Bankr open-position list`, source: synced.source || 'bankr' };
+}
+
+
+function extractMarketIds(text = '') {
+  const t = String(text || '');
+  const ids = new Set();
+  let reliable = false;
+
+  // Preferred JSON format: {"open_market_ids":["123", "456"]}
+  const jsonMatch = t.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]);
+      const arr = parsed?.open_market_ids;
+      if (Array.isArray(arr)) {
+        arr.map(x => String(x)).forEach(x => {
+          if (/^\d{5,12}$/.test(x)) ids.add(x);
+        });
+        reliable = true;
+      }
+    } catch {}
+  }
+
+  const block = t.match(/OPEN_MARKET_IDS\s*:\s*([^\n\r]+)/i);
+
+  if (block?.[1]) {
+    const v = block[1].trim();
+    reliable = true;
+    if (!/^none$/i.test(v)) {
+      (v.match(/\d{5,12}/g) || []).forEach(x => ids.add(String(x)));
+    }
+  }
+
+
+  (t.match(/OPEN\s*:\s*(\d{5,12})/gi) || []).forEach(m => {
+    const n = m.match(/(\d{5,12})/);
+    if (n) ids.add(String(n[1]));
+    reliable = true;
+  });
+
+  (t.match(/market\s*id\s*[:#-]?\s*(\d{5,12})/gi) || []).forEach(m => {
+    const n = m.match(/(\d{5,12})/);
+    if (n) {
+      ids.add(String(n[1]));
+      reliable = true;
+    }
+  });
+
+  if (/OPEN_MARKET_IDS\s*:\s*NONE/i.test(t) || /"open_market_ids"\s*:\s*\[\s*\]/i.test(t)) {
+    reliable = true;
+  }
+
+  if (!reliable && ids.size > 0) {
+    reliable = true;
+  }
+
+  return { ids: Array.from(ids), reliable };
+}
+
+// ── Fast-path: try Bankr direct portfolio/positions API ──
+async function getBankrDirectPositions(progressCb = () => {}) {
+  const apiKey = getBankrApiKey();
+  if (!apiKey) return null;
+  const baseUrl = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '').replace(/\/v1$/, '');
+
+  const endpoints = [
+    `${baseUrl}/agent/positions`,
+    `${baseUrl}/agent/portfolio`,
+    `${baseUrl}/agent/open-positions`
+  ];
+
+  for (const ep of endpoints) {
+    try {
+      progressCb({ phase: 'direct-api', message: `Trying direct API: ${ep.split('/').pop()}...` });
+      spendBankrDirectCall();
+      const res = await axios.get(ep, { headers: { 'x-api-key': apiKey, 'X-API-Key': apiKey }, timeout: 15000 });
+      const data = res.data;
+      if (!data) continue;
+
+      // Handle various response shapes
+      let positions = null;
+      if (Array.isArray(data)) positions = data;
+      else if (Array.isArray(data.positions)) positions = data.positions;
+      else if (Array.isArray(data.open_positions)) positions = data.open_positions;
+      else if (Array.isArray(data.data)) positions = data.data;
+      else if (data.open_market_ids && Array.isArray(data.open_market_ids)) {
+        return { ids: data.open_market_ids.map(String), reliable: true, positions: null, source: 'direct-api' };
+      }
+
+      if (positions !== null) {
+        // Extract market IDs from position objects
+        const ids = positions
+          .map(p => String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''))
+          .filter(id => /^\d{4,}$/.test(id));
+        // Also store rich position data if available
+        const richPositions = positions.map(p => ({
+          marketId: String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''),
+          marketTitle: p.marketTitle || p.title || p.market || p.question || `Position ${p.marketId || p.market_id || p.id || ''}`,
+          side: p.side || p.outcome || p.action || p.direction || 'UNKNOWN',
+          action: p.action || p.side || p.outcome || p.direction || 'UNKNOWN',
+          sizeUSD: p.sizeUSD != null ? Number(p.sizeUSD) : (p.size != null ? Number(p.size) : (p.amount != null ? Number(p.amount) : null)),
+          shares: p.shares != null ? Number(p.shares) : null,
+          entryPrice: p.entryPrice ?? p.entry_price ?? p.avgEntryPrice ?? p.avg_entry_price ?? null,
+          currentPrice: p.currentPrice ?? p.current_price ?? p.curPrice ?? null,
+          pnlPercent: p.pnlPercent ?? p.pnl_percent ?? p.returnPercent ?? null,
+          pnlUsd: p.pnlUsd ?? p.pnl_usd ?? p.pnl ?? null,
+          status: 'open',
+          source: 'bankr-direct'
+        }));
+        addRationale(`Direct Bankr API returned ${ids.length} position(s) via ${ep.split('/').pop()}.`);
+        return { ids, reliable: true, positions: richPositions, source: 'direct-api' };
+      }
+    } catch (e) {
+      // 404/405 = endpoint doesn't exist, try next
+      if (e?.response?.status === 404 || e?.response?.status === 405) continue;
+      // Other errors: log and try next
+      addRationale(`Direct Bankr API ${ep.split('/').pop()} failed: ${e?.response?.status || e.message}`);
+    }
+  }
+  return null; // No direct endpoint worked
+}
+
+async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
+  const force = !!opts.force;
+  const maxAgeMs = Number(opts.maxAgeMs || BANKR_POSITIONS_CACHE_MS);
+  const now = Date.now();
+  const cacheAge = bankrOpenCache?.fetchedAt ? (now - new Date(bankrOpenCache.fetchedAt).getTime()) : Infinity;
+
+  if (!force && cacheAge < maxAgeMs && Array.isArray(bankrOpenCache?.ids)) {
+    progressCb({ phase: 'cache-hit', message: `Using cached positions (${Math.round(cacheAge / 1000)}s old)` });
+    return { success: true, ids: bankrOpenCache.ids, reliable: !!bankrOpenCache.reliable, source: 'cache', ageMs: cacheAge, richPositions: bankrOpenCache.richPositions || null };
+  }
+
+  // Avoid duplicate in-flight requests.
+  // Re-use any in-flight sync (background OR user-initiated) to prevent creating multiple Bankr jobs.
+  if (bankrSyncInFlight) return bankrSyncInFlight;
+
+  const syncPromise = (async () => {
+    // ── FAST PATH: Direct API ──
+    try {
+      progressCb({ phase: 'direct-api', message: 'Querying Bankr direct API...' });
+      const direct = await getBankrDirectPositions(progressCb);
+      if (direct && direct.reliable) {
+        bankrOpenCache = {
+          ids: direct.ids,
+          fetchedAt: new Date().toISOString(),
+          reliable: true,
+          raw: `direct-api: ${direct.ids.length} positions`,
+          richPositions: direct.positions || null
+        };
+        saveBankrOpenCache();
+        addRationale(`Bankr positions loaded via direct API: ${direct.ids.length} open.`);
+        return { success: true, ids: direct.ids, reliable: true, source: direct.source || 'direct-api', richPositions: direct.positions || null };
+      }
+    } catch (e) {
+      addRationale(`Bankr direct API error: ${e.message}`);
+    }
+
+    // ── SLOW PATH: Prompt-based ──
+    progressCb({ phase: 'prompt-fallback', message: 'Direct API unavailable, using Bankr prompt...' });
+    const prompt = [
+      'List ALL of my currently OPEN positions on Polymarket.',
+      'Include every open position regardless of category.',
+      'Return EXACTLY JSON on a single line:',
+      '{"open_market_ids":["<id>","<id>"]}',
+      'If none are open, return: {"open_market_ids":[]}',
+      'Do not include any other text.'
+    ].join(' ');
+
+    const result = await runBankrPrompt(prompt, (u) => {
+      // Log job ID when available
+      if (u.jobId) addRationale(`Bankr positions job: ${u.jobId} (${u.status || u.phase || 'querying'})`);
+      progressCb(u);
+    }, {
+      scope: 'positions',
+      maxPolls: Number(opts.maxPolls || 13),
+      pollMs: Number(opts.pollMs || 20000),
+      attempts: Number(opts.attempts || 1),
+      backoffBaseMs: Number(opts.backoffBaseMs || 20000)
+    });
+
+    if (!result.success) {
+      if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
+        addRationale(`Bankr prompt failed, using stale cache (${bankrOpenCache.ids.length} positions).`);
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: result.error, richPositions: bankrOpenCache.richPositions || null };
+      }
+      return { success: false, error: result.error };
+    }
+
+    const parsed = extractMarketIds(result.response || '');
+    const usable = parsed.reliable || (parsed.ids || []).length > 0;
+    if (!usable) {
+      if (Array.isArray(bankrOpenCache?.ids)) {
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format', richPositions: bankrOpenCache.richPositions || null };
+      }
+      return { success: false, error: 'Bankr response format unreliable' };
+    }
+
+    bankrOpenCache = {
+      ids: parsed.ids,
+      fetchedAt: new Date().toISOString(),
+      reliable: !!parsed.reliable,
+      raw: String(result.response || '').slice(0, 500)
+    };
+    saveBankrOpenCache();
+    const rawSnippet = String(result.response || '').slice(0, 300).replace(/[\n\r]+/g, ' ');
+    addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open. Raw: ${rawSnippet}`);
+
+    return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
+  })();
+
+  // Always set the singleton to prevent duplicate jobs
+  bankrSyncInFlight = syncPromise;
+
+  try {
+    return await syncPromise;
+  } finally {
+    if (bankrSyncInFlight === syncPromise) bankrSyncInFlight = null;
+  }
+}
+
+async function reconcileExposureWithBankr() {
+  // Auto-expire stale positions (endDate passed over 6 hours ago)
+  const allPositions = loadPositions();
+  const now = new Date();
+  let staleCount = 0;
+  if (Array.isArray(allPositions.positions)) {
+    for (const p of allPositions.positions) {
+      if (!['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase())) continue;
+      const endDate = p.endDate || p.marketEndDate;
+      if (endDate) {
+        const end = new Date(endDate);
+        if ((now - end) > 6 * 60 * 60 * 1000) {
+          p.status = 'expired';
+          p.closedAt = now.toISOString();
+          p.closeReason = 'auto-expired (market ended 6+ hours ago)';
+          staleCount++;
+        }
+      }
+    }
+    if (staleCount > 0) {
+      savePositions(allPositions);
+      addRationale(`Auto-expired ${staleCount} stale position(s) with past endDate.`);
+    }
+  }
+
+  const localPositions = (allPositions.positions || []);
+  const localOpen = localPositions
+    .filter(p => ['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase()))
+    .map(p => String(p.marketId));
+
+  const synced = await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 });
+  if (!synced.success) {
+    appendEvent('RECON_FAILED', { error: synced.error });
+    return;
+  }
+
+  const bankrOpen = synced.ids || [];
+  const localSet = new Set(localOpen);
+  const bankrSet = new Set(bankrOpen);
+
+  const localMissingOnBankr = localOpen.filter(id => !bankrSet.has(id));
+  const bankrMissingLocal = bankrOpen.filter(id => !localSet.has(id));
+
+  // Reconcile stale local records when Bankr is authoritative and says position is no longer open.
+  if (localMissingOnBankr.length) {
+    const updated = loadPositions();
+    const activeStates = new Set(['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified']);
+    let changed = 0;
+    for (const id of localMissingOnBankr) {
+      const candidates = (updated.positions || [])
+        .filter(p => String(p.marketId) === String(id) && activeStates.has(String(p.status || '').toLowerCase()))
+        .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+      const pos = candidates[0];
+      if (!pos) continue;
+      const ageMs = Date.now() - new Date(pos.timestamp || Date.now()).getTime();
+      const safeToClose = ['exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(pos.status || '').toLowerCase()) || ageMs > (4 * 60 * 60 * 1000);
+      if (!safeToClose) continue;
+      pos.status = 'closed_reconciled';
+      pos.closedAt = new Date().toISOString();
+      pos.verificationStatus = 'reconciled';
+      pos.verificationNote = 'Closed by reconciliation: not present in Bankr open-position list';
+      changed++;
+    }
+    if (changed > 0) {
+      savePositions(updated);
+      broadcast('positions', updated);
+      addRationale(`Reconciliation auto-closed ${changed} stale local position(s).`);
+    }
+  }
+
+  // Mismatch locks should decay; don't permanently block trading.
+  const previous = reconciliationState?.mismatches || {};
+  const nowIso = new Date().toISOString();
+  const ttlMs = 6 * 60 * 60 * 1000;
+  const mismatches = {};
+
+  for (const id of localMissingOnBankr) {
+    mismatches[id] = { type: 'local_open_not_on_bankr', ts: nowIso };
+  }
+  for (const id of bankrMissingLocal) {
+    const prevTs = previous[id]?.ts ? new Date(previous[id].ts).getTime() : null;
+    const ageMs = prevTs ? (Date.now() - prevTs) : null;
+    if (!ageMs || ageMs < ttlMs) {
+      mismatches[id] = { type: 'bankr_open_not_local', ts: previous[id]?.ts || nowIso };
+    }
+  }
+
+  reconciliationState = {
+    lastRunAt: nowIso,
+    openLocal: localOpen,
+    openBankr: bankrOpen,
+    mismatches,
+    notes: [
+      `local=${localOpen.length}`,
+      `bankr=${bankrOpen.length}`,
+      `mismatch=${Object.keys(mismatches).length}`,
+      `source=${synced.source || 'bankr'}`,
+      `reliable=${!!synced.reliable}`
+    ]
+  };
+  atomicWriteJson(RECON_FILE, reconciliationState);
+
+  if (Object.keys(mismatches).length) {
+    appendEvent('RECON_MISMATCH', { mismatches });
+    addRationale(`⚠️ Reconciliation mismatch detected on ${Object.keys(mismatches).length} market(s). Auto-entry locked for mismatched IDs.`);
+  } else {
+    appendEvent('RECON_OK', { openLocal: localOpen.length, openBankr: bankrOpen.length, source: synced.source || 'bankr' });
+  }
+}
+
+// P1 FIX: Clear stuck positions function
+async function clearStuckPositions() {
+  addRationale('=== STARTING STUCK POSITION CLEAR ===');
+  const allPositions = loadPositions();
+  const positions = allPositions.positions || [];
+  
+  const stuckStates = ['exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'];
+  const stuckPositions = positions.filter(p => stuckStates.includes(String(p.status || '').toLowerCase()));
+  
+  if (stuckPositions.length === 0) {
+    addRationale('No stuck positions found.');
+    return { cleared: 0, errors: 0 };
+  }
+  
+  addRationale(`Found ${stuckPositions.length} stuck position(s) to verify...`);
+  
+  let cleared = 0;
+  let errors = 0;
+  
+  for (const pos of stuckPositions) {
+    addRationale(`Verifying stuck position: ${pos.marketTitle || pos.marketId} (${pos.status})`);
+    
+    const prompt = `Is market ID ${pos.marketId} currently open or closed? Reply EXACTLY: "OPEN" or "CLOSED"`;
+    const result = await runBankrPrompt(prompt, () => {}, { maxPolls: 4, pollMs: 15000, attempts: 2, backoffBaseMs: 15000 });
+    
+    if (!result.success) {
+      addRationale(`  ⚠️ Bankr query failed: ${result.error}`);
+      errors++;
+      continue;
+    }
+    
+    const response = result.response.toUpperCase();
+    if (response.includes('CLOSED')) {
+      pos.status = 'closed_verified';
+      pos.closedAt = new Date().toISOString();
+      pos.exitReason = pos.exitReason || 'Auto-cleared (verified closed)';
+      pos.verificationNote = 'Cleared via stuck position cleanup';
+      cleared++;
+      addRationale(`  ✅ Marked as closed_verified: ${pos.marketId}`);
+    } else if (response.includes('OPEN')) {
+      pos.status = 'open';
+      pos.exitReason = 'Reset for retry (exit failed)';
+      cleared++;
+      addRationale(`  🔄 Reset to open (will retry exit): ${pos.marketId}`);
+    } else {
+      addRationale(`  ⚠️ Unclear response: ${response.substring(0, 50)}`);
+      errors++;
+    }
+  }
+  
+  savePositions(allPositions);
+  
+  if (reconciliationState?.mismatches) {
+    const stillStuck = stuckPositions.filter(p => p.status !== 'closed_verified').map(p => p.marketId);
+    for (const id of stillStuck) {
+      delete reconciliationState.mismatches[id];
+    }
+    atomicWriteJson(RECON_FILE, reconciliationState);
+  }
+  
+  addRationale(`=== STUCK POSITION CLEAR COMPLETE: ${cleared} cleared, ${errors} errors ===`);
+  return { cleared, errors };
+}
+
+
+async function maybeAutoTrade() {
+  if (!autoTradingEnabled) return;
+
+  const runId = makeRunId('auto');
+  addRationale(`[Run ${runId}] Auto-trade cycle started.`);
+
+  const scan = await runQuickEdge();
+  if (!scan.success) {
+    addRationale(`[Run ${runId}] Scan failed: ${scan.error || 'unknown error'}`);
+    return;
+  }
+
+  try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
+
+  const adaptive = getAdaptiveRules();
+  const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
+    Number(e.edge) >= adaptive.minEdge &&
+    Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
+    goodPrice(e)
+  );
+
+  if (!candidates.length) {
+    addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price gates (${adaptive.regime}).`);
+    return;
+  }
+
+  const open = currentOpenPositions();
+  if (open >= AUTO_RULES.maxConcurrent) {
+    addRationale(`Auto mode blocked: max concurrent positions reached (${open}/${AUTO_RULES.maxConcurrent}).`);
+    return;
+  }
+
+  const wallet = parseWalletBalance();
+
+  // Check actual Bankr balance before trading
+  const realBalance = await getBankrRealBalance();
+  if (realBalance !== null && realBalance < 1) {
+    addRationale(`⚠️ Auto-trading PAUSED: Bankr balance $${realBalance.toFixed(2)} < $1 minimum. Need funding to resume.`);
+    return;
+  }
+  if (realBalance !== null) {
+    addRationale(`Bankr balance check: $${realBalance.toFixed(2)} (local: $${wallet.toFixed(2)})`);
+  }
+
+  const toRun = candidates.slice(0, Math.max(0, AUTO_RULES.maxConcurrent - open));
+  const cycleBucket = makeDecisionBucket(AUTO_SCAN_MS);
+  addRationale(`Auto regime: ${adaptive.regime} (gates ${adaptive.minEdge}/${adaptive.minConfidence}), candidates=${candidates.length}.`);
+
+  for (const edge of toRun) {
+    const reentry = evaluateReentry(edge);
+    if (!reentry.allow) {
+      addRationale(`Auto skip re-entry: ${edge.market} | ${reentry.reason}`);
+      continue;
+    }
+
+    const amount = pickAmount(wallet);
+    const decisionId = makeDecisionId(edge.id, edge.direction, cycleBucket);
+    const decisionCtx = {
+      runId,
+      decisionId,
+      marketId: String(edge.id),
+      side: String(edge.direction),
+      source: 'auto',
+      decisionType: 'open'
+    };
+
+    if (isDuplicateDecision(decisionId)) {
+      addRationale(`Auto skip duplicate decision: ${edge.market} (${decisionId})`);
+      continue;
+    }
+
+    checkpointDecision(decisionCtx, 'DECISION_GENERATED', {
+      edgePercent: Number(edge.edge || 0),
+      confidencePercent: Number(edge.overallConfidence || edge.confidence || 0),
+      amount
+    });
+
+    addRationale(`Auto trade rationale: ${edge.market} | edge ${edge.edge}% | conf ${edge.overallConfidence || edge.confidence}% | spread ${edge.spreadPercent}% | slippage ${edge.slippageEstimatePercent}% | liq ${edge.liquidity || edge.volume}.`);
+    try {
+      const result = await executeViaBankr(edge, amount, (u) => {
+        broadcast('bankr_status', { scope: 'auto', market: edge.market, runId, decisionId, ...u });
+      }, decisionCtx);
+
+      if (result.success && !result.dryRun) {
+        try {
+          recordPosition({
+            marketId: edge.id,
+            marketTitle: edge.market,
+            side: edge.direction,
+            sizeUSD: amount,
+            edgePercent: edge.edge,
+            confidencePercent: edge.overallConfidence || edge.confidence,
+            entryYesProb: Number(edge.marketProb || 0) / 100,
+            source: 'auto'
+          });
+          checkpointDecision(decisionCtx, 'STATE_COMMITTED', { committedAt: nowIso() });
+        } catch (stateErr) {
+          checkpointDecision(decisionCtx, 'STATE_COMMIT_FAILED', { reason: stateErr.message });
+          addRationale(`State commit failed for ${edge.market}: ${stateErr.message}`);
+        }
+      }
+
+      if (!result.success) {
+        const cur = getDecisionEntry(decisionId);
+        if (!cur || !String(cur.status || '').includes('FAILED')) {
+          checkpointDecision(decisionCtx, 'ORDER_FAILED', { reason: result.error || 'unknown execution failure' });
+        }
+      }
+
+      broadcast('notification', {
+        type: result.success ? (result.dryRun ? 'auto_trade_dry_run' : 'auto_trade_executed') : 'auto_trade_failed',
+        market: edge.market,
+        runId,
+        decisionId,
+        result
+      });
+      addRationale(result.success
+        ? (result.dryRun ? `Auto trade simulated (dry-run): ${edge.market} $${amount}` : `Auto trade executed: ${edge.market} $${amount}`)
+        : `Auto trade failed: ${edge.market} (${result.error})`);
+    } catch (e) {
+      checkpointDecision(decisionCtx, 'ORDER_FAILED', { reason: e.message });
+      addRationale(`Auto trade exception: ${edge.market} (${e.message})`);
+    }
+  }
+
+  addRationale(`[Run ${runId}] Auto-trade cycle finished.`);
+}
+
+async function reconcilePendingJobsOnStartup() {
+  const state = loadAutoState();
+  const pending = state.pendingJobs || {};
+  const jobIds = Object.keys(pending);
+  if (!jobIds.length) return;
+
+  const apiKey = getBankrApiKey();
+  const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
+  const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
+  if (!apiKey) {
+    addRationale(`Startup reconcile skipped: invalid Bankr key; ${jobIds.length} pending jobs retained.`);
+    return;
+  }
+
+  for (const jobId of jobIds) {
+    const pendingMeta = pending[jobId] || {};
+    const decisionId = pendingMeta.decisionId || null;
+    try {
+      const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
+        headers: { 'X-API-Key': apiKey }, timeout: 15000
+      });
+      const status = String(poll.data?.status || '').toLowerCase();
+      if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+        delete state.pendingJobs[jobId];
+        appendEvent('JOB_RECONCILED', { jobId, status });
+        addRationale(`Reconciled pending job ${jobId}: ${status}`);
+
+        if (decisionId) {
+          const d = getDecisionEntry(decisionId);
+          const ctx = {
+            decisionId,
+            runId: d?.runId || pendingMeta.runId || null,
+            marketId: d?.marketId || pendingMeta.marketId || null,
+            side: d?.side || pendingMeta.direction || null,
+            source: d?.source || 'startup-reconcile',
+            decisionType: d?.decisionType || 'open'
+          };
+
+          if (status === 'completed') checkpointDecision(ctx, 'ORDER_CONFIRMED', { jobId, recoveredAt: nowIso() });
+          else checkpointDecision(ctx, 'ORDER_FAILED', { jobId, reason: `Recovered pending job status=${status}` });
+        }
+      }
+    } catch (e) {
+      addRationale(`Pending job reconcile error for ${jobId}: ${e.message}`);
+    }
+  }
+
+  saveAutoState(state);
+}
+
+async function reconcileDecisionLedgerOnStartup() {
+  const decisions = decisionLedger?.decisions || {};
+  const entries = Object.values(decisions);
+  if (!entries.length) return;
+
+  const positions = loadPositions().positions || [];
+  let reconciled = 0;
+
+  for (const d of entries) {
+    const status = String(d.status || '').toUpperCase();
+    if (status !== 'ORDER_CONFIRMED') continue;
+
+    const decisionId = d.decisionId;
+    const marketId = String(d.marketId || '');
+    const side = String(d.side || '');
+    const createdTs = new Date(d.createdAt || d.updatedAt || 0).getTime();
+
+    const matchingPosition = positions.find(p =>
+      String(p.marketId || '') === marketId &&
+      String(p.action || '') === side &&
+      new Date(p.timestamp || 0).getTime() >= (createdTs - (10 * 60 * 1000))
+    );
+
+    const ctx = {
+      decisionId,
+      runId: d.runId || null,
+      marketId,
+      side,
+      source: d.source || 'startup-ledger-reconcile',
+      decisionType: d.decisionType || 'open'
+    };
+
+    if (matchingPosition) {
+      checkpointDecision(ctx, 'STATE_COMMITTED', {
+        committedAt: matchingPosition.timestamp || nowIso(),
+        recovered: true
+      });
+      reconciled++;
+      continue;
+    }
+
+    const ageMs = Date.now() - (Number.isFinite(createdTs) ? createdTs : Date.now());
+    if (ageMs > 2 * 60 * 1000) {
+      checkpointDecision(ctx, 'STATE_COMMIT_FAILED', {
+        reason: 'Order confirmed but no matching position/state commit found after restart',
+        recovered: false
+      });
+      reconciled++;
+    }
+  }
+
+  if (reconciled > 0) {
+    addRationale(`Startup decision-ledger reconcile applied ${reconciled} checkpoint update(s).`);
+  }
+}
+
+async function refreshTicker() {
+  const cities = ['new york city', 'seattle', 'dallas', 'miami', 'chicago', 'atlanta', 'london', 'seoul'];
+  const chunks = await Promise.all(cities.map(async city => {
+    const coords = {
+      'new york city': [40.7128, -74.0060],
+      seattle: [47.6062, -122.3321],
+      dallas: [32.7767, -96.7970],
+      miami: [25.7617, -80.1918],
+      chicago: [41.8781, -87.6298],
+      atlanta: [33.7490, -84.3880],
+      london: [51.5074, -0.1278],
+      seoul: [37.5665, 126.9780]
+    }[city];
+    try {
+      const r = await axios.get('https://api.open-meteo.com/v1/forecast', { params: { latitude: coords[0], longitude: coords[1], current: 'temperature_2m' }, timeout: 7000 });
+      const c = Number(r.data?.current?.temperature_2m);
+      return { city, c, f: Number((c * 9 / 5 + 32).toFixed(1)) };
+    } catch {
+      return null;
+    }
+  }));
+
+  cityTicker = chunks.filter(Boolean);
+  broadcast('ticker', cityTicker);
+}
+
+const ACTIVE_POSITION_STATUSES = new Set(['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified']);
+
+function normalizePositionForUi(p = {}) {
+  const sizeUSD = Number(p.sizeUSD || 0);
+  const pnlPercent = p.pnlPercent != null ? Number(p.pnlPercent) : null;
+  const pnlUsd = pnlPercent != null && sizeUSD > 0 ? Number(((sizeUSD * pnlPercent) / 100).toFixed(2)) : null;
+  return {
+    marketId: String(p.marketId || p.conditionId || ''),
+    marketTitle: p.marketTitle || p.market || `Market ${p.marketId || ''}`,
+    side: p.side || p.action || '-',
+    action: p.action || p.side || '-',
+    sizeUSD: sizeUSD || null,
+    shares: p.shares != null ? Number(p.shares) : null,
+    entryPrice: p.entryPrice != null ? Number(p.entryPrice) : (p.entryYesProb != null ? Number(p.entryYesProb) : null),
+    currentPrice: p.currentPrice != null ? Number(p.currentPrice) : null,
+    pnlPercent,
+    pnlUsd,
+    status: p.status || 'open',
+    dateBucket: p.dateBucket || (p.timestamp ? String(p.timestamp).slice(0, 10) : null),
+    timestamp: p.timestamp || null
+  };
+}
+
+function getUiOpenPositions() {
+  const local = (loadPositions().positions || [])
+    .filter(p => ACTIVE_POSITION_STATUSES.has(String(p.status || '').toLowerCase()))
+    .map(normalizePositionForUi);
+
+  const byId = new Map(local.map(p => [String(p.marketId), p]));
+  const bankrOpen = reconciliationState?.openBankr || [];
+  for (const id of bankrOpen) {
+    const sid = String(id);
+    if (!byId.has(sid)) {
+      byId.set(sid, {
+        marketId: sid,
+        marketTitle: `Bankr Open Position ${sid}`,
+        side: 'UNKNOWN',
+        action: 'UNKNOWN',
+        sizeUSD: null,
+        shares: null,
+        entryPrice: null,
+        currentPrice: null,
+        pnlPercent: null,
+        pnlUsd: null,
+        status: 'open',
+        dateBucket: null,
+        timestamp: null
+      });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function reverseDirectionFromAction(action = '') {
+  return String(action).toUpperCase().includes('YES') ? 'BUY NO' : 'BUY YES';
+}
+
+async function emitBankrPositions(ws, opts = {}) {
+  const force = !!opts.force;
+  const userInitiated = !!opts.userInitiated;
+  if (ws.readyState !== WebSocket.OPEN) return;
+
+  ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', phase: 'querying', message: force ? 'Refreshing positions from Bankr...' : 'Loading positions from Bankr...' } }));
+
+  // Apply a master timeout (260s) to prevent infinite spinner — Bankr jobs can take up to 3 min
+  const TIMEOUT_MS = 260000;
+  let synced;
+  try {
+    synced = await Promise.race([
+      syncBankrOpenPositions((u) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'load-positions', ...u } }));
+      }, {
+        force,
+        maxAgeMs: force ? 0 : 120000,
+        maxPolls: 13,
+        pollMs: 20000,
+        attempts: 1,
+        backoffBaseMs: 20000,
+        _userInitiated: userInitiated
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Bankr position load timed out (260s)')), TIMEOUT_MS))
+    ]);
+  } catch (timeoutErr) {
+    // On timeout, try returning stale cache
+    if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
+      addRationale(`Bankr load timed out — serving ${bankrOpenCache.ids.length} cached positions.`);
+      synced = { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache-timeout', richPositions: bankrOpenCache.richPositions || null };
+    } else {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: timeoutErr.message } }));
+        ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: timeoutErr.message } }));
+      }
+      return;
+    }
+  }
+
+  if (!synced.success) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: synced.error || 'Failed to load positions from Bankr' } }));
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: synced.error || 'Failed to load positions from Bankr' } }));
+    }
+    return;
+  }
+
+  // Use rich position data if available from direct API, otherwise fall back to stubs
+  let positions;
+  if (Array.isArray(synced.richPositions) && synced.richPositions.length) {
+    positions = synced.richPositions.map(p => ({
+      ...p,
+      status: p.status || 'open',
+      source: p.source || synced.source || 'bankr'
+    }));
+  } else {
+    positions = (synced.ids || []).map(id => ({
+      marketId: String(id),
+      marketTitle: `Open Position ${id}`,
+      side: 'UNKNOWN',
+      action: 'UNKNOWN',
+      sizeUSD: null,
+      shares: null,
+      entryPrice: null,
+      currentPrice: null,
+      pnlPercent: null,
+      pnlUsd: null,
+      status: 'open',
+      dateBucket: null,
+      timestamp: null,
+      source: synced.source || 'bankr'
+    }));
+  }
+
+  reconciliationState.openBankr = synced.ids || [];
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions, source: synced.source || 'bankr', count: positions.length, fetchedAt: bankrOpenCache?.fetchedAt || null } }));
+    ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length, source: synced.source || 'bankr' } }));
+  }
+}
+
+async function maybeRefreshScanForDashboard(ws) {
+  const staleMs = 12 * 60 * 1000;
+  const age = lastScan?.timestamp ? (Date.now() - new Date(lastScan.timestamp).getTime()) : Infinity;
+  if (scanRefreshInFlight || age < staleMs) return;
+  scanRefreshInFlight = true;
+  try {
+    const result = await runQuickEdge();
+    if (!result.success && ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'auto_scan', error: result.error } }));
+    }
+  } finally {
+    scanRefreshInFlight = false;
+  }
+}
+
+wss.on('connection', ws => {
+  ws.isAlive = true;
+  ws.on('pong', wsHeartbeat);
+
+  ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
+  ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
+  ws.send(JSON.stringify({ type: 'config', data: loadConfig() }));
+  ws.send(JSON.stringify({ type: 'log', data: rationaleLogs.slice(-80) }));
+  ws.send(JSON.stringify({ type: 'scan_results', data: lastScan }));
+  ws.send(JSON.stringify({ type: 'edges', data: edgeHistory.slice(-200) }));
+  ws.send(JSON.stringify({ type: 'ticker', data: cityTicker }));
+  ws.send(JSON.stringify({ type: 'auto_trading_status', data: { enabled: autoTradingEnabled } }));
+  ws.send(JSON.stringify({ type: 'calibration_diagnostics', data: getCalibrationDiagnostics() }));
+  ws.send(JSON.stringify({ type: 'ml_model', data: mlModel }));
+  ws.send(JSON.stringify({ type: 'training_data', data: trainingData }));
+
+  // Auto-load fresh data for dashboard clients
+  emitBankrPositions(ws, { force: false }).catch(e => {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: e.message } }));
+    }
+  });
+  maybeRefreshScanForDashboard(ws).catch(e => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'auto_scan', error: e.message } }));
+  });
+
+  ws._lastBankrLoadAt = 0;
+  ws.on('message', async raw => {
+    let cmd;
+    try { cmd = JSON.parse(raw); } catch { return; }
+
+    if (cmd.type === 'run_scan') {
+      const result = await runQuickEdge();
+      ws.send(JSON.stringify({ type: 'command_result', data: result }));
+    }
+
+    if (cmd.type === 'refresh_positions') {
+      ws.send(JSON.stringify({ type: 'positions', data: loadPositions() }));
+      ws.send(JSON.stringify({ type: 'history', data: loadTradeHistory() }));
+    }
+
+    if (cmd.type === 'load_bankr_positions') {
+      const now = Date.now();
+      // Block if a sync is already in-flight OR if clicked within 15s
+      if (bankrSyncInFlight) {
+        addRationale('[Load Positions] Bankr sync already in progress — attaching to existing job.');
+        await emitBankrPositions(ws, { force: false, userInitiated: true });
+        return;
+      }
+      if (now - (ws._lastBankrLoadAt || 0) < 15000) {
+        addRationale('[Load Positions] Debounced — last load was <15s ago.');
+        return;
+      }
+      ws._lastBankrLoadAt = now;
+
+      // Always force refresh on user button click for reliable results
+      const force = true;
+      addRationale(`[Load Positions] User-triggered fetch from Bankr (force=${force})...`);
+      await emitBankrPositions(ws, { force, userInitiated: true });
+    }
+
+    if (cmd.type === 'toggle_auto_trading') {
+      autoTradingEnabled = !!cmd.data?.enabled;
+      broadcast('auto_trading_status', { enabled: autoTradingEnabled });
+      addRationale(`Auto trading ${autoTradingEnabled ? 'ENABLED' : 'DISABLED'}.`);
+      if (autoTradingEnabled) maybeAutoTrade();
+    }
+
+    if (cmd.type === 'manual_trade') {
+      const market = cmd.data || {};
+      const marketId = String(market.marketId || '').trim();
+      const marketTitle = String(market.marketTitle || '').trim();
+      const amount = Number(market.amount || 5);
+
+      if (!marketId || !marketTitle) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'marketId and marketTitle are required' } }));
+        return;
+      }
+      if (!Number.isFinite(amount) || amount < 1) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'amount must be >= $1' } }));
+        return;
+      }
+
+      const balance = await getBankrRealBalance((u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-balance', ...u } }));
+      });
+      if (balance !== null && balance < amount) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: `Insufficient balance: $${balance.toFixed(4)} available, need $${amount.toFixed(2)}` } }));
+        return;
+      }
+
+      const fakeEdge = {
+        id: marketId,
+        market: marketTitle,
+        direction: (market.outcome || 'yes').toUpperCase() === 'YES' ? 'BUY YES' : 'BUY NO'
+      };
+
+      const runId = makeRunId('manual');
+      const decisionId = makeDecisionId(marketId, fakeEdge.direction, makeDecisionBucket(60 * 1000));
+      const decisionCtx = {
+        runId,
+        decisionId,
+        marketId,
+        side: fakeEdge.direction,
+        source: 'manual',
+        decisionType: 'open'
+      };
+
+      if (isDuplicateDecision(decisionId)) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'Duplicate manual trade decision blocked for this market/side/cycle.', decisionId } }));
+        return;
+      }
+
+      checkpointDecision(decisionCtx, 'DECISION_GENERATED', {
+        amount,
+        edgePercent: market.edgePercent ?? null,
+        confidencePercent: market.confidencePercent ?? null
+      });
+
+      const result = await executeViaBankr(fakeEdge, amount, (u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual', market: fakeEdge.market, runId, decisionId, ...u } }));
+        addRationale(`Manual trade Bankr: ${u.message || u.status || u.phase}`);
+      }, decisionCtx);
+
+      if (result.success && !result.dryRun) {
+        try {
+          recordPosition({
+            marketId: fakeEdge.id,
+            marketTitle: fakeEdge.market,
+            side: fakeEdge.direction,
+            sizeUSD: amount,
+            edgePercent: market.edgePercent ?? null,
+            confidencePercent: market.confidencePercent ?? null,
+            entryYesProb: market.entryYesProb ?? null,
+            source: 'manual'
+          });
+          checkpointDecision(decisionCtx, 'STATE_COMMITTED', { committedAt: nowIso() });
+        } catch (e) {
+          checkpointDecision(decisionCtx, 'STATE_COMMIT_FAILED', { reason: e.message });
+          ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: `Order filled but state commit failed: ${e.message}`, decisionId, runId } }));
+          return;
+        }
+      }
+
+      ws.send(JSON.stringify({ type: 'trade_result', data: { ...result, decisionId, runId } }));
+      if (result.success && !result.dryRun) {
+        await emitBankrPositions(ws, { force: true });
+      }
+    }
+
+
+    if (cmd.type === 'close_selected_positions') {
+      const selected = cmd.data?.positions || [];
+      if (!Array.isArray(selected) || !selected.length) {
+        ws.send(JSON.stringify({ type: 'close_selected_result', data: { success: false, error: 'No positions selected' } }));
+        return;
+      }
+
+      const allLocal = loadPositions().positions || [];
+      const results = [];
+
+      for (const item of selected) {
+        const marketId = String(item.marketId || '');
+        const pct = Math.max(1, Math.min(100, Number(item.percent || 100)));
+        const localPos = allLocal
+          .filter(p => String(p.marketId) === marketId)
+          .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
+
+        if (!localPos) {
+          results.push({ marketId, success: false, error: 'No local position record found for selected market', percent: pct });
+          continue;
+        }
+
+        const marketTitle = item.marketTitle || localPos?.marketTitle || `Market ${marketId}`;
+        const closeDirection = reverseDirectionFromAction(localPos?.action || item.side || 'BUY YES');
+        const baseSize = Number(localPos?.sizeUSD || 5);
+        const amount = Number(Math.max(1, (baseSize * pct / 100)).toFixed(2));
+
+        const runId = makeRunId('close');
+        const decisionId = makeDecisionId(marketId, closeDirection, makeDecisionBucket(60 * 1000));
+        const decisionCtx = {
+          runId,
+          decisionId,
+          marketId,
+          side: closeDirection,
+          source: 'manual-close',
+          decisionType: 'close'
+        };
+
+        if (isDuplicateDecision(decisionId)) {
+          results.push({ marketId, success: false, error: 'Duplicate close decision blocked for this market/side/cycle', percent: pct, decisionId });
+          continue;
+        }
+
+        checkpointDecision(decisionCtx, 'DECISION_GENERATED', { amount, percent: pct });
+
+        updatePositionLifecycle(localPos, {
+          status: 'exit_requested',
+          exitReason: `Manual close requested (${pct}%)`,
+          requestedClosePercent: pct,
+          plannedExitAt: new Date().toISOString(),
+          verificationStatus: 'pending'
+        });
+
+        const result = await executeViaBankr({ id: marketId, market: marketTitle, direction: closeDirection }, amount, (u) => {
+          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-close', market: marketTitle, runId, decisionId, ...u } }));
+        }, decisionCtx);
+
+        if (result.success) {
+          updatePositionLifecycle(localPos, {
+            status: 'close_pending_verification',
+            closeRequestJobId: result.jobId || null,
+            closeSubmittedAt: new Date().toISOString(),
+            verificationStatus: result.unverified ? 'pending_unverified' : 'pending'
+          });
+
+          const verify = await verifyPositionClosedWithBankr(localPos, (u) => {
+            ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-close-verify', market: marketTitle, ...u } }));
+          });
+
+          if (verify.verified) {
+            closePositionRecord(localPos, `Manual close verified (${pct}%)`, localPos.pnlPercent ?? null, { verificationNote: verify.reason });
+          } else {
+            updatePositionLifecycle(localPos, {
+              status: 'close_unverified',
+              verificationStatus: 'unverified',
+              verificationNote: verify.reason,
+              closeVerificationCheckedAt: new Date().toISOString()
+            });
+          }
+        } else {
+          updatePositionLifecycle(localPos, {
+            status: 'open',
+            verificationStatus: 'failed',
+            verificationNote: `Manual close submit failed: ${result.error}`
+          });
+        }
+
+        results.push({ marketId, success: !!result.success, error: result.error || null, jobId: result.jobId || null, percent: pct });
+      }
+
+      await emitBankrPositions(ws, { force: true });
+      ws.send(JSON.stringify({ type: 'close_selected_result', data: { success: results.some(r => r.success), results } }));
+    }
+
+
+    if (cmd.type === 'manual_exit') {
+      const payload = cmd.data || {};
+      const marketId = String(payload.marketId || '');
+      const amount = Number(payload.amount || 5);
+      const allLocal = loadPositions().positions || [];
+      const localPos = allLocal
+        .filter(p => String(p.marketId) === marketId)
+        .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
+
+      if (!localPos) {
+        ws.send(JSON.stringify({ type: 'exit_result', data: { success: false, error: `No local position found for market ${marketId}` } }));
+        return;
+      }
+
+      const title = payload.marketTitle || localPos?.marketTitle || `Market ${marketId}`;
+      const direction = reverseDirectionFromAction(localPos?.action || payload.side || 'BUY YES');
+
+      updatePositionLifecycle(localPos, {
+        status: 'exit_requested',
+        verificationStatus: 'pending',
+        exitReason: payload.reason || 'Manual exit',
+        plannedExitAt: new Date().toISOString()
+      });
+
+      const result = await executeViaBankr({ id: marketId, market: title, direction }, amount, (u) => {
+        ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit', market: title, ...u } }));
+      });
+
+      if (result.success) {
+        updatePositionLifecycle(localPos, {
+          status: 'close_pending_verification',
+          closeRequestJobId: result.jobId || null,
+          closeSubmittedAt: new Date().toISOString(),
+          verificationStatus: result.unverified ? 'pending_unverified' : 'pending',
+          exitReason: payload.reason || 'Manual exit'
+        });
+
+        const verify = await verifyPositionClosedWithBankr(localPos, (u) => {
+          ws.send(JSON.stringify({ type: 'bankr_status', data: { scope: 'manual-exit-verify', market: title, ...u } }));
+        });
+
+        if (verify.verified) {
+          closePositionRecord(localPos, payload.reason || 'Manual exit verified', localPos.pnlPercent ?? null, { verificationNote: verify.reason });
+        } else {
+          updatePositionLifecycle(localPos, {
+            status: 'close_unverified',
+            verificationStatus: 'unverified',
+            verificationNote: verify.reason,
+            closeVerificationCheckedAt: new Date().toISOString()
+          });
+        }
+      } else {
+        updatePositionLifecycle(localPos, {
+          status: 'open',
+          verificationStatus: 'failed',
+          verificationNote: `Manual exit failed: ${result.error}`
+        });
+      }
+
+      ws.send(JSON.stringify({ type: 'exit_result', data: result }));
+      await emitBankrPositions(ws, { force: true });
+    }
+
+
+    if (cmd.type === 'manual_cancel') {
+      ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: false, error: 'Bankr job cancel is not supported by this dashboard yet.' } }));
+    }
+  });
+});
+
+setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
+setInterval(() => {
+  if (!autoTradingEnabled && !scanInFlight) {
+    runQuickEdge().catch(e => addRationale(`Background scan refresh error: ${e.message}`));
+  }
+}, 10 * 60 * 1000);
+setInterval(() => refreshTicker(), 120000);
+setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
+setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
+
+function scheduleExitLoop() {
+  const positions = (loadPositions().positions || []);
+  const activeCount = positions.filter(p => ['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase())).length;
+  const delayMs = activeCount > 0 ? 15 * 60 * 1000 : 30 * 60 * 1000;
+  if (exitLoop) clearTimeout(exitLoop);
+  exitLoop = setTimeout(async () => {
+    try {
+      await checkExits();
+    } catch (e) {
+      addRationale(`Exit loop error: ${e.message}`);
+    } finally {
+      scheduleExitLoop();
+    }
+  }, delayMs);
+}
+
+server.listen(PORT, HOST, async () => {
+  console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
+  addRationale('Dashboard server started.');
+  await reconcilePendingJobsOnStartup();
+  await refreshTicker();
+  await runQuickEdge().catch(e => addRationale(`Startup scan error: ${e.message}`));
+  await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
+  await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
+  await checkExits();
+  scheduleExitLoop();
+});

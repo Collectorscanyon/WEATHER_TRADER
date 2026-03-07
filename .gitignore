@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.local
+.env.*.local
+*.log
+logs/
+state/
+*.json
+!quick-edge.js
+!package*.json
+!.gitignore
+.DS_Store
+*.swp
+*.swo
+*~
+.openclaw/

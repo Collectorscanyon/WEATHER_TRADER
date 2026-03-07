@@ -1,0 +1,468 @@
+const DEFAULT_WS = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
+const AUTH_WS_FALLBACK = location.host.includes('weatherclaw-backend.onrender.com')
+  ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://cGVycnk6NTE1MQ==@weatherclaw-backend.onrender.com`
+  : DEFAULT_WS;
+const WS_URL = (new URLSearchParams(location.search).get('ws')) || localStorage.getItem('weatherclaw_ws_url') || AUTH_WS_FALLBACK;
+if (new URLSearchParams(location.search).get('ws')) localStorage.setItem('weatherclaw_ws_url', WS_URL);
+if (!localStorage.getItem('weatherclaw_ws_url') && WS_URL !== DEFAULT_WS) localStorage.setItem('weatherclaw_ws_url', WS_URL);
+const ws = new WebSocket(WS_URL);
+let edgeChart, calImpactChart, sourceChart;
+let manualTradeInFlight = false;
+let activeManualJobId = null;
+let scanInFlight = false;
+let lastOpportunities = [];
+
+function showAlert(text){
+  const el=document.getElementById('alerts');
+  if(!el) return;
+  el.classList.remove('hidden');
+  el.textContent = text;
+}
+
+function setScanLoading(loading){
+  const btn=document.getElementById('run-scan');
+  const spinner=document.getElementById('scan-spinner');
+  const label=document.getElementById('scan-label');
+  if(!btn || !label) return;
+  scanInFlight = loading;
+  btn.disabled = loading;
+  btn.classList.toggle('opacity-60', loading);
+  btn.classList.toggle('cursor-not-allowed', loading);
+  if (spinner) spinner.classList.toggle('hidden', !loading);
+  label.textContent = loading ? 'Scanning…' : 'Scan';
+}
+
+function setBuyLoading(loading, label='Submit Buy'){
+  const btn=document.getElementById('execute-trade');
+  if(!btn) return;
+  manualTradeInFlight = loading;
+  btn.disabled = loading;
+  btn.classList.toggle('opacity-60', loading);
+  btn.classList.toggle('cursor-not-allowed', loading);
+  btn.textContent = loading ? label : 'Submit Buy';
+}
+
+function initCharts(){
+  edgeChart = new Chart(document.getElementById('edgeChart'), {type:'line',data:{labels:[],datasets:[{label:'Top Edge',data:[],borderColor:'#22d3ee'},{label:'Top Conf',data:[],borderColor:'#a78bfa'},{label:'Qualifying',data:[],borderColor:'#34d399'}]}});
+  calImpactChart = new Chart(document.getElementById('calImpactChart'), {type:'line',data:{labels:[],datasets:[{label:'Pre',data:[],borderColor:'#f59e0b'},{label:'Post',data:[],borderColor:'#22c55e'}]}});
+  sourceChart = new Chart(document.getElementById('sourceChart'), {type:'bar',data:{labels:[],datasets:[{label:'MAE proxy',data:[],backgroundColor:'#60a5fa'}]}});
+}
+
+function setText(id,v){const e=document.getElementById(id); if(e)e.textContent=v;}
+function renderPositionCards(positions){
+  const wrap=document.getElementById('positions-cards');
+  if(!wrap) { console.error('positions-cards element not found'); return; }
+  const rows=(positions||[]);
+  console.log('Rendering positions:', rows.length, rows.slice(0,2));
+  if(!rows.length){ wrap.innerHTML='<div class="text-slate-400 text-sm">No open positions.</div>'; return; }
+
+  try {
+  wrap.innerHTML = rows.map((p)=>{
+    const mid = p.marketId||p.conditionId||'';
+    const titleRaw = (p.marketTitle||p.market||mid||'');
+    const title = titleRaw.replace(/"/g,'&quot;');
+    const pnlPct = (p.pnlPercent!=null)?Number(p.pnlPercent).toFixed(1):null;
+    const pnlUsd = (p.pnlUsd!=null)?Number(p.pnlUsd).toFixed(2):null;
+    const side = p.side || p.action || p.direction || '-';
+    const date = p.dateBucket || p.date || (p.endDate?String(p.endDate).slice(0,10):'');
+
+    // size may be null/unknown if Bankr doesn't compute notional; display shares-based estimate when possible
+    const size = (p.sizeUSD==null ? null : Number(p.sizeUSD));
+    const shares = (p.shares==null ? null : Number(p.shares));
+    const entry = (p.entryPrice!=null ? Number(p.entryPrice) : (p.avgEntryPrice!=null ? Number(p.avgEntryPrice) : null));
+    const current = (p.currentPrice!=null ? Number(p.currentPrice) : null);
+    const estNotional = (size==null || size===0) && shares!=null && entry!=null ? (shares*entry) : null;
+
+    return `<article class="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2" data-mid="${mid}" data-title="${title}" data-side="${side}">
+      <div class="flex items-start justify-between gap-2">
+        <div class="font-semibold text-sm leading-5">${title}</div>
+        <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${date || '-'}</span>
+      </div>
+      <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+        <div><span class="text-slate-400">Side:</span> ${side}</div>
+        <div><span class="text-slate-400">Shares:</span> ${shares!=null?shares.toFixed(2):'-'}</div>
+        <div><span class="text-slate-400">Entry:</span> ${entry!=null ? (entry*100).toFixed(2)+'%' : '-'}</div>
+        <div><span class="text-slate-400">Current:</span> ${current!=null ? (current*100).toFixed(2)+'%' : '-'}</div>
+        <div><span class="text-slate-400">Notional:</span> ${size && size>0 ? ('$'+size.toFixed(2)) : (estNotional!=null ? ('~$'+estNotional.toFixed(2)) : '-')}</div>
+        <div><span class="text-slate-400">PnL:</span> ${pnlUsd!=null?('$'+pnlUsd):'-'} (${pnlPct!=null?(pnlPct+'%'):'-'})</div>
+      </div>
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <label class="flex items-center gap-2 text-xs"><input type="checkbox" class="pos-select" data-mid="${mid}" data-title="${title}" data-side="${side}"/> Select</label>
+        <div class="flex items-center gap-2 text-xs">
+          <span class="text-slate-400">Close %</span>
+          <input class="pos-percent bg-slate-800 border border-slate-700 rounded px-2 py-1 w-20" type="number" min="1" max="100" value="100" data-mid="${mid}" />
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+  } catch(e) {
+    console.error('Error in renderPositionCards:', e);
+    wrap.innerHTML='<div class="text-rose-400 text-sm">Error rendering positions. Check console.</div>';
+  }
+}
+
+function updatePositions(data){
+  // legacy local positions updates - now just refresh the view
+  renderPositionCards(getFilteredPositions());
+}
+
+let lastBankrPositions = [];
+let posWeatherOnly = true;
+
+function isWeatherPosition(p){
+  const t = String(p.marketTitle||p.market||'').toLowerCase();
+  // Always show Bankr-sourced stub positions (they have generic titles like "Open Position 12345")
+  if (p.source === 'bankr' || p.source === 'bankr-direct' || p.source === 'bankr-cache' || p.source === 'direct-api') return true;
+  if (/open position\s+\d{4,}/.test(t)) return true;
+  if (/position\s+\d{4,}/.test(t)) return true;
+  return /(highest temperature|temperature|°c|°f|precipitation|inches|rain|snow|weather|polymarket)/.test(t);
+}
+
+function getFilteredPositions(){
+  const rows=[...lastBankrPositions];
+  return posWeatherOnly ? rows.filter(isWeatherPosition) : rows;
+}
+
+function updateBankrPositions(data){
+  lastBankrPositions = data?.positions || data || [];
+  renderPositionCards(getFilteredPositions());
+}
+function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
+function updateTicker(data){
+  const txt=(data||[]).map(x=>`${x.city}: ${x.f}°F`).join(' • ') || 'Waiting for ticker…';
+  document.getElementById('ticker').innerHTML=`<div class="ticker-track"><span class="ticker-item">${txt}</span><span class="ticker-item">${txt}</span></div>`;
+}
+
+function renderOpportunities(rows){
+  const list=document.getElementById('scan-list');
+  if(!rows.length){ list.innerHTML='<div class="text-slate-400 text-sm">No opportunities yet.</div>'; return; }
+
+  const badgeFor=(edge,i)=>{
+    if(i===0) return '⭐ Best Pick';
+    if(edge>=60) return '🔥🔥🔥 Triple Fire';
+    if(edge>=40) return '🔥🔥 Double Fire';
+    if(edge>=25) return '🔥 Fire';
+    return '🧊 Watch';
+  };
+
+  list.innerHTML=rows.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
+    <div class="flex items-start justify-between gap-2">
+      <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
+      <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
+    </div>
+    <div class="text-xs text-amber-300 font-semibold">${badgeFor(Number(m.edge||0), i)}</div>
+    <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+      <div><span class="text-slate-400">Side:</span> ${m.direction||'-'}</div>
+      <div><span class="text-slate-400">Edge:</span> ${m.edge||0}%</div>
+      <div><span class="text-slate-400">Confidence:</span> ${m.overallConfidence||m.confidence||0}%</div>
+      <div><span class="text-slate-400">Current Odds:</span> ${m.marketProbPercent??m.marketProb??'-'}%</div>
+      <div><span class="text-slate-400">Spread:</span> ${m.spreadPercent??'-'}%</div>
+      <div><span class="text-slate-400">Liquidity:</span> ${m.liquidity??m.volume??'-'}</div>
+    </div>
+  </article>`).join('');
+
+  list.querySelectorAll('article[data-id]').forEach(card=>card.onclick=()=>{
+    document.getElementById('manual-market-id').value=card.dataset.id||'';
+    document.getElementById('manual-market-title').value=card.dataset.market||'';
+    document.getElementById('manual-outcome').value=card.dataset.outcome||'yes';
+    document.getElementById('manual-amount').value=Math.min(10, Number(card.dataset.size||5));
+    document.getElementById('manual-market-id')?.scrollIntoView({behavior:'smooth', block:'center'});
+  });
+}
+
+function applyOppSort(sortKey){
+  const rows=[...lastOpportunities];
+  const num = (v)=>{ const n=Number(v); return Number.isFinite(n)?n:0; };
+  if(sortKey==='edge') rows.sort((a,b)=>num(b.edge)-num(a.edge));
+  else if(sortKey==='conf') rows.sort((a,b)=>num(b.overallConfidence||b.confidence)-num(a.overallConfidence||a.confidence));
+  else if(sortKey==='soonest') rows.sort((a,b)=>new Date(a.endDate||a.endDateIso||a.end||a.date||0)-new Date(b.endDate||b.endDateIso||b.end||b.date||0));
+  else if(sortKey==='latest') rows.sort((a,b)=>new Date(b.endDate||b.endDateIso||b.end||b.date||0)-new Date(a.endDate||a.endDateIso||a.end||a.date||0));
+  else if(sortKey==='liq') rows.sort((a,b)=>num(b.liquidity||b.volume)-num(a.liquidity||a.volume));
+  else if(sortKey==='spread') rows.sort((a,b)=>num(a.spreadPercent)-num(b.spreadPercent));
+  // rank: keep existing order
+  renderOpportunities(rows.slice(0,30));
+}
+
+function updateScanList(scan){
+  lastOpportunities = (scan?.allEdges||scan?.edges||[]);
+  const sortKey = document.getElementById('opp-sort')?.value || 'rank';
+  applyOppSort(sortKey);
+}
+function updateEdges(data){
+  const d=(data||[]).slice(-80);
+  edgeChart.data.labels=d.map(x=>new Date(x.timestamp).toLocaleTimeString());
+  edgeChart.data.datasets[0].data=d.map(x=>x.topEdge||0);
+  edgeChart.data.datasets[1].data=d.map(x=>x.topConfidence||0);
+  edgeChart.data.datasets[2].data=d.map(x=>x.qualifyingCount||0);
+  edgeChart.update();
+}
+function updateCalibration(diag){
+  if(!diag) return;
+  setText('cal-impact', `${diag.overview?.confidenceImpact||0}%`);
+  setText('cal-mae', diag.overview?.maeReduction||0);
+  setText('cal-cities', diag.overview?.activeCities||0);
+  setText('cal-samples', diag.overview?.totalSamples||0);
+
+  const per=diag.perCity||[];
+  document.getElementById('cal-body').innerHTML=per.slice(0,25).map(r=>`<tr><td>${r.city}</td><td>${r.samples}</td><td>${r.preConfidence}%</td><td class="${r.calibrationDelta>=0?'text-emerald-400':'text-rose-400'}">${r.calibrationDelta}</td><td>${r.postConfidence}%</td><td>${Number(r.mae||0).toFixed(2)}</td><td>${r.notes||''}</td></tr>`).join('');
+
+  const series=diag.impactSeries||[];
+  calImpactChart.data.labels=series.slice(-80).map(x=>new Date(x.timestamp).toLocaleTimeString());
+  calImpactChart.data.datasets[0].data=series.slice(-80).map(x=>x.pre||0);
+  calImpactChart.data.datasets[1].data=series.slice(-80).map(x=>x.post||0);
+  calImpactChart.update();
+
+  const src=diag.sourceReliability||[];
+  sourceChart.data.labels=src.map(x=>x.source);
+  sourceChart.data.datasets[0].data=src.map(x=>x.mae);
+  sourceChart.update();
+}
+
+initCharts();
+setLoadPositionsLoading(true);
+
+ws.addEventListener('open', ()=>{
+  setText('last-update',`Connected at ${new Date().toLocaleTimeString()}`);
+  const el=document.getElementById('alerts');
+  if (el) el.classList.add('hidden');
+});
+ws.addEventListener('error', ()=>{
+  showAlert('WebSocket connection issue. Trying to recover...');
+});
+ws.addEventListener('close', ()=>{
+  setText('last-update',`Disconnected at ${new Date().toLocaleTimeString()}`);
+  setScanLoading(false);
+  setLoadPositionsLoading(false);
+  showAlert('WebSocket disconnected. Auto-retrying in 3s...');
+  setTimeout(()=>location.reload(), 3000);
+});
+ws.onmessage=(ev)=>{
+  const msg=JSON.parse(ev.data);
+  setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
+  if(msg.type==='positions') updatePositions(msg.data);
+  if(msg.type==='bankr_positions') {
+    setLoadPositionsLoading(false);
+    if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
+    const count = msg.data?.positions?.length || 0;
+    const err = msg.data?.error;
+    const src = msg.data?.source || '';
+    const el=document.getElementById('alerts');
+    el.classList.remove('hidden');
+    el.textContent = err ? `Error: ${err}` : `Loaded ${count} position(s) from Bankr${src ? ' ('+src+')' : ''}`;
+    try {
+      updateBankrPositions(msg.data);
+    } catch(e) {
+      console.error('Error rendering positions:', e);
+      el.textContent='Error rendering positions. Check console.';
+    }
+  }
+  if(msg.type==='log') updateLogs(msg.data);
+  if(msg.type==='ticker') updateTicker(msg.data);
+  if(msg.type==='scan_results') updateScanList(msg.data);
+  if(msg.type==='command_result') {
+    if (msg.data?.scope === 'load_bankr_positions') {
+      // Loading stays true until bankr_positions arrives
+      if (msg.data?.success === false) {
+        setLoadPositionsLoading(false);
+        if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
+        const el=document.getElementById('alerts');
+        el.classList.remove('hidden');
+        el.textContent = `Failed: ${msg.data?.error||'unknown'}`;
+      }
+    } else {
+      setScanLoading(false);
+      const el=document.getElementById('alerts');
+      if(msg.data?.success===false){
+        el.classList.remove('hidden');
+        el.textContent = `⚠️ Scan failed: ${msg.data?.error||'unknown'}`;
+      }
+    }
+  }
+  if(msg.type==='edges') updateEdges(msg.data);
+  if(msg.type==='calibration_diagnostics') updateCalibration(msg.data);
+  if(msg.type==='auto_trading_status') {
+    const el=document.getElementById('auto-trading-toggle');
+    if(el) el.checked=!!msg.data?.enabled;
+  }
+  if(msg.type==='trade_result') {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden');
+    el.textContent = msg.data?.success ? '✅ Manual buy submitted.' : `❌ Buy failed: ${msg.data?.error||'unknown'}`;
+    setBuyLoading(false);
+    activeManualJobId = null;
+  }
+  if(msg.type==='manual_cancel_result') {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden');
+    el.textContent = msg.data?.success ? '🛑 Cancel request sent.' : `⚠️ Cancel issue: ${msg.data?.error||'unknown'}`;
+    setBuyLoading(false);
+    activeManualJobId = null;
+  }
+  if(msg.type==='exit_result') {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden');
+    el.textContent = msg.data?.success ? '✅ Manual exit submitted.' : `❌ Exit failed: ${msg.data?.error||'unknown'}`;
+  }
+  if(msg.type==='bankr_status' && msg.data?.scope==='manual') {
+    console.log('[Trade] Bankr status update:', msg.data);
+    if(msg.data?.phase==='submitted' && msg.data?.jobId) {
+      activeManualJobId = msg.data.jobId;
+      // Button already disabled, just update label with job ID
+      const btn = document.getElementById('execute-trade');
+      if (btn) {
+        btn.textContent = `Job: ${activeManualJobId.slice(-8)}...`;
+      }
+    }
+    if(msg.data?.phase === 'completed' || msg.data?.phase === 'filled') {
+      // Job completed - re-enable button
+      manualTradeInFlight = false;
+      activeManualJobId = null;
+      const btn = document.getElementById('execute-trade');
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('opacity-60', 'cursor-not-allowed');
+        btn.textContent = 'Submit Buy';
+      }
+    }
+  }
+  // Handle explicit trade_result message too
+  if(msg.type === 'trade_result') {
+    manualTradeInFlight = false;
+    activeManualJobId = null;
+    const btn = document.getElementById('execute-trade');
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('opacity-60', 'cursor-not-allowed');
+      btn.textContent = 'Submit Buy';
+    }
+  }
+  if(msg.type==='bankr_status') {
+    if (msg.data?.scope === 'load-positions') {
+      const el=document.getElementById('alerts');
+      el.classList.remove('hidden');
+      const jobNote = msg.data?.jobId ? ` [Job: ${String(msg.data.jobId).slice(-8)}]` : '';
+      el.textContent = (msg.data?.message || 'Fetching positions...') + jobNote;
+    }
+  }
+  if(msg.type==='close_selected_result') {
+    const el=document.getElementById('alerts');
+    el.classList.remove('hidden');
+    const results = msg.data?.results || [];
+    const ok = results.filter(r=>r.success).length;
+    const fail = results.length - ok;
+    el.textContent = fail ? `Closed ${ok} position(s); ${fail} failed.` : `Closed ${ok} position(s).`;
+    setLoadPositionsLoading(false);
+  }
+  if(msg.type==='ml_model') {
+    window.latestMlModel = msg.data;
+  }
+  if(msg.type==='training_data') {
+    window.latestTrainingData = msg.data;
+  }
+
+  if(msg.type==='new_markets_alert'){
+    const el=document.getElementById('alerts');
+    el.classList.remove('hidden');
+    el.textContent=`🚨 New markets: ${msg.data.count} | ${msg.data.dates.join(', ')}`;
+  }
+};
+
+document.getElementById('run-scan').onclick=()=>{
+  if (scanInFlight) return;
+  if (ws.readyState !== WebSocket.OPEN) {
+    showAlert('Scanner unavailable: WebSocket not connected. Refresh dashboard.');
+    return;
+  }
+  setScanLoading(true);
+  ws.send(JSON.stringify({type:'run_scan'}));
+};
+document.getElementById('auto-trading-toggle').onchange=(e)=>ws.send(JSON.stringify({type:'toggle_auto_trading',data:{enabled:e.target.checked}}));
+document.getElementById('opp-sort').onchange=()=>applyOppSort(document.getElementById('opp-sort').value);
+
+document.getElementById('pos-filter-weather').onchange=(e)=>{
+  posWeatherOnly = !!e.target.checked;
+  localStorage.setItem('weatherclaw_pos_weather_only', posWeatherOnly ? '1' : '0');
+  renderPositionCards(getFilteredPositions());
+};
+
+// Restore weather-only preference
+try {
+  const saved = localStorage.getItem('weatherclaw_pos_weather_only');
+  if (saved !== null) {
+    posWeatherOnly = saved === '1';
+    const cb = document.getElementById('pos-filter-weather');
+    if (cb) cb.checked = posWeatherOnly;
+  }
+} catch(e) {}
+
+function setLoadPositionsLoading(loading){
+  const btn=document.getElementById('load-bankr-positions');
+  if(!btn) return;
+  btn.disabled=loading;
+  btn.classList.toggle('opacity-60', loading);
+  btn.classList.toggle('cursor-not-allowed', loading);
+  btn.innerHTML=loading
+    ? '<span class="inline-block w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin mr-2"></span>Loading…'
+    : 'Load Current Positions';
+}
+
+let _posLoadTimeout = null;
+
+document.getElementById('load-bankr-positions').onclick=()=>{
+  if (ws.readyState !== WebSocket.OPEN) {
+    showAlert('Load positions unavailable: WebSocket not connected. Refresh dashboard.');
+    return;
+  }
+  setLoadPositionsLoading(true);
+  // Always force a fresh load and mark as user-initiated
+  ws.send(JSON.stringify({type:'load_bankr_positions', data:{ force:true }}));
+
+  // Client-side safety timeout: if no bankr_positions response in 60s, reset button
+  if (_posLoadTimeout) clearTimeout(_posLoadTimeout);
+  _posLoadTimeout = setTimeout(()=>{
+    setLoadPositionsLoading(false);
+    showAlert('Position load timed out (260s). Bankr may be slow — try again in 30s.');
+  }, 260000);
+};
+
+document.getElementById('close-selected').onclick=()=>{
+  const selected=[...document.querySelectorAll('.pos-select:checked')];
+  const payload = selected.map(cb=>{
+    const mid = cb.dataset.mid;
+    const pctEl = document.querySelector(`.pos-percent[data-mid="${mid}"]`);
+    const pct = Math.max(1, Math.min(100, Number(pctEl?.value || 100)));
+    return { marketId: mid, marketTitle: cb.dataset.title || '', side: cb.dataset.side || '', percent: pct };
+  });
+  if(!payload.length) {
+    const el=document.getElementById('alerts'); el.classList.remove('hidden'); el.textContent='Select at least one position to close.';
+    return;
+  }
+  ws.send(JSON.stringify({type:'close_selected_positions', data:{ positions: payload }}));
+};
+document.getElementById('execute-trade').onclick=()=>{
+  if (manualTradeInFlight) {
+    console.log('[Trade] Blocked - trade already in flight');
+    return;
+  }
+  // Immediately disable button before sending to prevent double-clicks
+  const btn = document.getElementById('execute-trade');
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('opacity-60', 'cursor-not-allowed');
+    btn.textContent = 'Submitting…';
+  }
+  manualTradeInFlight = true;
+  
+  const payload = {
+    marketId: document.getElementById('manual-market-id').value,
+    marketTitle: document.getElementById('manual-market-title').value,
+    outcome: document.getElementById('manual-outcome').value,
+    amount: Number(document.getElementById('manual-amount').value || 5)
+  };
+  console.log('[Trade] Sending manual trade:', payload);
+  ws.send(JSON.stringify({type:'manual_trade', data: payload}));
+};
+document.getElementById('cancel-trade').onclick=()=>{
+  if (!manualTradeInFlight) return;
+  ws.send(JSON.stringify({type:'manual_cancel',data:{jobId:activeManualJobId}}));
+};
+document.getElementById('execute-exit').onclick=()=>ws.send(JSON.stringify({type:'manual_exit',data:{marketId:document.getElementById('exit-market-id').value,marketTitle:document.getElementById('exit-market-title').value,amount:Number(document.getElementById('exit-amount').value||5),reason:document.getElementById('exit-reason').value||'manual exit'}}));
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
