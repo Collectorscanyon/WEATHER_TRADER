@@ -100,7 +100,11 @@ function loadJson(file, fallback) {
 
 // Load ML model data at startup
 let mlModel = loadJson(path.join(STATE_DIR, 'ml-forecaster.json'), { trainedWeights: { cityBiases: {} }, modelVersion: '1.0.0' });
-let trainingData = loadJson(path.join(STATE_DIR, 'training-data.json'), { records: [] });
+// Try state dir first, then fall back to root (dashboard folder)
+let trainingData = loadJson(path.join(STATE_DIR, 'training-data.json'), null);
+if (!trainingData || !trainingData.records) {
+  trainingData = loadJson(path.join(ROOT, 'training-data.json'), { records: [] });
+}
 console.log(`ML Model loaded: ${Object.keys(mlModel.trainedWeights?.cityBiases || {}).length} cities`);
 console.log(`Training data: ${trainingData.records?.length || 0} records`);
 
