@@ -945,7 +945,7 @@ async function scan() {
   const { localCityMarkets, methodCounts } = await discoverLocalCityMarkets({ now: scanStart });
   const localDiscovery = methodCounts;
   if (localCityMarkets && localCityMarkets.length > 0) {
-    console.log(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=${localCityMarkets.length}`);
+    console.error(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=${localCityMarkets.length}`);
     // Merge with existing markets (dedupe)
     const existingIds = new Set(markets.map(m => m.id));
     for (const m of localCityMarkets) {
@@ -954,7 +954,7 @@ async function scan() {
       }
     }
   } else {
-    console.log(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=0`);
+    console.error(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=0`);
   }
   const diagnostics = {
     mode,
@@ -1148,6 +1148,7 @@ async function scan() {
       highConfidenceSet: tierB,
       allEdges: showAll ? edges : undefined,
       skippedDetails: showAll ? skipped : undefined,
+      localDiscovery,
       ensemble: true,
       mlEnabled: useML,
       calibrationEnabled: true,
