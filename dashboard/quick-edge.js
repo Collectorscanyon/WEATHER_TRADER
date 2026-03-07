@@ -189,7 +189,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
   // Fetch broad universe (no tag filter), then client-side filter
   const rawMarkets = [];
   const pageSize = 500;
-  const maxPages = 2; // up to 1000 (reduced to keep scan under 600s and avoid OOM)
+  const maxPages = 25; // up to 1000 (reduced to keep scan under 600s and avoid OOM)
 
   for (let page = 0; page < maxPages; page++) {
     const offset = page * pageSize;
@@ -211,6 +211,25 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       if (debug) console.log(`⚠️ Page ${page} fetch error: ${e.message}`);
       break; // continue with what we have
     }
+  }
+
+
+  // Method 2: Direct slug queries for known weather markets (beyond pagination)
+  const weatherSlugs = [
+    'will-global-temperature-increase-by-less-than-1pt05c-in-february-2026',
+    'will-global-temperature-increase-by-1pt05-1pt09c-in-february-2026', 
+    'will-global-temperature-increase-by-1pt1-1pt14c-in-february-2026',
+    'will-global-temperature-increase-by-more-than-1pt15c-in-february-2026',
+    'february-2026-temperature-increase-c',
+  ];
+
+  for (const slug of weatherSlugs) {
+    try {
+      const response = await axios.get(`https://gamma-api.polymarket.com/markets?slug=${slug}`);
+      if (Array.isArray(response.data) && response.data[0]) {
+        rawMarkets.push(response.data[0]);
+      }
+    } catch (e) {}
   }
 
   const debugCandidates = [];
@@ -255,7 +274,8 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       });
     }
 
-    if (!(hasTemp && isHighMax && hasNumber && hasFocusCity) || isNoise) continue;
+    const isGlobalTemp = /global|earth|climate|increase|temperature.*d+.*ºC/i.test(question);
+    if (!((hasTemp && isHighMax && hasNumber && hasFocusCity) || (hasTemp && hasNumber && isGlobalTemp)) || isNoise) continue;
     if (!market.endDate) continue;
 
     const hoursToEnd = getHoursToResolution(market.endDate, now);
@@ -564,6 +584,7 @@ async function fetchECMWF(lat, lon, city, date) {
 }
 
 async function fetchEnsembleForecast(city, date) {
+  if (!city) return null;
   const coords = CITY_COORDS[city.toLowerCase()];
   if (!coords) return null;
   
