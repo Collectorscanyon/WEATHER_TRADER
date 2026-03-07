@@ -477,10 +477,10 @@ async function fetchWttrIn(city) {
 }
 
 
-// Discover local city temperature markets via multiple methods
-// Returns: { localCityMarkets: [], methodCounts: { slug: N, deepPage: N } }
+// Discover local city temperature markets via 3-method discovery order
+// Returns: { localCityMarkets: [], methodCounts: { publicSearch: N, slug: N, deepPage: N } }
 async function discoverLocalCityMarkets({ now = new Date() } = {}) {
-  const methodCounts = { slug: 0, deepPage: 0 };
+  const methodCounts = { publicSearch: 0, slug: 0, deepPage: 0 };
   const cities = [
     'dallas', 'new-york', 'los-angeles', 'chicago', 'miami', 
     'seattle', 'boston', 'denver', 'atlanta', 'phoenix',
@@ -497,7 +497,25 @@ async function discoverLocalCityMarkets({ now = new Date() } = {}) {
   
   const allDiscovered = [];
   
-  // Method 1: Slug-based discovery (most reliable for known patterns)
+  // METHOD 1: Public search queries (highest temperature in X)
+  const searchTerms = ['highest temperature in', 'lowest temperature in'];
+  for (const term of searchTerms) {
+    try {
+      const response = await axios.get(`https://gamma-api.polymarket.com/markets?question=${encodeURIComponent(term)}&limit=100`);
+      if (Array.isArray(response.data)) {
+        for (const m of response.data) {
+          if (m.active && m.question && m.question.toLowerCase().includes(term.toLowerCase())) {
+            allDiscovered.push({ market: m, method: 'publicSearch' });
+            methodCounts.publicSearch++;
+          }
+        }
+      }
+    } catch (e) {
+      // Ignore
+    }
+  }
+  
+  // METHOD 2: Slug-based discovery (most reliable for known patterns)
   for (const city of cities) {
     for (const date of dates.slice(0, 7)) {
       const dateSlug = date.replace(/-/g, '-');
@@ -514,8 +532,8 @@ async function discoverLocalCityMarkets({ now = new Date() } = {}) {
     }
   }
   
-  // Method 2: Deep pagination fallback (already handled in fetchRealMarkets)
-  // fetchRealMarkets already paginates to offset 12,500 - those results come through main flow
+  // METHOD 3: Deep pagination fallback - already handled in fetchRealMarkets (offset 12,500)
+  // The main scan already paginates deep, so local city markets found there flow through markets[]
   
   // Dedupe by ID
   const seen = new Set();
@@ -923,10 +941,11 @@ async function scan() {
   // Fetch real markets from Polymarket
   let markets = await fetchRealMarkets({ minHoursToResolution: MIN_HOURS, now: scanStart, debug: debugMarkets && !isJson });
 
-  // Also discover local city temperature markets
-  const localCityMarkets = await discoverLocalCityMarkets({ now: scanStart });
-  if (localCityMarkets.length > 0) {
-    if (localCityMarkets.length > 0) console.log(`Discovered ${localCityMarkets.length} local city temperature markets`);
+  // Also discover local city temperature markets (3-method discovery)
+  const { localCityMarkets, methodCounts } = await discoverLocalCityMarkets({ now: scanStart });
+  const discoveryStats = methodCounts;
+  if (localCityMarkets && localCityMarkets.length > 0) {
+    console.log(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=${localCityMarkets.length}`);
     // Merge with existing markets (dedupe)
     const existingIds = new Set(markets.map(m => m.id));
     for (const m of localCityMarkets) {
@@ -934,6 +953,8 @@ async function scan() {
         markets.push(m);
       }
     }
+  } else {
+    console.log(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=0`);
   }
   const diagnostics = {
     mode,
@@ -1063,6 +1084,7 @@ async function scan() {
       calibrationDelta: cal.delta,
       calibrationSamplesCity: cal.citySamples,
       calibrationSamplesBucket: cal.bucketSamples,
+      discoveryStats,
       confidenceRating,
       overallConfidence,
       recommendedSize,
