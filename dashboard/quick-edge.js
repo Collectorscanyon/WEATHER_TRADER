@@ -242,6 +242,63 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     const hasNumber = /\d+/.test(question);
     const isNoise = /earthquake|volcano|hurricane|tornado|wildfire/.test(question);
 
+// Classify market type: local_city_temperature vs global_climate_anomaly
+function classifyMarket(question) {
+  const q = (question || '').toLowerCase();
+  
+  // Global climate anomaly patterns
+  const globalClimatePatterns = [
+    'global temperature increase',
+    'global temperature anomaly',
+    'climate anomaly',
+    'temperature anomaly',
+    'global temp increase',
+    'temperature increase by',
+    'giss',
+    'land-ocean temperature'
+  ];
+  
+  // Check for global/climate anomaly
+  const isGlobalClimate = globalClimatePatterns.some(pattern => q.includes(pattern));
+  
+  if (isGlobalClimate) {
+    return {
+      marketClass: 'global_climate_anomaly',
+      tradeEligible: false,
+      excludedReason: 'requires climate/anomaly model, not local weather ensemble'
+    };
+  }
+  
+  // Local city temperature patterns
+  const localCityPatterns = [
+    'highest temperature in',
+    'lowest temperature in',
+    'daily high in',
+    'daily low in',
+    'high temperature in',
+    'low temperature in'
+  ];
+  
+  const isLocalCity = localCityPatterns.some(pattern => q.includes(pattern));
+  
+  if (isLocalCity) {
+    return {
+      marketClass: 'local_city_temperature',
+      tradeEligible: true,
+      excludedReason: null
+    };
+  }
+  
+  // Unknown - default to not eligible for safety
+  return {
+    marketClass: 'unknown',
+    tradeEligible: false,
+    excludedReason: 'unclassified market type'
+  };
+}
+
+
+
     let city = null;
     for (const cityName of Object.keys(CITY_COORDS)) {
       if (question.includes(cityName.toLowerCase())) {
@@ -302,6 +359,9 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     // For global temperature markets, use London as representative
     const effectiveCity = isGlobalTemp ? 'dallas' : city;
     
+    // Classify this market
+    const classification = classifyMarket(market.question);
+    
     allMarkets.push({
       id: market.id,
       city: effectiveCity,
@@ -312,7 +372,10 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
       endDate: market.endDate,
       volume: Number(market.volume || 0),
       liquidity: Number(market.liquidityNum || market.liquidity || 0),
-      slug: market.slug
+      slug: market.slug,
+      marketClass: classification.marketClass,
+      tradeEligible: classification.tradeEligible,
+      excludedReason: classification.excludedReason
     });
   }
 
@@ -924,6 +987,9 @@ async function scan() {
       marketProb: marketProbPercent,
       direction,
       slug: marketData.slug,
+      marketClass: market.marketClass || 'unknown',
+      tradeEligible: market.tradeEligible !== false,
+      excludedReason: market.excludedReason || null,
       confidence: overallConfidence,
       baseConfidence,
       preCalibrationConfidence: Math.max(1, Math.min(99, preCalConfidence)),
