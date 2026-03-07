@@ -364,7 +364,7 @@ async function fetchOpenMeteo(lat, lon, date) {
         latitude: lat,
         longitude: lon,
         daily: 'temperature_2m_max,temperature_2m_min',
-        forecast_days: 3,
+        forecast_days: 16,
         timezone: 'auto'
       },
       timeout: 10000
@@ -485,7 +485,7 @@ async function fetchNOAA(city, date) {
         latitude: lat,
         longitude: lon,
         daily: 'temperature_2m_max,temperature_2m_min',
-        forecast_days: 3,
+        forecast_days: 16,
         models: 'gfs_seamless',
         timezone: 'auto'
       },
@@ -556,7 +556,7 @@ async function fetchECMWF(lat, lon, city, date) {
         latitude: lat,
         longitude: lon,
         daily: 'temperature_2m_max,temperature_2m_min',
-        forecast_days: 3,
+        forecast_days: 16,
         models: 'ecmwf_ifs04',
         timezone: 'auto'
       },
@@ -596,11 +596,11 @@ async function fetchEnsembleForecast(city, date) {
   
   // Fetch all sources in parallel
   const [ecmwf, openMeteo, noaa, xweather, wttr] = await Promise.all([
-    fetchECMWF(lat, lon, city, date),
-    fetchOpenMeteo(lat, lon, date),
-    fetchNOAA(city, date),
-    fetchXweather(city, date, lat, lon),
-    fetchWttrIn(city)
+    fetchECMWF(lat, lon, city, date).catch(e => { console.log('ECMWF error:', e.message); return null; }),
+    fetchOpenMeteo(lat, lon, date).catch(e => { console.log('Open-Meteo error:', e.message); return null; }),
+    fetchNOAA(city, date).catch(e => { console.log('NOAA error:', e.message); return null; }),
+    fetchXweather(city, date, lat, lon).catch(e => { console.log('Xweather error:', e.message); return null; }),
+    fetchWttrIn(city).catch(e => { console.log('wttr.in error:', e.message); return null; })
   ]);
 
   if (ecmwf) {
@@ -646,6 +646,18 @@ async function fetchEnsembleForecast(city, date) {
   if (sources.length === 0) {
     return null;
   }
+  
+  // Report source contributions for debugging
+  console.log('=== ENSEMBLE SOURCE REPORT ===');
+  console.log('City:', city, 'Date:', date);
+  for (const [name, data] of [['ECMWF', ecmwf], ['Open-Meteo', openMeteo], ['NOAA', noaa], ['Xweather', xweather], ['wttr.in', wttr]]) {
+    if (data) {
+      console.log(`  ${name}: ✓ avgTemp=${data.avgTemp?.toFixed(1)}°C`);
+    } else {
+      console.log(`  ${name}: ✗ (no data)`);
+    }
+  }
+  console.log('===========================');
   
   // Calculate weighted ensemble
   const totalWeight = sources.reduce((sum, s) => sum + s.weight, 0);
