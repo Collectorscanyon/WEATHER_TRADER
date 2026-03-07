@@ -476,6 +476,50 @@ async function fetchWttrIn(city) {
   }
 }
 
+
+// Discover local city temperature markets via slug heuristics
+async function discoverLocalCityMarkets({ now = new Date() } = {}) {
+  const cities = [
+    'dallas', 'new-york', 'los-angeles', 'chicago', 'miami', 
+    'seattle', 'boston', 'denver', 'atlanta', 'phoenix',
+    'london', 'paris', 'tokyo', 'sydney', 'toronto'
+  ];
+  
+  // Generate future dates (next 14 days)
+  const dates = [];
+  for (let i = 1; i <= 14; i++) {
+    const d = new Date(now);
+    d.setDate(d.getDate() + i);
+    dates.push(d.toISOString().split('T')[0].replace(/-/g, '-'));
+  }
+  
+  const discovered = [];
+  
+  // Method 1: Slug-based discovery
+  for (const city of cities) {
+    for (const date of dates.slice(0, 7)) {
+      const slug = `highest-temperature-in-${city}-on-${date}`;
+      try {
+        const response = await axios.get(`https://gamma-api.polymarket.com/markets?slug=${slug}`);
+        if (Array.isArray(response.data) && response.data[0] && response.data[0].active) {
+          discovered.push(response.data[0]);
+        }
+      } catch (e) {
+        // Ignore
+      }
+    }
+  }
+  
+  const seen = new Set();
+  const unique = discovered.filter(m => {
+    if (seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
+  
+  return unique;
+}
+
 function fToC(f) {
   return (Number(f) - 32) * 5 / 9;
 }
@@ -868,6 +912,19 @@ async function scan() {
   
   // Fetch real markets from Polymarket
   let markets = await fetchRealMarkets({ minHoursToResolution: MIN_HOURS, now: scanStart, debug: debugMarkets && !isJson });
+
+  // Also discover local city temperature markets
+  const localCityMarkets = await discoverLocalCityMarkets({ now: scanStart });
+  if (localCityMarkets.length > 0) {
+    if (localCityMarkets.length > 0) console.log(`Discovered ${localCityMarkets.length} local city temperature markets`);
+    // Merge with existing markets (dedupe)
+    const existingIds = new Set(markets.map(m => m.id));
+    for (const m of localCityMarkets) {
+      if (!existingIds.has(m.id)) {
+        markets.push(m);
+      }
+    }
+  }
   const diagnostics = {
     mode,
     minHoursToResolution: MIN_HOURS,
