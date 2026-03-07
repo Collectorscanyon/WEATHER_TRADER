@@ -300,7 +300,7 @@ async function fetchRealMarkets({ minHoursToResolution = 12, now = new Date(), d
     }
 
     // For global temperature markets, use London as representative
-    const effectiveCity = isGlobalTemp ? 'london' : city;
+    const effectiveCity = isGlobalTemp ? 'dallas' : city;
     
     allMarkets.push({
       id: market.id,
