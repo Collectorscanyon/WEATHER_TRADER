@@ -4,11 +4,11 @@ const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
 const axios = require('axios');
-require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: true, quiet: true });
+require('dotenv').config({ path: path.join(__dirname, '.env'), override: true, quiet: true });
 
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
-const ROOT = path.join(__dirname, '..');
+const ROOT = __dirname; // /app directory
 const STATE_DIR = path.join(ROOT, 'state');
 const LOGS_DIR = path.join(ROOT, 'logs');
 const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
