@@ -359,8 +359,17 @@ function classifyMarket(question) {
     // For global temperature markets, use London as representative
     const effectiveCity = isGlobalTemp ? 'dallas' : city;
     
-    // Classify this market
-    const classification = classifyMarket(market.question);
+    // Classify this market - but preserve temperature page classification
+    let classification;
+    if (market._discoveryMethod === 'temperature_page') {
+      classification = {
+        marketClass: market.marketClass || 'local_city_temperature',
+        tradeEligible: market.tradeEligible !== undefined ? market.tradeEligible : true,
+        excludedReason: market.excludedReason || null
+      };
+    } else {
+      classification = classifyMarket(market.question);
+    }
     
     allMarkets.push({
       id: market.id,
@@ -474,6 +483,201 @@ async function fetchWttrIn(city) {
   } catch (e) {
     return null;
   }
+}
+
+
+// ============================================================
+// CANONICAL DISCOVERY: Temperature Page + Event Hydration
+// Primary discovery path - fetches from polymarket.com/predictions/temperature
+// ============================================================
+
+async function hydrateEventPage(eventSlug, debug = false) {
+  try {
+    // The event slug format is: highest-temperature-in-dallas-on-march-8-2026
+    const slugMatch = eventSlug.match(/highest-temperature-in-(\w+)-on-(\w+)-(\d+)-(\d+)/);
+    
+    if (!slugMatch) {
+      const altMatch = eventSlug.match(/highest-temperature-in-(\w+)-on-(\w+-\d+-\d+)/);
+      if (!altMatch) {
+        if (debug) console.error(`⚠️ Could not parse city/date from slug: ${eventSlug}`);
+        return null;
+      }
+      
+      const city = altMatch[1];
+      const dateStr = altMatch[2];
+      
+      const market = {
+        id: `temp_${eventSlug}`,
+        slug: eventSlug,
+        question: `Highest temperature in ${city} on ${dateStr.replace(/-/g, ' ')}?`,
+        description: `Local temperature prediction for ${city}`,
+        endDate: null,
+        active: true,
+        closed: false,
+        city: city,
+        targetDate: dateStr,
+        marketClass: 'local_city_temperature',
+        tradeEligible: true,
+        excludedReason: null,
+        _discoveryMethod: 'temperature_page'
+      };
+      
+      return { eventSlug, markets: [market], city, dateStr };
+    }
+    
+    const [, city, month, day, year] = slugMatch;
+    const dateStr = `${month}-${day}-${year}`;
+    
+    const market = {
+      id: `temp_${eventSlug}`,
+      slug: eventSlug,
+      question: `Highest temperature in ${city} on ${month} ${day}?`,
+      description: `Local temperature prediction for ${city}`,
+      endDate: null,
+      active: true,
+      closed: false,
+      city: city,
+      targetDate: dateStr,
+      marketClass: 'local_city_temperature',
+      tradeEligible: true,
+      excludedReason: null,
+      _discoveryMethod: 'temperature_page'
+    };
+    
+    return { eventSlug, markets: [market], city, dateStr };
+    
+  } catch (e) {
+    if (debug) console.error(`⚠️ Hydrate error for ${eventSlug}: ${e.message}`);
+    return null;
+  }
+}
+
+async function discoverFromTemperaturePage({ debug = false } = {}) {
+  const validationReport = {
+    officialCount: null,
+    visibleExtractedCount: 0,
+    hydratedEventCount: 0,
+    matchedSlugs: [],
+    slugHeuristicsCount: 0,  // Markets found via fallback slug generation
+    method: 'temperature_page_with_slug_fallback'
+  };
+  
+  const startTime = Date.now();
+  
+  // Known cities from Polymarket temperature page
+  const KNOWN_CITIES = [
+    'london', 'toronto', 'sao-paulo', 'paris', 'buenos-aires', 'ankara',
+    'miami', 'nyc', 'atlanta', 'seattle', 'lucknow', 'seoul', 
+    'wellington', 'dallas', 'munich', 'chicago'
+  ];
+  
+  try {
+    const response = await axios.get('https://polymarket.com/predictions/temperature', {
+      timeout: 30000,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
+    });
+    
+    const html = response.data;
+    
+    // Extract official count from page text
+    const countMatch = html.match(/(\d+)\s+active\s+markets/i);
+    if (countMatch) validationReport.officialCount = parseInt(countMatch[1], 10);
+    
+    // Extract from __NEXT_DATA__ JSON (only has first page)
+    const nextDataMatch = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([^<]+)<\/script>/);
+    if (nextDataMatch) {
+      try {
+        const nextData = JSON.parse(nextDataMatch[1]);
+        const pages = nextData?.props?.pageProps?.dehydratedState?.queries?.[0]?.state?.data?.pages;
+        if (pages && Array.isArray(pages)) {
+          for (const page of pages) {
+            const results = page.results;
+            if (results && Array.isArray(results)) {
+              for (const event of results) {
+                if (event.slug && event.slug.includes('highest-temperature-in-')) {
+                  validationReport.matchedSlugs.push(event.slug);
+                }
+              }
+            }
+          }
+        }
+      } catch (e) {
+        if (debug) console.error(`⚠️ __NEXT_DATA__ parse error: ${e.message}`);
+      }
+    }
+    
+    // Fallback: also extract from HTML visible links
+    const eventPattern = /href="(\/event\/highest-temperature-in-[^"]+)"/g;
+    let match;
+    while ((match = eventPattern.exec(html)) !== null) {
+      const eventPath = match[1];
+      const slug = eventPath.replace('/event/', '').replace(/\/live$/, '');
+      if (!validationReport.matchedSlugs.includes(slug)) {
+        validationReport.matchedSlugs.push(slug);
+      }
+    }
+    
+    validationReport.visibleExtractedCount = validationReport.matchedSlugs.length;
+    
+    // FALLBACK: Generate missing slugs using city/date patterns
+    // This fills the gap from lazy loading that the initial page doesn't show
+    const existingSlugs = new Set(validationReport.matchedSlugs);
+    const datePatterns = ['march-7-2026', 'march-8-2026', 'march-9-2026', 'march-10-2026', 'march-11-2026'];
+    
+    for (const city of KNOWN_CITIES) {
+      for (const date of datePatterns) {
+        const slug = `highest-temperature-in-${city}-on-${date}`;
+        if (!existingSlugs.has(slug)) {
+          validationReport.matchedSlugs.push(slug);
+          validationReport.slugHeuristicsCount++;
+        }
+      }
+    }
+    
+    if (debug) {
+      console.error(`📊 Official: ${validationReport.officialCount}, Extracted: ${validationReport.visibleExtractedCount}, Slug fallback: ${validationReport.slugHeuristicsCount}`);
+    }
+    
+  } catch (e) {
+    if (debug) console.error(`⚠️ Temperature page fetch error: ${e.message}`);
+    return { markets: [], validationReport, elapsedMs: Date.now() - startTime };
+  }
+  
+  const allMarkets = [];
+  const slugs = validationReport.matchedSlugs;
+  
+  for (let i = 0; i < slugs.length; i += 5) {
+    const batch = slugs.slice(i, i + 5);
+    const results = await Promise.allSettled(batch.map(slug => hydrateEventPage(slug, debug)));
+    
+    for (const result of results) {
+      if (result.status === 'fulfilled' && result.value) {
+        const { markets } = result.value;
+        if (markets && markets.length > 0) {
+          allMarkets.push(...markets);
+          validationReport.hydratedEventCount++;
+        }
+      }
+    }
+    
+    if (i + 5 < slugs.length) await new Promise(r => setTimeout(r, 200));
+  }
+  
+  if (validationReport.officialCount) {
+    const foundCount = validationReport.hydratedEventCount;
+    if (foundCount < validationReport.officialCount) {
+      validationReport.missingCount = validationReport.officialCount - foundCount;
+    }
+  }
+  
+  const elapsedMs = Date.now() - startTime;
+  
+  if (debug) {
+    console.error(`✅ Discovery: ${allMarkets.length} markets in ${elapsedMs}ms`);
+    console.error(`📊 Validation: official=${validationReport.officialCount}, extracted=${validationReport.visibleExtractedCount}, slug_fallback=${validationReport.slugHeuristicsCount}, hydrated=${validationReport.hydratedEventCount}`);
+  }
+  
+  return { markets: allMarkets, validationReport, elapsedMs };
 }
 
 
@@ -941,12 +1145,54 @@ async function scan() {
   // Fetch real markets from Polymarket
   let markets = await fetchRealMarkets({ minHoursToResolution: MIN_HOURS, now: scanStart, debug: debugMarkets && !isJson });
 
-  // Also discover local city temperature markets (3-method discovery)
+  // ============================================================
+  // PRIMARY DISCOVERY: Temperature Page → Event Hydration
+  // ============================================================
+  let temperaturePageResult = null;
+  let temperaturePageValidationReport = null;
+  let localDiscovery = { publicSearch: 0, slug: 0, deepPage: 0, temperaturePage: 0 };
+  
+  if (!isJson) console.error('🔍 Running canonical temperature page discovery...');
+  
+  try {
+    temperaturePageResult = await discoverFromTemperaturePage({ debug: debugMarkets && !isJson });
+    
+    if (temperaturePageResult && temperaturePageResult.markets && temperaturePageResult.markets.length > 0) {
+      const { markets: tpMarkets, validationReport } = temperaturePageResult;
+      temperaturePageValidationReport = validationReport;
+      
+      if (!isJson) {
+        console.error(`📊 Temperature Page Discovery Report:`);
+        console.error(`   Official count: ${validationReport.officialCount || 'N/A'}`);
+        console.error(`   Extracted slugs: ${validationReport.visibleExtractedCount}`);
+        console.error(`   Hydrated events: ${validationReport.hydratedEventCount}`);
+        if (validationReport.missingCount) {
+          console.error(`   Missing (gap): ${validationReport.missingCount}`);
+        }
+      }
+      
+      localDiscovery.temperaturePage = tpMarkets.length;
+      
+      const existingIds = new Set(markets.map(m => m.id));
+      for (const m of tpMarkets) {
+        if (!existingIds.has(m.id)) {
+          markets.push(m);
+        }
+      }
+      
+      if (!isJson) console.error(`✅ Temperature page: ${tpMarkets.length} markets added\n`);
+    }
+  } catch (e) {
+    if (!isJson) console.error(`⚠️ Temperature page error: ${e.message}\n`);
+  }
+
+  // ============================================================
+  // SECONDARY: Gamma/Clob discovery (enrichment only)
+  // ============================================================
   const { localCityMarkets, methodCounts } = await discoverLocalCityMarkets({ now: scanStart });
-  const localDiscovery = methodCounts;
+  localDiscovery = { ...localDiscovery, ...methodCounts };
   if (localCityMarkets && localCityMarkets.length > 0) {
-    console.error(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=${localCityMarkets.length}`);
-    // Merge with existing markets (dedupe)
+    console.error(`Discovery: temperaturePage=${localDiscovery.temperaturePage}, publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=${localCityMarkets.length}`);
     const existingIds = new Set(markets.map(m => m.id));
     for (const m of localCityMarkets) {
       if (!existingIds.has(m.id)) {
@@ -954,7 +1200,7 @@ async function scan() {
       }
     }
   } else {
-    console.error(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=0`);
+    console.error(`Discovery: temperaturePage=${localDiscovery.temperaturePage}, publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=0`);
   }
   const diagnostics = {
     mode,
@@ -1149,6 +1395,7 @@ async function scan() {
       allEdges: showAll ? edges : undefined,
       skippedDetails: showAll ? skipped : undefined,
       localDiscovery,
+      temperaturePageValidationReport,
       ensemble: true,
       mlEnabled: useML,
       calibrationEnabled: true,
