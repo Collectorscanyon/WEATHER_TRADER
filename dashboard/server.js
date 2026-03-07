@@ -257,6 +257,19 @@ function checkpointDecision(ctx = {}, status = '', extra = {}) {
     decisionType: next.decisionType
   });
 
+  // Emit decision event to WebSocket clients
+  broadcast('decision', {
+    decisionId,
+    runId: next.runId,
+    status,
+    marketId: next.marketId,
+    side: next.side,
+    source: next.source,
+    decisionType: next.decisionType,
+    timestamp: next.updatedAt,
+    ...extra
+  });
+
   addRationale(`[Decision ${decisionId}] ${status}`);
   return next;
 }
@@ -966,6 +979,25 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/health') {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
   }
+
+  // Governance status endpoint
+  if (pathname === '/api/governance') {
+    const decisions = decisionLedger?.decisions || {};
+    const recentDecisions = Object.values(decisions)
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime())
+      .slice(0, 20);
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      canonicalExecutor: CANONICAL_EXECUTOR,
+      enforceCanonicalPath: ENFORCE_CANONICAL_PATH,
+      dryRunMode: DRY_RUN_MODE,
+      liveTradingEnabled: LIVE_TRADING_ENABLED,
+      executionEnabled: EXECUTION_ENABLED,
+      bankrBudget: bankrBudget,
+      recentDecisions,
+      decisionCount: Object.keys(decisions).length
+    }));
+  }
+
   res.writeHead(404).end('Not found');
 });
 
