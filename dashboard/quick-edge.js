@@ -943,7 +943,7 @@ async function scan() {
 
   // Also discover local city temperature markets (3-method discovery)
   const { localCityMarkets, methodCounts } = await discoverLocalCityMarkets({ now: scanStart });
-  const discoveryStats = methodCounts;
+  const localDiscovery = methodCounts;
   if (localCityMarkets && localCityMarkets.length > 0) {
     console.log(`Discovery: publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=${localCityMarkets.length}`);
     // Merge with existing markets (dedupe)
@@ -1084,7 +1084,7 @@ async function scan() {
       calibrationDelta: cal.delta,
       calibrationSamplesCity: cal.citySamples,
       calibrationSamplesBucket: cal.bucketSamples,
-      discoveryStats,
+      localDiscovery,
       confidenceRating,
       overallConfidence,
       recommendedSize,
