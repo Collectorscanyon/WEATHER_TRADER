@@ -477,8 +477,10 @@ async function fetchWttrIn(city) {
 }
 
 
-// Discover local city temperature markets via slug heuristics
+// Discover local city temperature markets via multiple methods
+// Returns: { localCityMarkets: [], methodCounts: { slug: N, deepPage: N } }
 async function discoverLocalCityMarkets({ now = new Date() } = {}) {
+  const methodCounts = { slug: 0, deepPage: 0 };
   const cities = [
     'dallas', 'new-york', 'los-angeles', 'chicago', 'miami', 
     'seattle', 'boston', 'denver', 'atlanta', 'phoenix',
@@ -490,34 +492,42 @@ async function discoverLocalCityMarkets({ now = new Date() } = {}) {
   for (let i = 1; i <= 14; i++) {
     const d = new Date(now);
     d.setDate(d.getDate() + i);
-    dates.push(d.toISOString().split('T')[0].replace(/-/g, '-'));
+    dates.push(d.toISOString().split('T')[0]);
   }
   
-  const discovered = [];
+  const allDiscovered = [];
   
-  // Method 1: Slug-based discovery
+  // Method 1: Slug-based discovery (most reliable for known patterns)
   for (const city of cities) {
     for (const date of dates.slice(0, 7)) {
-      const slug = `highest-temperature-in-${city}-on-${date}`;
+      const dateSlug = date.replace(/-/g, '-');
+      const slug = `highest-temperature-in-${city}-on-${dateSlug}`;
       try {
         const response = await axios.get(`https://gamma-api.polymarket.com/markets?slug=${slug}`);
         if (Array.isArray(response.data) && response.data[0] && response.data[0].active) {
-          discovered.push(response.data[0]);
+          allDiscovered.push({ market: response.data[0], method: 'slug' });
+          methodCounts.slug++;
         }
       } catch (e) {
-        // Ignore
+        // Ignore individual failures
       }
     }
   }
   
-  const seen = new Set();
-  const unique = discovered.filter(m => {
-    if (seen.has(m.id)) return false;
-    seen.add(m.id);
-    return true;
-  });
+  // Method 2: Deep pagination fallback (already handled in fetchRealMarkets)
+  // fetchRealMarkets already paginates to offset 12,500 - those results come through main flow
   
-  return unique;
+  // Dedupe by ID
+  const seen = new Set();
+  const unique = [];
+  for (const { market, method } of allDiscovered) {
+    if (!seen.has(market.id)) {
+      seen.add(market.id);
+      unique.push(market);
+    }
+  }
+  
+  return { localCityMarkets: unique, methodCounts };
 }
 
 function fToC(f) {
