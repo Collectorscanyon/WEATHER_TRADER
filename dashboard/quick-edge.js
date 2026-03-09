@@ -1398,6 +1398,8 @@ async function scan() {
     else if (overallConfidence >= 65) confidenceRating = 'MEDIUM';
     
     edges.push({
+      title: market.question,
+      question: market.question,
       market: market.question,
       id: market.id,
       edge: edgePercent,
