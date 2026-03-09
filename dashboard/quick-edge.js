@@ -1268,6 +1268,7 @@ async function scan() {
   let temperaturePageValidationReport = null;
   let validatorPathResolved = null;
   let validatorError = null;
+  let fallbackReason = null;
   let localDiscovery = { publicSearch: 0, slug: 0, deepPage: 0, temperaturePage: 0 };
   
   if (!isJson) console.error('🔍 Running canonical temperature page discovery...');
@@ -1279,6 +1280,7 @@ async function scan() {
       validatorPathResolved = temperaturePageResult.validatorPathResolved || validatorPathResolved;
       validatorError = temperaturePageResult.error || null;
       temperaturePageValidationReport = temperaturePageResult.validationReport || temperaturePageValidationReport;
+      if (temperaturePageResult.error) fallbackReason = `gamma_validator_failed: ${temperaturePageResult.error}`;
     }
 
     if (temperaturePageResult && temperaturePageResult.markets && temperaturePageResult.markets.length > 0) {
@@ -1308,7 +1310,12 @@ async function scan() {
       if (!isJson) console.error(`✅ Temperature page: ${tpMarkets.length} markets added\n`);
     }
   } catch (e) {
+    fallbackReason = `temperature_page_discovery_error: ${e.message}`;
     if (!isJson) console.error(`⚠️ Temperature page error: ${e.message}\n`);
+  }
+
+  if (!temperaturePageValidationReport) {
+    fallbackReason = fallbackReason || 'gamma_validator_unavailable';
   }
 
   // ============================================================
@@ -1542,6 +1549,7 @@ async function scan() {
       unresolvedMissingSlugs: temperaturePageValidationReport?.unresolvedMissingSlugs || [],
       validatorPathResolved,
       validatorError,
+      fallbackReason,
       tradeEligibleSamples: temperaturePageValidationReport?.tradeEligibleSamples || [],
       excludedSamples: temperaturePageValidationReport?.excludedSamples || [],
       totalMarkets: markets.length,
@@ -1568,6 +1576,7 @@ async function scan() {
       temperaturePageValidationReport,
       validatorPathResolved,
       validatorError,
+      fallbackReason,
       reconciliationSummary: temperaturePageValidationReport ? {
         officialPageMarketCount: Number(temperaturePageValidationReport.officialPageMarketCount || 0),
         matchedPageSeedSlugCount: Number((temperaturePageValidationReport.matchedPageSeedSlugs || []).length),
