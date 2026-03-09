@@ -1030,36 +1030,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/ml-model') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mlModel));
   if (pathname === '/api/training-data') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(trainingData));
   if (pathname === '/api/bankr-positions') {
-    const ids = bankrOpenCache?.ids || [];
-    const richPositions = bankrOpenCache?.richPositions;
-    let positions;
-    if (Array.isArray(richPositions) && richPositions.length) {
-      positions = richPositions.map(p => ({ ...p, status: p.status || 'open', source: p.source || bankrPositionsState.source || 'bankr-cache' }));
-    } else {
-      positions = ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: bankrPositionsState.source || 'bankr-cache' }));
-    }
-    // Determine effective status: distinguish verified-empty from degraded/timeout states
-    const cachedStatus = bankrPositionsState.status || 'idle';
-    const effectiveStatus = (cachedStatus === 'completed' && ids.length === 0) ? 'completed_empty' : cachedStatus;
-    // terminal = true for any state that has reached a definite resolution (success or failure)
-    const terminalStatuses = ['completed', 'completed_empty', 'timeout', 'failed', 'terminal_error'];
-    const derivedTerminal = terminalStatuses.includes(effectiveStatus);
-    const apiPayload = {
-      positions,
-      fetchedAt: bankrPositionsState.fetchedAt || bankrOpenCache?.fetchedAt || null,
-      reliable: bankrPositionsState.reliable != null ? !!bankrPositionsState.reliable : !!bankrOpenCache?.reliable,
-      status: effectiveStatus,
-      terminal: bankrPositionsState.terminal != null ? !!bankrPositionsState.terminal : derivedTerminal,
-      error: bankrPositionsState.error || bankrPositionsError || null,
-      warning: bankrPositionsState.warning || null,
-      source: bankrPositionsState.source || (bankrOpenCache?.ids?.length ? 'bankr-cache' : null),
-      jobId: bankrPositionsState.jobId || null,
-      lastAttemptAt: bankrPositionsState.lastAttemptAt || null,
-      lastSuccessAt: bankrPositionsState.lastSuccessAt || null,
-      pollAttempts: bankrPositionsState.pollAttempts || 0,
-      verificationSummary: bankrPositionsState.verificationSummary || null
-    };
-    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(apiPayload));
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(buildBankrPositionsPayload()));
   }
   if (pathname === '/api/health') {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
@@ -1095,38 +1066,84 @@ function broadcast(type, data) {
 
 function wsHeartbeat() { this.isAlive = true; }
 
-setInterval(() => {
-  for (const client of wss.clients) {
-    if (client.isAlive === false) {
-      try { client.terminate(); } catch {}
-      continue;
-    }
-    client.isAlive = false;
-    try { client.ping(); } catch {}
-  }
-}, 30000);
+function isTerminalBankrStatus(status = '') {
+  return ['completed', 'completed_empty', 'timeout', 'failed', 'stale_cache', 'terminal_error'].includes(String(status || '').toLowerCase());
+}
 
-async function runQuickEdge() {
+function buildBankrPositionsPayload({ positions, state = bankrPositionsState, cache = bankrOpenCache, fallbackError = bankrPositionsError } = {}) {
+  const ids = Array.isArray(cache?.ids) ? cache.ids : [];
+  const richPositions = Array.isArray(cache?.richPositions) ? cache.richPositions : null;
+  const normalizedPositions = Array.isArray(positions)
+    ? positions
+    : (richPositions && richPositions.length
+      ? richPositions.map(p => ({ ...p, status: p.status || 'open', source: p.source || state.source || 'bankr-cache' }))
+      : ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: state.source || 'bankr-cache' })));
+  const derivedStatus = state.status || ((state.fetchedAt || cache?.fetchedAt) ? 'completed' : 'idle');
+  const effectiveStatus = (derivedStatus === 'completed' && normalizedPositions.length === 0)
+    ? 'completed_empty'
+    : derivedStatus;
+  return {
+    positions: normalizedPositions,
+    fetchedAt: state.fetchedAt || cache?.fetchedAt || null,
+    reliable: state.reliable != null ? !!state.reliable : !!cache?.reliable,
+    status: effectiveStatus,
+    terminal: state.terminal != null ? !!state.terminal : isTerminalBankrStatus(effectiveStatus),
+    error: state.error || fallbackError || null,
+    warning: state.warning || null,
+    source: state.source || (ids.length ? 'bankr-cache' : null),
+    jobId: state.jobId || null,
+    lastAttemptAt: state.lastAttemptAt || null,
+    lastSuccessAt: state.lastSuccessAt || null,
+    pollAttempts: state.pollAttempts || 0,
+    verificationSummary: state.verificationSummary || null
+  };
+}
+
+async function runQuickEdgeWithSpawn(spawnFn = spawn) {
   if (scanInFlight) return { success: false, error: 'Scan already running' };
   scanInFlight = true;
   addRationale('Scan started (dynamic >12h temperature markets).');
 
   return await new Promise((resolve) => {
-    const child = spawn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } });
+    let settled = false;
+    let child;
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => { addRationale('Scan timeout (600s) — killing child process.'); child.kill('SIGTERM'); setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000); }, 600000);
+
+    const finalize = (result) => {
+      if (settled) return;
+      settled = true;
+      scanInFlight = false;
+      resolve(result);
+    };
+
+    try {
+      child = spawnFn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } });
+    } catch (e) {
+      addRationale(`Scan spawn error: ${e.message}`);
+      return finalize({ success: false, error: e.message });
+    }
+
+    const timer = setTimeout(() => {
+      addRationale('Scan timeout (600s) — killing child process.');
+      try { child.kill('SIGTERM'); } catch {}
+      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000);
+    }, 600000);
 
     child.stdout.on('data', d => stdout += d.toString());
     child.stderr.on('data', d => stderr += d.toString());
-
-    child.on('close', (code, signal) => {
+    child.once('error', (err) => {
       clearTimeout(timer);
-      scanInFlight = false;
+      addRationale(`Scan process error: ${err.message}`);
+      finalize({ success: false, error: err.message, output: stdout });
+    });
+
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
       if (code !== 0 || signal) {
         const reason = signal ? `killed by ${signal} (likely OOM or timeout)` : (stderr.slice(0, 200) || `exit ${code}`);
         addRationale(`Scan failed: ${reason}`);
-        return resolve({ success: false, error: reason, output: stdout });
+        return finalize({ success: false, error: reason, output: stdout });
       }
       try {
         const data = JSON.parse(stdout);
@@ -1181,13 +1198,17 @@ async function runQuickEdge() {
           addRationale(`Calibration applied: ${topCal.market} (samples ${topCal.calibrationSamplesCity || 0}) → Conf ${topCal.preCalibrationConfidence || topCal.confidence}% → ${topCal.confidence}%`);
         }
         addRationale(`Scan complete: ${allEdges.length} candidates, ${(data.edges || []).length} autotrade-qualified.`);
-        return resolve({ success: true, data: lastScan });
+        return finalize({ success: true, data: lastScan });
       } catch (e) {
         addRationale(`Scan parse error: ${e.message}`);
-        resolve({ success: false, error: e.message, output: stdout });
+        finalize({ success: false, error: e.message, output: stdout });
       }
     });
   });
+}
+
+async function runQuickEdge() {
+  return runQuickEdgeWithSpawn(spawn);
 }
 
 function goodPrice(edge) {
@@ -1632,9 +1653,18 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
 
   const syncPromise = (async () => {
     const attemptAt = new Date().toISOString();
-    bankrPositionsState.lastAttemptAt = attemptAt;
-    bankrPositionsState.status = 'pending';
-    bankrPositionsState.terminal = false;
+    bankrPositionsState = {
+      ...bankrPositionsState,
+      status: 'pending',
+      terminal: false,
+      reliable: false,
+      error: null,
+      warning: null,
+      jobId: null,
+      pollAttempts: 0,
+      verificationSummary: null,
+      lastAttemptAt: attemptAt
+    };
     saveBankrPositionsState();
 
     // ── FAST PATH: Direct API ──
@@ -1697,7 +1727,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       const isTimeout = result.status === 'timeout' || (result.error || '').toLowerCase().includes('timeout');
       if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
         addRationale(`Bankr prompt ${isTimeout ? 'timed out' : 'failed'}, using stale cache (${bankrOpenCache.ids.length} positions).`);
-        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: false, reliable: false, error: result.error, source: 'stale-cache', warning: isTimeout ? `Bankr timeout — serving stale cache` : `Bankr failed — serving stale cache` };
+        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, error: result.error, source: 'stale-cache', warning: isTimeout ? `Bankr timeout — serving stale cache` : `Bankr failed — serving stale cache` };
         saveBankrPositionsState();
         return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: result.error, richPositions: bankrOpenCache.richPositions || null };
       }
@@ -1711,7 +1741,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     const usable = parsed.reliable || (parsed.ids || []).length > 0;
     if (!usable) {
       if (Array.isArray(bankrOpenCache?.ids)) {
-        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: false, reliable: false, warning: 'Unreliable Bankr response format', source: 'stale-cache' };
+        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, warning: 'Unreliable Bankr response format', source: 'stale-cache' };
         saveBankrPositionsState();
         return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format', richPositions: bankrOpenCache.richPositions || null };
       }
@@ -2271,13 +2301,13 @@ async function emitBankrPositions(ws, opts = {}) {
     if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
       addRationale(`Bankr load timed out — serving ${bankrOpenCache.ids.length} cached positions.`);
       synced = { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache-timeout', richPositions: bankrOpenCache.richPositions || null, warning: timeoutErr.message };
-      bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: false, reliable: false, error: timeoutErr.message, warning: 'Bankr timed out — stale cache used', source: 'stale-cache-timeout', lastAttemptAt: timeoutAt };
+      bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, error: timeoutErr.message, warning: 'Bankr timed out — stale cache used', source: 'stale-cache-timeout', lastAttemptAt: timeoutAt };
       saveBankrPositionsState();
     } else {
       bankrPositionsError = timeoutErr.message;
       bankrPositionsState = { ...bankrPositionsState, status: 'timeout', terminal: true, reliable: false, error: timeoutErr.message, warning: null, source: null, lastAttemptAt: timeoutAt };
       saveBankrPositionsState();
-      const payload = { positions: [], error: timeoutErr.message, reliable: false, fetchedAt: bankrOpenCache?.fetchedAt || null, status: 'timeout', terminal: true, warning: null, source: null, jobId: bankrPositionsState.jobId || null, lastAttemptAt: timeoutAt, lastSuccessAt: bankrPositionsState.lastSuccessAt || null, pollAttempts: bankrPositionsState.pollAttempts || 0, verificationSummary: `Timed out after 260s`, ...bankrPositionsState };
+      const payload = buildBankrPositionsPayload({ positions: [] });
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'bankr_positions', data: payload }));
         ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: timeoutErr.message, status: 'timeout' } }));
@@ -2292,7 +2322,7 @@ async function emitBankrPositions(ws, opts = {}) {
     const failStatus = synced.status || 'failed';
     bankrPositionsState = { ...bankrPositionsState, status: failStatus, terminal: true, reliable: false, error: failureError, warning: null, source: null, lastAttemptAt: bankrPositionsState.lastAttemptAt || new Date().toISOString() };
     saveBankrPositionsState();
-    const payload = { positions: [], error: failureError, reliable: false, fetchedAt: bankrOpenCache?.fetchedAt || null, status: failStatus, terminal: true, warning: null, source: null, jobId: bankrPositionsState.jobId || null, lastAttemptAt: bankrPositionsState.lastAttemptAt, lastSuccessAt: bankrPositionsState.lastSuccessAt || null, pollAttempts: bankrPositionsState.pollAttempts || 0, verificationSummary: bankrPositionsState.verificationSummary || null };
+    const payload = buildBankrPositionsPayload({ positions: [] });
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'bankr_positions', data: payload }));
       ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: failureError, status: failStatus } }));
@@ -2338,23 +2368,19 @@ async function emitBankrPositions(ws, opts = {}) {
   if (isReliable && bankrPositionsState.lastSuccessAt == null) {
     bankrPositionsState.lastSuccessAt = bankrOpenCache?.fetchedAt || new Date().toISOString();
   }
-
-  const wsPayload = {
-    positions,
-    source: synced.source || 'bankr',
-    count: positions.length,
-    fetchedAt: bankrOpenCache?.fetchedAt || null,
+  bankrPositionsState = {
+    ...bankrPositionsState,
+    status: resolvedStatus,
+    terminal: true,
     reliable: isReliable,
     error: bankrPositionsError,
     warning: synced.warning || null,
-    status: resolvedStatus,
-    terminal: resolvedStatus !== 'stale_cache',
-    jobId: bankrPositionsState.jobId || null,
-    lastAttemptAt: bankrPositionsState.lastAttemptAt || null,
-    lastSuccessAt: bankrPositionsState.lastSuccessAt || null,
-    pollAttempts: bankrPositionsState.pollAttempts || 0,
-    verificationSummary: bankrPositionsState.verificationSummary || null
+    source: synced.source || 'bankr',
+    fetchedAt: bankrOpenCache?.fetchedAt || null
   };
+  saveBankrPositionsState();
+
+  const wsPayload = { ...buildBankrPositionsPayload({ positions }), count: positions.length };
 
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'bankr_positions', data: wsPayload }));
@@ -2411,7 +2437,7 @@ wss.on('connection', ws => {
 
     if (cmd.type === 'run_scan') {
       const result = await runQuickEdge();
-      ws.send(JSON.stringify({ type: 'command_result', data: result }));
+      ws.send(JSON.stringify({ type: 'command_result', data: { scope: 'run_scan', ...result } }));
     }
 
     if (cmd.type === 'refresh_positions') {
@@ -2698,16 +2724,6 @@ wss.on('connection', ws => {
   });
 });
 
-setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
-setInterval(() => {
-  if (!autoTradingEnabled && !scanInFlight) {
-    runQuickEdge().catch(e => addRationale(`Background scan refresh error: ${e.message}`));
-  }
-}, 10 * 60 * 1000);
-setInterval(() => refreshTicker(), 120000);
-setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
-setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
-
 function scheduleExitLoop() {
   const positions = (loadPositions().positions || []);
   const activeCount = positions.filter(p => ['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(p.status || '').toLowerCase())).length;
@@ -2724,14 +2740,67 @@ function scheduleExitLoop() {
   }, delayMs);
 }
 
-server.listen(PORT, HOST, async () => {
-  console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
-  addRationale('Dashboard server started.');
-  await reconcilePendingJobsOnStartup();
-  await refreshTicker();
-  await runQuickEdge().catch(e => addRationale(`Startup scan error: ${e.message}`));
-  await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
-  await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
-  await checkExits();
-  scheduleExitLoop();
-});
+function startBackgroundLoops() {
+  setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.isAlive === false) {
+        try { client.terminate(); } catch {}
+        continue;
+      }
+      client.isAlive = false;
+      try { client.ping(); } catch {}
+    }
+  }, 30000);
+  setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
+  setInterval(() => {
+    if (!autoTradingEnabled && !scanInFlight) {
+      runQuickEdge().catch(e => addRationale(`Background scan refresh error: ${e.message}`));
+    }
+  }, 10 * 60 * 1000);
+  setInterval(() => refreshTicker(), 120000);
+  setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
+  setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
+}
+
+async function startServer() {
+  startBackgroundLoops();
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, HOST, async () => {
+      console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
+      addRationale('Dashboard server started.');
+      await reconcilePendingJobsOnStartup();
+      await refreshTicker();
+      await runQuickEdge().catch(e => addRationale(`Startup scan error: ${e.message}`));
+      await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
+      await reconcileExposureWithBankr().catch(e => addRationale(`Startup reconcile error: ${e.message}`));
+      await checkExits();
+      scheduleExitLoop();
+      resolve(server);
+    });
+  });
+}
+
+if (require.main === module) {
+  startServer().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  __test: {
+    buildBankrPositionsPayload,
+    isTerminalBankrStatus,
+    runQuickEdgeWithSpawn,
+    getScanInFlight: () => scanInFlight,
+    setScanInFlight: (value) => {
+      scanInFlight = !!value;
+    },
+    setBankrTestState: (nextState = {}, nextCache = null, nextError = null) => {
+      bankrPositionsState = { ...bankrPositionsState, ...nextState };
+      if (nextCache) bankrOpenCache = nextCache;
+      bankrPositionsError = nextError;
+    }
+  }
+};

@@ -15,6 +15,22 @@ let hasActionableEdges = false;
 // Bankr health state: idle | submitting | pending | completed | completed_empty | timeout | failed | stale_cache | terminal_error
 let bankrHealthStatus = 'idle';
 
+function getScanBuckets(scan){
+  const allEdges = Array.isArray(scan?.allEdges) ? scan.allEdges : (Array.isArray(scan?.edges) ? scan.edges : []);
+  return {
+    allEdges,
+    actionableEdges: allEdges.filter(e => e?.tradeEligible === true),
+    watchlistEdges: allEdges.filter(e => e?.tradeEligible === false)
+  };
+}
+
+function shouldShowScanFailureAlert(result){
+  if (result?.success !== false) return false;
+  const scope = result?.scope || 'run_scan';
+  const error = String(result?.error || '');
+  return !(scope === 'auto_scan' && /scan already running/i.test(error));
+}
+
 function showAlert(text){
   const el=document.getElementById('alerts');
   if(!el) return;
@@ -182,6 +198,15 @@ function updateBankrPositions(data){
 }
 function updateLogs(lines){document.getElementById('log-container').innerHTML=(lines||[]).slice(-80).map(l=>`<div>${l}</div>`).join('');}
 
+function applyBankrPayload(data){
+  setLoadPositionsLoading(false);
+  if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
+  const count = data?.count ?? data?.positions?.length ?? 0;
+  const status = data?.status || ((data?.error) ? 'failed' : (count === 0 ? 'completed_empty' : 'completed'));
+  updateBankrHealthBanner(status, { ...data, count });
+  updateBankrPositions(data);
+}
+
 // Governance status
 let recentDecisions = [];
 function updateGovernanceStatus(data) {
@@ -253,9 +278,8 @@ function renderOpportunities(rows){
   
   // Also get watchlist edges for split display
   const scan = window.lastScanData;
-  const allEdges = (scan?.allEdges||scan?.edges||[]);
+  const { watchlistEdges } = getScanBuckets(scan);
   const actionableEdges = rows; // Already filtered to actionable
-  const watchlistEdges = allEdges.filter(e => e.tradeEligible === false);
   
   if(!actionableEdges.length && !watchlistEdges.length){ 
     list.innerHTML='<div class="text-slate-400 text-sm">No opportunities yet.</div>'; 
@@ -285,7 +309,7 @@ function renderOpportunities(rows){
   // Section 1: Actionable Weather Opportunities
   if (actionableEdges.length > 0) {
     html += '<h2 class="text-lg font-bold text-green-400 mb-3">🌡️ Actionable Weather Opportunities</h2>';
-    html += '<div class="grid gap-3 mb-6">' + actionableEdges.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-green-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
+    html += '<div class="grid gap-3 mb-6">' + actionableEdges.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-green-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-actionable="true" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
     <div class="flex items-start justify-between gap-2">
       <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
       <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
@@ -321,9 +345,7 @@ function renderOpportunities(rows){
   
   list.innerHTML = html;
 
-  list.querySelectorAll('article[data-id]').forEach(card=>card.onclick=()=>{
-    // When no actionable edges exist, disable all card autofill
-    if (!hasActionableEdges) return;
+  list.querySelectorAll('article[data-id][data-actionable="true"]').forEach(card=>card.onclick=()=>{
     const mktIdEl = document.getElementById('manual-market-id');
     mktIdEl.value=card.dataset.id||'';
     mktIdEl.dataset.autofilled = 'true';
@@ -350,11 +372,10 @@ function applyOppSort(sortKey){
 function updateScanList(scan){
   window.lastScanData = scan; // Store for UI split
   window.lastReconciliationHistory = scan?.reconciliationHistory || scan?.summary?.reconciliationHistory || window.lastReconciliationHistory || [];
-  const allEdges = (scan?.allEdges||scan?.edges||[]);
-  const actionableEdges = allEdges.filter(e => e.tradeEligible === true);
-  const watchlistEdges = allEdges.filter(e => e.tradeEligible === false);
+  const { allEdges, actionableEdges } = getScanBuckets(scan);
   lastOpportunities = actionableEdges;
   hasActionableEdges = actionableEdges.length > 0;
+  setScanLoading(false);
 
   // Manage autofill notice and hint text based on actionable edge availability
   const autofillNotice = document.getElementById('autofill-notice');
@@ -379,6 +400,11 @@ function updateScanList(scan){
       mktTitle.value = '';
       delete mktId.dataset.autofilled;
     }
+  }
+
+  const alerts = document.getElementById('alerts');
+  if (alerts && allEdges.length > 0 && /scan failed:\s*scan already running/i.test(alerts.textContent || '')) {
+    alerts.classList.add('hidden');
   }
 
   const sortKey = document.getElementById('opp-sort')?.value || 'rank';
@@ -417,6 +443,28 @@ function updateCalibration(diag){
 initCharts();
 setLoadPositionsLoading(true);
 
+async function bootstrapDashboardState(){
+  try {
+    const [healthRes, scanRes, bankrRes] = await Promise.all([
+      fetch('/api/health'),
+      fetch('/api/scan-results'),
+      fetch('/api/bankr-positions')
+    ]);
+    const [health, scan, bankr] = await Promise.all([
+      healthRes.json(),
+      scanRes.json(),
+      bankrRes.json()
+    ]);
+    if (scan) updateScanList(scan);
+    setScanLoading(!!health?.scanInFlight);
+    if (bankr) applyBankrPayload(bankr);
+  } catch (e) {
+    console.error('Dashboard bootstrap error:', e);
+  }
+}
+
+bootstrapDashboardState();
+
 ws.addEventListener('open', ()=>{
   setText('last-update',`Connected at ${new Date().toLocaleTimeString()}`);
   const el=document.getElementById('alerts');
@@ -437,26 +485,10 @@ ws.onmessage=(ev)=>{
   setText('last-update',`Last update: ${new Date().toLocaleTimeString()}`);
   if(msg.type==='positions') updatePositions(msg.data);
   if(msg.type==='bankr_positions') {
-    setLoadPositionsLoading(false);
-    if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
-    const count = msg.data?.positions?.length || 0;
-    const err = msg.data?.error;
-    const src = msg.data?.source || '';
-    const status = msg.data?.status || (err ? 'failed' : (count === 0 ? 'completed_empty' : 'completed'));
-    // Update dedicated Bankr health banner
-    updateBankrHealthBanner(status, { ...msg.data, count });
-    // Show in generic alerts only if it's an actual error (not just loading state)
-    const el=document.getElementById('alerts');
-    if (err && status !== 'stale_cache') {
-      el.classList.remove('hidden');
-      el.textContent = `Bankr: ${err}`;
-    } else if (!err) {
-      // Hide generic alert when Bankr loads successfully — Bankr banner handles the status
-      el.classList.add('hidden');
-    }
     try {
-      updateBankrPositions(msg.data);
+      applyBankrPayload(msg.data);
     } catch(e) {
+      const el=document.getElementById('alerts');
       console.error('Error rendering positions:', e);
       if (el) el.textContent='Error rendering positions. Check console.';
     }
@@ -468,18 +500,17 @@ ws.onmessage=(ev)=>{
   if(msg.type==='reconciliation_history') window.lastReconciliationHistory = msg.data || [];
   if(msg.type==='command_result') {
     if (msg.data?.scope === 'load_bankr_positions') {
-      // Loading stays true until bankr_positions arrives
+      if (msg.data?.status) {
+        updateBankrHealthBanner(msg.data.status, msg.data);
+      }
       if (msg.data?.success === false) {
         setLoadPositionsLoading(false);
         if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
-        const el=document.getElementById('alerts');
-        el.classList.remove('hidden');
-        el.textContent = `Failed: ${msg.data?.error||'unknown'}`;
       }
     } else {
       setScanLoading(false);
       const el=document.getElementById('alerts');
-      if(msg.data?.success===false){
+      if(shouldShowScanFailureAlert(msg.data)){
         el.classList.remove('hidden');
         el.textContent = `⚠️ Scan failed: ${msg.data?.error||'unknown'}`;
       }
