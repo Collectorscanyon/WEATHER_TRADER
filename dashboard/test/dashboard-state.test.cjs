@@ -105,6 +105,9 @@ test('frontend scan rendering keeps actionable opportunities and disables autofi
     failClosedStatus: 'PASS',
     actionableCount: 1,
     watchlistCount: 1,
+    edges: [
+      { id: 'a1', market: 'City A', direction: 'BUY YES', tradeEligible: true, edge: 42, overallConfidence: 91, marketProbPercent: 33, spreadPercent: 4, liquidity: 1200 }
+    ],
     allEdges: [
       { id: 'a1', market: 'City A', direction: 'BUY YES', tradeEligible: true, edge: 42, overallConfidence: 91, marketProbPercent: 33, spreadPercent: 4, liquidity: 1200 },
       { id: 'w1', market: 'Global anomaly', direction: 'BUY YES', tradeEligible: false, marketClass: 'global_climate_anomaly', excludedReason: 'Climate anomaly - not local weather', edge: 55, marketProbPercent: 40 }
@@ -384,4 +387,86 @@ test('gamma fallback cards are not actionable and cannot autofill', () => {
   // No autofill hint should be active
   const autofillHint = document.getElementById('opp-autofill-hint');
   assert.equal(autofillHint.textContent, '(no actionable edges — autofill disabled)');
+});
+
+test('classifyTradeResult returns warn tone for dryRun orders', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const result = vm.runInContext(`classifyTradeResult({ success: true, dryRun: true, message: 'Order not sent' })`, sandbox);
+  assert.equal(result.tone, 'warn');
+  assert.match(result.text, /Order not sent/);
+});
+
+test('classifyTradeResult returns warn tone for safety-lock message', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const result = vm.runInContext(`classifyTradeResult({ success: true, message: 'canonical path lock active' })`, sandbox);
+  assert.equal(result.tone, 'warn');
+});
+
+test('classifyTradeResult returns error tone for failed orders', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const result = vm.runInContext(`classifyTradeResult({ success: false, error: 'Insufficient balance' })`, sandbox);
+  assert.equal(result.tone, 'error');
+  assert.match(result.text, /Insufficient balance/);
+});
+
+test('classifyTradeResult returns success tone for real submitted orders', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const result = vm.runInContext(`classifyTradeResult({ success: true, jobId: 'job-abc' })`, sandbox);
+  assert.equal(result.tone, 'success');
+  assert.match(result.text, /job-abc/);
+});
+
+test('getBankrPositionsUiState returns correct state for pending', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const state = vm.runInContext(`getBankrPositionsUiState({ status: 'pending' })`, sandbox);
+  assert.equal(state.showPositions, false);
+  assert.equal(state.closeEnabled, false);
+  assert.match(state.message, /Loading positions/);
+});
+
+test('getBankrPositionsUiState returns correct state for timeout', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const state = vm.runInContext(`getBankrPositionsUiState({ status: 'timeout', error: 'Poll timed out' })`, sandbox);
+  assert.equal(state.showPositions, false);
+  assert.equal(state.closeEnabled, false);
+  assert.match(state.message, /Positions unavailable/);
+  assert.match(state.message, /Poll timed out/);
+});
+
+test('getBankrPositionsUiState returns correct state for completed_empty', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const state = vm.runInContext(`getBankrPositionsUiState({ status: 'completed_empty', positions: [] })`, sandbox);
+  assert.equal(state.showPositions, false);
+  assert.equal(state.closeEnabled, false);
+  assert.match(state.message, /no open positions/i);
+});
+
+test('getBankrPositionsUiState enables close controls only when completed with positions', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const stateWithPositions = vm.runInContext(`getBankrPositionsUiState({ status: 'completed', positions: [{ marketId: '1' }] })`, sandbox);
+  assert.equal(stateWithPositions.showPositions, true);
+  assert.equal(stateWithPositions.closeEnabled, true);
+
+  const stateEmpty = vm.runInContext(`getBankrPositionsUiState({ status: 'completed', positions: [] })`, sandbox);
+  assert.equal(stateEmpty.closeEnabled, false);
+});
+
+test('getScanBuckets uses scan.edges as actionableEdges and allEdges minus primaryIds as watchlistEdges', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const result = vm.runInContext(`getScanBuckets({
+    edges: [{ id: 'p1' }, { id: 'p2' }],
+    allEdges: [{ id: 'p1' }, { id: 'p2' }, { id: 'w1' }, { id: 'w2' }]
+  })`, sandbox);
+  assert.equal(result.actionableEdges.length, 2);
+  assert.equal(result.watchlistEdges.length, 2);
+  assert.equal(result.watchlistEdges[0].id, 'w1');
+  assert.equal(result.watchlistEdges[1].id, 'w2');
+});
+
+test('getScanBuckets falls back to primaryEdges when allEdges absent', () => {
+  const { sandbox } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const result = vm.runInContext(`getScanBuckets({ edges: [{ id: 'x1' }] })`, sandbox);
+  assert.equal(result.actionableEdges.length, 1);
+  assert.equal(result.watchlistEdges.length, 0);
+  assert.equal(result.allEdges.length, 1);
 });
