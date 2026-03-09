@@ -1054,13 +1054,18 @@ async function runQuickEdge() {
         updateSourceReliabilityFromEdges(allEdges);
 
         lastScan = {
+          ...data,
           timestamp: new Date().toISOString(),
           edges: data.edges || [],
           allEdges,
           summary: {
             totalMarkets: data.totalMarkets || 0,
             qualifyingEdges: data.qualifyingEdges || 0,
-            dateBuckets: data.dateBuckets || {}
+            actionableCount: data.actionableCount || 0,
+            watchlistCount: data.watchlistCount || 0,
+            failClosedStatus: data.failClosedStatus || 'FAIL',
+            dateBuckets: data.dateBuckets || {},
+            reconciliationSummary: data.reconciliationSummary || null
           }
         };
         atomicWriteJson(LAST_SCAN_FILE, lastScan);

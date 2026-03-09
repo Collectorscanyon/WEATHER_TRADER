@@ -218,6 +218,13 @@ function renderOpportunities(rows){
   };
 
   let html = '';
+  const failClosed = scan?.failClosedStatus || scan?.summary?.failClosedStatus || 'FAIL';
+  const reconciliation = scan?.reconciliationSummary || scan?.summary?.reconciliationSummary || null;
+  html += `<div class="mb-4 rounded-xl border ${failClosed==='PASS'?'border-emerald-700':'border-rose-700'} bg-slate-900 p-3 text-xs space-y-1">`
+    + `<div><span class="text-slate-400">Fail-closed:</span> <span class="${failClosed==='PASS'?'text-emerald-400':'text-rose-400'} font-semibold">${failClosed}</span></div>`
+    + `<div><span class="text-slate-400">Actionable:</span> ${actionableEdges.length} <span class="text-slate-500">|</span> <span class="text-slate-400">Watchlist:</span> ${watchlistEdges.length}</div>`
+    + (reconciliation ? `<div><span class="text-slate-400">Reconciliation:</span> page ${reconciliation.officialPageMarketCount||0} <span class="text-slate-500">|</span> slug matches ${reconciliation.matchedPageSeedSlugCount||0} <span class="text-slate-500">|</span> past-dated ${reconciliation.pastDatedPageSeedSlugCount||0} <span class="text-slate-500">|</span> true missing ${reconciliation.trueMissingPageSeedSlugCount||0} <span class="text-slate-500">|</span> delta ${reconciliation.reconciliationDelta||0}</div>` : '')
+    + `</div>`;
   
   // Section 1: Actionable Weather Opportunities
   if (actionableEdges.length > 0) {
