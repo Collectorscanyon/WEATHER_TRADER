@@ -1242,6 +1242,8 @@ async function scan() {
   const debugMarkets = process.argv.includes('--debug-markets');
   const modeArg = process.argv.find(a => a.startsWith('--mode='));
   const mode = modeArg ? modeArg.split('=')[1] : 'production';
+  const outArg = process.argv.find(a => a.startsWith('--out='));
+  const outFile = outArg ? outArg.slice('--out='.length) : null;
   const maxMarkets = process.argv.includes('--test') ? 3 : 999;
   const scanStart = new Date();
   const MIN_HOURS = 12;
@@ -1546,7 +1548,7 @@ async function scan() {
     if (storedReconciliationHistory.length > 200) storedReconciliationHistory = storedReconciliationHistory.slice(-200);
     try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(RECON_HISTORY_FILE, JSON.stringify(storedReconciliationHistory, null, 2)); } catch {}
     const recentReconciliationHistory = storedReconciliationHistory.slice(-5);
-    console.log(JSON.stringify({
+    const payload = {
       timestamp: new Date().toISOString(),
       scanStartedAt: scanStart.toISOString(),
       minHoursToResolution: MIN_HOURS,
@@ -1628,7 +1630,20 @@ async function scan() {
       mlEnabled: useML,
       calibrationEnabled: true,
       calibrationSamples: Number(calibration.totalClosed || 0)
-    }, null, 2));
+    };
+    if (outFile) {
+      const tmpFile = outFile + '.tmp';
+      try {
+        fs.mkdirSync(path.dirname(outFile), { recursive: true });
+        fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2));
+        fs.renameSync(tmpFile, outFile);
+      } catch (e) {
+        try { fs.unlinkSync(tmpFile); } catch {}
+        throw e;
+      }
+    } else {
+      console.log(JSON.stringify(payload, null, 2));
+    }
   } else {
     // Console output with confidence display
     const buckets = edges.reduce((acc, e) => {

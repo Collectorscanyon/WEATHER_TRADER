@@ -16,12 +16,30 @@ let hasActionableEdges = false;
 let bankrHealthStatus = 'idle';
 
 function getScanBuckets(scan){
-  const allEdges = Array.isArray(scan?.allEdges) ? scan.allEdges : (Array.isArray(scan?.edges) ? scan.edges : []);
+  const primaryEdges = Array.isArray(scan?.edges) ? scan.edges : [];
+  const allEdges = Array.isArray(scan?.allEdges) ? scan.allEdges : primaryEdges;
+  const primaryIds = new Set(primaryEdges.map(e => String(e?.id)));
   return {
+    primaryEdges,
     allEdges,
-    actionableEdges: allEdges.filter(e => e?.tradeEligible === true),
-    watchlistEdges: allEdges.filter(e => e?.tradeEligible === false)
+    actionableEdges: primaryEdges,
+    watchlistEdges: allEdges.filter(e => !primaryIds.has(String(e?.id)))
   };
+}
+
+function classifyTradeResult(result){
+  if (!result?.success) {
+    return { tone: 'error', text: `❌ Buy failed: ${result?.error || 'Unknown error'}` };
+  }
+  if (
+    result?.dryRun ||
+    /order not sent|dry-run|safety harness|canonical path lock/i.test(
+      `${result?.message || ''} ${result?.error || ''}`
+    )
+  ) {
+    return { tone: 'warn', text: `🟠 Order not sent — ${result?.message || 'dry-run / safety lock active'}` };
+  }
+  return { tone: 'success', text: `✅ Manual buy submitted${result?.jobId ? ` — ${result.jobId}` : ''}.` };
 }
 
 function shouldShowScanFailureAlert(result){
@@ -118,6 +136,28 @@ function initCharts(){
 }
 
 function setText(id,v){const e=document.getElementById(id); if(e)e.textContent=v;}
+function getBankrPositionsUiState(payload) {
+  const status = payload?.status || 'idle';
+  if (status === 'completed' && (payload?.positions?.length || 0) > 0) {
+    return { showPositions: true, closeEnabled: true, message: null };
+  }
+  if (status === 'completed_empty') {
+    return { showPositions: false, closeEnabled: false, message: '<div class="text-slate-400 text-sm">✅ Verified — no open positions.</div>' };
+  }
+  if (status === 'pending') {
+    return { showPositions: false, closeEnabled: false, message: '<div class="text-slate-400 text-sm">⏳ Loading positions from Bankr…</div>' };
+  }
+  if (status === 'timeout' || status === 'failed' || status === 'terminal_error') {
+    const errText = payload?.error ? ` — ${payload.error}` : '';
+    return { showPositions: false, closeEnabled: false, message: `<div class="text-rose-400 text-sm">⚠️ Positions unavailable${errText}</div>` };
+  }
+  if (status === 'stale_cache') {
+    return { showPositions: true, closeEnabled: false, message: null };
+  }
+  // idle / unknown
+  return { showPositions: false, closeEnabled: false, message: null };
+}
+
 function renderPositionCards(positions){
   const wrap=document.getElementById('positions-cards');
   if(!wrap) { console.error('positions-cards element not found'); return; }
@@ -203,8 +243,21 @@ function applyBankrPayload(data){
   if (_posLoadTimeout) { clearTimeout(_posLoadTimeout); _posLoadTimeout = null; }
   const count = data?.count ?? data?.positions?.length ?? 0;
   const status = data?.status || ((data?.error) ? 'failed' : (count === 0 ? 'completed_empty' : 'completed'));
-  updateBankrHealthBanner(status, { ...data, count });
-  updateBankrPositions(data);
+  const normalizedPayload = { ...data, status, count };
+  updateBankrHealthBanner(status, normalizedPayload);
+  const uiState = getBankrPositionsUiState(normalizedPayload);
+  const wrap = document.getElementById('positions-cards');
+  const closeBtn = document.getElementById('close-selected');
+  if (closeBtn) {
+    closeBtn.disabled = !uiState.closeEnabled;
+    closeBtn.classList.toggle('opacity-60', !uiState.closeEnabled);
+    closeBtn.classList.toggle('cursor-not-allowed', !uiState.closeEnabled);
+  }
+  if (!uiState.showPositions) {
+    if (uiState.message && wrap) wrap.innerHTML = uiState.message;
+  } else {
+    updateBankrPositions(normalizedPayload);
+  }
 }
 
 // Governance status
@@ -553,7 +606,12 @@ ws.onmessage=(ev)=>{
   }
   if(msg.type==='trade_result') {
     const el=document.getElementById('alerts'); el.classList.remove('hidden');
-    el.textContent = msg.data?.success ? '✅ Manual buy submitted.' : `❌ Buy failed: ${msg.data?.error||'unknown'}`;
+    const classified = classifyTradeResult(msg.data);
+    el.textContent = classified.text;
+    el.classList.remove('text-red-400', 'text-amber-400', 'text-green-400');
+    if (classified.tone === 'error') el.classList.add('text-red-400');
+    else if (classified.tone === 'warn') el.classList.add('text-amber-400');
+    else el.classList.add('text-green-400');
     setBuyLoading(false);
     activeManualJobId = null;
   }

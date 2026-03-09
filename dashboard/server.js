@@ -1107,18 +1107,20 @@ async function runQuickEdgeWithSpawn(spawnFn = spawn) {
   return await new Promise((resolve) => {
     let settled = false;
     let child;
-    let stdout = '';
     let stderr = '';
+
+    const outFile = path.join(STATE_DIR, `scan-out-${Date.now()}-${Math.random().toString(36).slice(2, 9)}.json`);
 
     const finalize = (result) => {
       if (settled) return;
       settled = true;
       scanInFlight = false;
+      try { fs.unlinkSync(outFile); } catch (e) { if (e.code !== 'ENOENT') console.error('Failed to cleanup scan output file:', e); }
       resolve(result);
     };
 
     try {
-      child = spawnFn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research'], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } });
+      child = spawnFn('node', [QUICK_EDGE, '--json', '--ml', '--all', '--mode=research', `--out=${outFile}`], { cwd: ROOT, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } });
     } catch (e) {
       addRationale(`Scan spawn error: ${e.message}`);
       return finalize({ success: false, error: e.message });
@@ -1130,12 +1132,12 @@ async function runQuickEdgeWithSpawn(spawnFn = spawn) {
       setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000);
     }, 600000);
 
-    child.stdout.on('data', d => stdout += d.toString());
+    child.stdout.on('data', () => {});
     child.stderr.on('data', d => stderr += d.toString());
     child.once('error', (err) => {
       clearTimeout(timer);
       addRationale(`Scan process error: ${err.message}`);
-      finalize({ success: false, error: err.message, output: stdout });
+      finalize({ success: false, error: err.message });
     });
 
     child.once('close', (code, signal) => {
@@ -1143,10 +1145,11 @@ async function runQuickEdgeWithSpawn(spawnFn = spawn) {
       if (code !== 0 || signal) {
         const reason = signal ? `killed by ${signal} (likely OOM or timeout)` : (stderr.slice(0, 200) || `exit ${code}`);
         addRationale(`Scan failed: ${reason}`);
-        return finalize({ success: false, error: reason, output: stdout });
+        return finalize({ success: false, error: reason });
       }
       try {
-        const data = JSON.parse(stdout);
+        const raw = fs.readFileSync(outFile, 'utf8');
+        const data = JSON.parse(raw);
         const allEdges = data.allEdges || data.highConfidenceSet || data.edges || [];
         detectNewEmergingMarkets(allEdges);
         updateSourceReliabilityFromEdges(allEdges);
@@ -1201,7 +1204,7 @@ async function runQuickEdgeWithSpawn(spawnFn = spawn) {
         return finalize({ success: true, data: lastScan });
       } catch (e) {
         addRationale(`Scan parse error: ${e.message}`);
-        finalize({ success: false, error: e.message, output: stdout });
+        finalize({ success: false, error: e.message });
       }
     });
   });
