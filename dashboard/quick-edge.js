@@ -1379,6 +1379,9 @@ async function scan() {
   const skipped = [];
   const calibration = loadCalibration();
   const scanDeadline = Date.now() + 240000; // stop processing 60s before 300s SIGKILL
+  const forecastResolvedCitiesSet = new Set();
+  const forecastMissingCitiesSet = new Set();
+  let marketDataMissingCount = 0;
   
   for (const market of markets) {
     if (Date.now() > scanDeadline) {
@@ -1394,11 +1397,15 @@ async function scan() {
     ]);
     
     if (!ensemble) {
+      if (market.city) forecastMissingCitiesSet.add(market.city.toLowerCase());
       skipped.push({ market: market.question, reason: 'No forecast available' });
       continue;
     }
     
+    if (market.city) forecastResolvedCitiesSet.add(market.city.toLowerCase());
+    
     if (!marketData) {
+      marketDataMissingCount++;
       skipped.push({ market: market.question, reason: 'No market data' });
       continue;
     }
@@ -1507,9 +1514,20 @@ async function scan() {
       return acc;
     }, {});
 
-    const actionableCount = Number(temperaturePageValidationReport?.actionableCount || 0);
+    const gammaTradeEligibleCount = Number(temperaturePageValidationReport?.actionableCount || 0);
+    const actionableCount = primaryEdges.length;
+    const scoredAllEdgesCount = edges.length;
     const watchlistCount = Number(temperaturePageValidationReport?.watchlistCount || 0);
     const failClosedStatus = temperaturePageValidationReport?.failClosedStatus || 'FAIL';
+    const noForecastCount = skipped.filter(s => s.reason === 'No forecast available').length;
+    const citiesAttempted = [...new Set(markets.map(m => m.city).filter(Boolean))];
+    const forecastResolvedCities = [...forecastResolvedCitiesSet];
+    const forecastMissingCities = [...forecastMissingCitiesSet];
+    const citiesNotInCoords = citiesAttempted.filter(c => !CITY_COORDS[c.toLowerCase()]);
+    let forecastProviderStatus = computeForecastProviderStatus(markets.length, noForecastCount, forecastResolvedCities.length);
+    const forecastProviderError = (forecastProviderStatus === 'all_failed' || forecastProviderStatus === 'degraded')
+      ? `${noForecastCount} of ${markets.length} candidate markets skipped: forecast unavailable`
+      : null;
     let storedReconciliationHistory = [];
     try {
       storedReconciliationHistory = JSON.parse(fs.readFileSync(RECON_HISTORY_FILE, 'utf8'));
@@ -1519,7 +1537,7 @@ async function scan() {
       timestamp: new Date().toISOString(),
       officialPageMarketCount: Number(temperaturePageValidationReport?.officialPageMarketCount || 0),
       gammaHydratedActiveFutureMarketCount: Number(temperaturePageValidationReport?.gammaHydratedActiveFutureMarketCount || 0),
-      actionableCount,
+      actionableCount: gammaTradeEligibleCount,
       watchlistCount,
       reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
       reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null
@@ -1543,8 +1561,23 @@ async function scan() {
       pastDatedCityDateBuckets: temperaturePageValidationReport?.pastDatedCityDateBuckets || [],
       trueMissingCityDateBuckets: temperaturePageValidationReport?.trueMissingCityDateBuckets || [],
       actionableCount,
+      gammaTradeEligibleCount,
+      scoredAllEdgesCount,
       watchlistCount,
       failClosedStatus,
+      noForecastCount,
+      forecastFailureSummary: {
+        noForecastCount,
+        noMarketDataCount: marketDataMissingCount,
+        timeoutCount: skipped.filter(s => s.reason === 'Scan timeout approaching').length
+      },
+      forecastProviderStatus,
+      forecastProviderError,
+      citiesAttempted,
+      forecastResolvedCities,
+      forecastMissingCities,
+      citiesNotInCoords,
+      firstMissingForecastCities: forecastMissingCities.slice(0, 5),
       reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
       reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null,
       unresolvedMissingSlugs: temperaturePageValidationReport?.unresolvedMissingSlugs || [],
@@ -1678,4 +1711,15 @@ async function scan() {
   return edges;
 }
 
-scan().then(() => process.exit(0)).catch(err => { console.error(err); process.exit(1); });
+function computeForecastProviderStatus(marketsCount, noForecastCount, forecastResolvedCitiesCount) {
+  if (marketsCount === 0) return 'no_markets';
+  if (noForecastCount === 0) return 'ok';
+  if (forecastResolvedCitiesCount === 0) return 'all_failed';
+  return 'degraded';
+}
+
+if (require.main === module) {
+  scan().then(() => process.exit(0)).catch(err => { console.error(err); process.exit(1); });
+}
+
+module.exports = { __test: { computeForecastProviderStatus } };
