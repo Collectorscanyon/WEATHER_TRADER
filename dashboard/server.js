@@ -66,6 +66,7 @@ let calibrationState = loadJson(CALIBRATION_FILE, { byCity: {}, byBucket: {}, to
 let reconciliationState = loadJson(RECON_FILE, { lastRunAt: null, openLocal: [], openBankr: [], mismatches: {}, notes: [] });
 let sourceReliability = loadJson(SOURCE_RELIABILITY_FILE, { sources: {}, updatedAt: null });
 let bankrOpenCache = loadJson(BANKR_OPEN_CACHE_FILE, { ids: [], fetchedAt: null, reliable: false, raw: '' });
+let bankrPositionsError = null;
 let decisionLedger = loadJson(DECISION_LEDGER_FILE, { version: 1, lastUpdated: null, decisions: {} });
 let bankrBudget = loadJson(BANKR_BUDGET_FILE, { dayKey: null, promptCalls: 0, directCalls: 0, tradeCalls: 0, lastUpdated: null });
 let reconciliationHistory = loadJson(RECON_HISTORY_FILE, []);
@@ -992,8 +993,12 @@ const server = http.createServer((req, res) => {
   if (pathname === '/' || pathname === '/index.html') return writeStatic(req, res, path.join(FRONTEND_DIR, 'index.html'), 'text/html');
   if (pathname === '/app.js') return writeStatic(req, res, path.join(FRONTEND_DIR, 'app.js'), 'application/javascript');
   if (pathname === '/manifest.json') return writeStatic(req, res, path.join(FRONTEND_DIR, 'manifest.json'), 'application/json');
-  if (pathname === '/sw.js') return writeStatic(req, res, path.join(FRONTEND_DIR, 'sw.js'), 'application/javascript');
-  if (pathname === '/api/scan-results') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(lastScan));
+  if (pathname === '/sw.js') {
+    const swPath = path.join(FRONTEND_DIR, 'sw.js');
+    if (fs.existsSync(swPath)) return writeStatic(req, res, swPath, 'application/javascript');
+    return res.writeHead(204).end();
+  }
+  if (pathname === '/api/scan-results') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ...lastScan, bankrPositionsError }));
   if (pathname === '/api/history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(edgeHistory.slice(-400)));
   if (pathname === '/api/reconciliation-history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reconciliationHistory.slice(-5)));
   if (pathname === '/api/ticker') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(cityTicker));
@@ -1004,7 +1009,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/bankr-positions') {
     const ids = bankrOpenCache?.ids || [];
     const positions = ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: 'bankr-cache' }));
-    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ positions, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!bankrOpenCache?.reliable }));
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ positions, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!bankrOpenCache?.reliable, error: bankrPositionsError }));
   }
   if (pathname === '/api/health') {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
@@ -2147,8 +2152,9 @@ async function emitBankrPositions(ws, opts = {}) {
       addRationale(`Bankr load timed out — serving ${bankrOpenCache.ids.length} cached positions.`);
       synced = { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache-timeout', richPositions: bankrOpenCache.richPositions || null };
     } else {
+      bankrPositionsError = timeoutErr.message;
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: timeoutErr.message } }));
+        ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: timeoutErr.message, reliable: false, fetchedAt: bankrOpenCache?.fetchedAt || null } }));
         ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: timeoutErr.message } }));
       }
       return;
@@ -2156,8 +2162,9 @@ async function emitBankrPositions(ws, opts = {}) {
   }
 
   if (!synced.success) {
+    bankrPositionsError = synced.error || 'Failed to load positions from Bankr';
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: synced.error || 'Failed to load positions from Bankr' } }));
+      ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions: [], error: synced.error || 'Failed to load positions from Bankr', reliable: false, fetchedAt: bankrOpenCache?.fetchedAt || null } }));
       ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: synced.error || 'Failed to load positions from Bankr' } }));
     }
     return;
@@ -2191,9 +2198,10 @@ async function emitBankrPositions(ws, opts = {}) {
   }
 
   reconciliationState.openBankr = synced.ids || [];
+  bankrPositionsError = synced.reliable === false && synced.warning ? synced.warning : null;
   if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions, source: synced.source || 'bankr', count: positions.length, fetchedAt: bankrOpenCache?.fetchedAt || null } }));
-    ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length, source: synced.source || 'bankr' } }));
+    ws.send(JSON.stringify({ type: 'bankr_positions', data: { positions, source: synced.source || 'bankr', count: positions.length, fetchedAt: bankrOpenCache?.fetchedAt || null, reliable: !!synced.reliable, error: bankrPositionsError } }));
+    ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length, source: synced.source || 'bankr', reliable: !!synced.reliable, error: bankrPositionsError } }));
   }
 }
 
@@ -2263,7 +2271,11 @@ wss.on('connection', ws => {
         return;
       }
       if (now - (ws._lastBankrLoadAt || 0) < 15000) {
-        addRationale('[Load Positions] Debounced — last load was <15s ago.');
+        const msg = '[Load Positions] Debounced — last load was <15s ago.';
+        addRationale(msg);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: msg } }));
+        }
         return;
       }
       ws._lastBankrLoadAt = now;

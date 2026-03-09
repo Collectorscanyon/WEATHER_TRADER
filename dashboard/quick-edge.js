@@ -19,6 +19,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 
 const ROOT = path.join(__dirname);
 const STATE_DIR = path.join(ROOT, 'state');
@@ -707,11 +708,25 @@ async function fetchTemperaturePageReconciliation({ debug = false } = {}) {
   return report;
 }
 
+function resolveGammaValidatorModule() {
+  const candidates = [
+    path.join(__dirname, '..', 'scripts', 'validate-gamma-temperature.js'),
+    path.join(__dirname, 'scripts', 'validate-gamma-temperature.js')
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  const err = new Error(`Gamma validator not found. Tried: ${candidates.join(', ')}`);
+  err.candidates = candidates;
+  throw err;
+}
+
 async function discoverFromTemperaturePage({ debug = false } = {}) {
   const startTime = Date.now();
 
   try {
-    const { runValidation: runGammaTemperatureValidation } = await import(path.join(__dirname, '..', 'scripts', 'validate-gamma-temperature.js'));
+    const validatorPathResolved = resolveGammaValidatorModule();
+    const { runValidation: runGammaTemperatureValidation } = await import(pathToFileURL(validatorPathResolved).href);
     const { result: validationReport, details } = await runGammaTemperatureValidation();
     if (debug) {
       console.error('🔍 Canonical Gamma validator executed');
@@ -747,7 +762,7 @@ async function discoverFromTemperaturePage({ debug = false } = {}) {
       _discoveryProvenance: 'gamma_tag_103040'
     }));
 
-    return { markets: validationMarkets, validationReport, elapsedMs: Date.now() - startTime };
+    return { markets: validationMarkets, validationReport, elapsedMs: Date.now() - startTime, validatorPathResolved };
   } catch (e) {
     const validationReport = {
       officialPageMarketCount: 0,
@@ -770,7 +785,7 @@ async function discoverFromTemperaturePage({ debug = false } = {}) {
       excludedSamples: []
     };
     if (debug) console.error(`⚠️ Canonical Gamma discovery error: ${e.message}`);
-    return { markets: [], validationReport, elapsedMs: Date.now() - startTime, error: e.message };
+    return { markets: [], validationReport, elapsedMs: Date.now() - startTime, error: e.message, validatorPathResolved: e?.candidates || null };
   }
 }
 
@@ -1251,6 +1266,8 @@ async function scan() {
   // ============================================================
   let temperaturePageResult = null;
   let temperaturePageValidationReport = null;
+  let validatorPathResolved = null;
+  let validatorError = null;
   let localDiscovery = { publicSearch: 0, slug: 0, deepPage: 0, temperaturePage: 0 };
   
   if (!isJson) console.error('🔍 Running canonical temperature page discovery...');
@@ -1258,6 +1275,12 @@ async function scan() {
   try {
     temperaturePageResult = await discoverFromTemperaturePage({ debug: debugMarkets && !isJson });
     
+    if (temperaturePageResult) {
+      validatorPathResolved = temperaturePageResult.validatorPathResolved || validatorPathResolved;
+      validatorError = temperaturePageResult.error || null;
+      temperaturePageValidationReport = temperaturePageResult.validationReport || temperaturePageValidationReport;
+    }
+
     if (temperaturePageResult && temperaturePageResult.markets && temperaturePageResult.markets.length > 0) {
       const { markets: tpMarkets, validationReport } = temperaturePageResult;
       temperaturePageValidationReport = validationReport;
@@ -1517,6 +1540,8 @@ async function scan() {
       reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
       reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null,
       unresolvedMissingSlugs: temperaturePageValidationReport?.unresolvedMissingSlugs || [],
+      validatorPathResolved,
+      validatorError,
       tradeEligibleSamples: temperaturePageValidationReport?.tradeEligibleSamples || [],
       excludedSamples: temperaturePageValidationReport?.excludedSamples || [],
       totalMarkets: markets.length,
@@ -1541,6 +1566,8 @@ async function scan() {
       skippedDetails: showAll ? skipped : undefined,
       localDiscovery,
       temperaturePageValidationReport,
+      validatorPathResolved,
+      validatorError,
       reconciliationSummary: temperaturePageValidationReport ? {
         officialPageMarketCount: Number(temperaturePageValidationReport.officialPageMarketCount || 0),
         matchedPageSeedSlugCount: Number((temperaturePageValidationReport.matchedPageSeedSlugs || []).length),
