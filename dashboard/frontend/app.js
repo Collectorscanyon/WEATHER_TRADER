@@ -11,12 +11,65 @@ let manualTradeInFlight = false;
 let activeManualJobId = null;
 let scanInFlight = false;
 let lastOpportunities = [];
+let hasActionableEdges = false;
+// Bankr health state: idle | submitting | pending | completed | completed_empty | timeout | failed | stale_cache | terminal_error
+let bankrHealthStatus = 'idle';
 
 function showAlert(text){
   const el=document.getElementById('alerts');
   if(!el) return;
   el.classList.remove('hidden');
   el.textContent = text;
+}
+
+/**
+ * Update the dedicated Bankr health banner — separate from the generic scan alerts.
+ * @param {string} status  - normalized status enum
+ * @param {object} data    - bankr_positions payload
+ */
+function updateBankrHealthBanner(status, data) {
+  const banner = document.getElementById('bankr-health-banner');
+  if (!banner) return;
+  bankrHealthStatus = status;
+
+  let text = '';
+  let classes = 'rounded-xl border p-3 text-sm';
+
+  switch (status) {
+    case 'completed':
+      text = `✅ Bankr: ${data.count || 0} position(s) loaded (${data.source || 'bankr'})${data.fetchedAt ? ' · ' + new Date(data.fetchedAt).toLocaleTimeString() : ''}`;
+      classes += ' border-emerald-500/40 bg-emerald-500/10 text-emerald-200';
+      break;
+    case 'completed_empty':
+      text = `✅ Bankr: Verified — no open positions${data.fetchedAt ? ' · ' + new Date(data.fetchedAt).toLocaleTimeString() : ''}`;
+      classes += ' border-emerald-500/40 bg-emerald-500/10 text-emerald-200';
+      break;
+    case 'pending':
+      text = `⏳ Bankr: Loading positions…${data.jobId ? ' [Job: ' + String(data.jobId).slice(-8) + ']' : ''}`;
+      classes += ' border-cyan-500/40 bg-cyan-500/10 text-cyan-200';
+      break;
+    case 'stale_cache':
+      text = `⚠️ Bankr degraded — using stale cache${data.warning ? ': ' + data.warning : ''}${data.fetchedAt ? ' · cached at ' + new Date(data.fetchedAt).toLocaleTimeString() : ''}`;
+      classes += ' border-amber-500/40 bg-amber-500/10 text-amber-200';
+      break;
+    case 'timeout':
+      text = `🔴 Bankr timeout — position data unavailable${data.verificationSummary ? ' · ' + data.verificationSummary : ''}`;
+      classes += ' border-rose-500/40 bg-rose-500/10 text-rose-200';
+      break;
+    case 'failed':
+    case 'terminal_error':
+      text = `🔴 Bankr error: ${data.error || 'Unknown failure'}${data.verificationSummary ? ' · ' + data.verificationSummary : ''}`;
+      classes += ' border-rose-500/40 bg-rose-500/10 text-rose-200';
+      break;
+    case 'idle':
+    default:
+      banner.className = 'hidden';
+      return;
+  }
+
+  banner.className = classes;
+  banner.textContent = text;
+  banner.classList.remove('hidden');
 }
 
 function setScanLoading(loading){
@@ -269,11 +322,15 @@ function renderOpportunities(rows){
   list.innerHTML = html;
 
   list.querySelectorAll('article[data-id]').forEach(card=>card.onclick=()=>{
-    document.getElementById('manual-market-id').value=card.dataset.id||'';
+    // When no actionable edges exist, disable all card autofill
+    if (!hasActionableEdges) return;
+    const mktIdEl = document.getElementById('manual-market-id');
+    mktIdEl.value=card.dataset.id||'';
+    mktIdEl.dataset.autofilled = 'true';
     document.getElementById('manual-market-title').value=card.dataset.market||'';
     document.getElementById('manual-outcome').value=card.dataset.outcome||'yes';
     document.getElementById('manual-amount').value=Math.min(10, Number(card.dataset.size||5));
-    document.getElementById('manual-market-id')?.scrollIntoView({behavior:'smooth', block:'center'});
+    mktIdEl?.scrollIntoView({behavior:'smooth', block:'center'});
   });
 }
 
@@ -297,6 +354,33 @@ function updateScanList(scan){
   const actionableEdges = allEdges.filter(e => e.tradeEligible === true);
   const watchlistEdges = allEdges.filter(e => e.tradeEligible === false);
   lastOpportunities = actionableEdges;
+  hasActionableEdges = actionableEdges.length > 0;
+
+  // Manage autofill notice and hint text based on actionable edge availability
+  const autofillNotice = document.getElementById('autofill-notice');
+  const autofillHint = document.getElementById('opp-autofill-hint');
+  if (autofillNotice) autofillNotice.classList.toggle('hidden', hasActionableEdges);
+  if (autofillHint) {
+    autofillHint.textContent = hasActionableEdges
+      ? '(tap card to autofill manual trade)'
+      : '(no actionable edges — autofill disabled)';
+    autofillHint.classList.toggle('text-slate-500', !hasActionableEdges);
+    autofillHint.classList.toggle('text-slate-400', hasActionableEdges);
+  }
+
+  // If no actionable edges, clear stale autofill values from the manual trade form
+  if (!hasActionableEdges) {
+    const mktId = document.getElementById('manual-market-id');
+    const mktTitle = document.getElementById('manual-market-title');
+    // Only clear if the values look like they were autofilled (not manually typed)
+    // We clear when both id and title are set (typical autofill pattern)
+    if (mktId && mktTitle && mktId.dataset.autofilled === 'true') {
+      mktId.value = '';
+      mktTitle.value = '';
+      delete mktId.dataset.autofilled;
+    }
+  }
+
   const sortKey = document.getElementById('opp-sort')?.value || 'rank';
   applyOppSort(sortKey);
 }
@@ -358,14 +442,23 @@ ws.onmessage=(ev)=>{
     const count = msg.data?.positions?.length || 0;
     const err = msg.data?.error;
     const src = msg.data?.source || '';
+    const status = msg.data?.status || (err ? 'failed' : (count === 0 ? 'completed_empty' : 'completed'));
+    // Update dedicated Bankr health banner
+    updateBankrHealthBanner(status, { ...msg.data, count });
+    // Show in generic alerts only if it's an actual error (not just loading state)
     const el=document.getElementById('alerts');
-    el.classList.remove('hidden');
-    el.textContent = err ? `Error: ${err}` : `Loaded ${count} position(s) from Bankr${src ? ' ('+src+')' : ''}`;
+    if (err && status !== 'stale_cache') {
+      el.classList.remove('hidden');
+      el.textContent = `Bankr: ${err}`;
+    } else if (!err) {
+      // Hide generic alert when Bankr loads successfully — Bankr banner handles the status
+      el.classList.add('hidden');
+    }
     try {
       updateBankrPositions(msg.data);
     } catch(e) {
       console.error('Error rendering positions:', e);
-      el.textContent='Error rendering positions. Check console.';
+      if (el) el.textContent='Error rendering positions. Check console.';
     }
   }
   if(msg.type==='log') updateLogs(msg.data);
@@ -449,10 +542,14 @@ ws.onmessage=(ev)=>{
   }
   if(msg.type==='bankr_status') {
     if (msg.data?.scope === 'load-positions') {
-      const el=document.getElementById('alerts');
-      el.classList.remove('hidden');
+      // Show progress in the dedicated Bankr banner, not the generic alerts
+      updateBankrHealthBanner('pending', { jobId: msg.data?.jobId, count: 0 });
       const jobNote = msg.data?.jobId ? ` [Job: ${String(msg.data.jobId).slice(-8)}]` : '';
-      el.textContent = (msg.data?.message || 'Fetching positions...') + jobNote;
+      const banner = document.getElementById('bankr-health-banner');
+      if (banner) {
+        const progressText = (msg.data?.message || 'Fetching positions...') + jobNote;
+        banner.textContent = `⏳ Bankr: ${progressText}`;
+      }
     }
   }
   if(msg.type==='close_selected_result') {
@@ -525,14 +622,16 @@ document.getElementById('load-bankr-positions').onclick=()=>{
     return;
   }
   setLoadPositionsLoading(true);
+  // Show pending state in the Bankr banner immediately
+  updateBankrHealthBanner('pending', { jobId: null, count: 0 });
   // Always force a fresh load and mark as user-initiated
   ws.send(JSON.stringify({type:'load_bankr_positions', data:{ force:true }}));
 
-  // Client-side safety timeout: if no bankr_positions response in 60s, reset button
+  // Client-side safety timeout: if no bankr_positions response in 260s, reset button and show timeout state
   if (_posLoadTimeout) clearTimeout(_posLoadTimeout);
   _posLoadTimeout = setTimeout(()=>{
     setLoadPositionsLoading(false);
-    showAlert('Position load timed out (260s). Bankr may be slow — try again in 30s.');
+    updateBankrHealthBanner('timeout', { error: 'Position load timed out (260s). Bankr may be slow — try again in 30s.', verificationSummary: 'Client-side 260s timeout' });
   }, 260000);
 };
 
@@ -573,6 +672,12 @@ document.getElementById('execute-trade').onclick=()=>{
   console.log('[Trade] Sending manual trade:', payload);
   ws.send(JSON.stringify({type:'manual_trade', data: payload}));
 };
+
+// Clear autofill tracking when user manually edits market-id
+(function() {
+  const mktIdEl = document.getElementById('manual-market-id');
+  if (mktIdEl) mktIdEl.addEventListener('input', () => { delete mktIdEl.dataset.autofilled; });
+})();
 document.getElementById('cancel-trade').onclick=()=>{
   if (!manualTradeInFlight) return;
   ws.send(JSON.stringify({type:'manual_cancel',data:{jobId:activeManualJobId}}));
