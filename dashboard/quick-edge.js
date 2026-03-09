@@ -1507,9 +1507,23 @@ async function scan() {
       return acc;
     }, {});
 
-    const actionableCount = Number(temperaturePageValidationReport?.actionableCount || 0);
+    const gammaTradeEligibleCount = Number(temperaturePageValidationReport?.actionableCount || 0);
+    const actionableCount = primaryEdges.length;
+    const scoredOpportunityCount = primaryEdges.length;
+    const scoredAllEdgesCount = edges.length;
     const watchlistCount = Number(temperaturePageValidationReport?.watchlistCount || 0);
     const failClosedStatus = temperaturePageValidationReport?.failClosedStatus || 'FAIL';
+    const noForecastCount = skipped.filter(s => s.reason === 'No forecast available').length;
+    const noMarketDataCount = skipped.filter(s => s.reason === 'No market data').length;
+    const citiesAttempted = [...new Set(markets.map(m => m.city).filter(Boolean))];
+    const citiesResolvedSet = new Set(edges.map(e => e.city).filter(Boolean));
+    const citiesResolved = [...citiesResolvedSet];
+    const citiesMissingForecast = citiesAttempted.filter(c => !citiesResolvedSet.has(c));
+    const citiesNotInCoords = citiesAttempted.filter(c => !CITY_COORDS[c.toLowerCase()]);
+    const forecastProviderStatus = edges.length > 0 ? 'ok' : (noForecastCount > 0 ? 'all_failed' : 'no_markets');
+    const forecastProviderError = forecastProviderStatus === 'all_failed'
+      ? `All ${noForecastCount} of ${markets.length} candidate markets skipped: forecast unavailable`
+      : null;
     let storedReconciliationHistory = [];
     try {
       storedReconciliationHistory = JSON.parse(fs.readFileSync(RECON_HISTORY_FILE, 'utf8'));
@@ -1519,7 +1533,7 @@ async function scan() {
       timestamp: new Date().toISOString(),
       officialPageMarketCount: Number(temperaturePageValidationReport?.officialPageMarketCount || 0),
       gammaHydratedActiveFutureMarketCount: Number(temperaturePageValidationReport?.gammaHydratedActiveFutureMarketCount || 0),
-      actionableCount,
+      actionableCount: gammaTradeEligibleCount,
       watchlistCount,
       reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
       reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null
@@ -1543,8 +1557,24 @@ async function scan() {
       pastDatedCityDateBuckets: temperaturePageValidationReport?.pastDatedCityDateBuckets || [],
       trueMissingCityDateBuckets: temperaturePageValidationReport?.trueMissingCityDateBuckets || [],
       actionableCount,
+      gammaTradeEligibleCount,
+      scoredOpportunityCount,
+      scoredAllEdgesCount,
       watchlistCount,
       failClosedStatus,
+      noForecastCount,
+      forecastFailureSummary: {
+        noForecastCount,
+        noMarketDataCount,
+        timeoutCount: skipped.filter(s => s.reason === 'Scan timeout approaching').length
+      },
+      forecastProviderStatus,
+      forecastProviderError,
+      citiesAttempted,
+      citiesResolved,
+      citiesMissingForecast,
+      citiesNotInCoords,
+      firstMissingForecastCities: citiesMissingForecast.slice(0, 5),
       reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
       reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null,
       unresolvedMissingSlugs: temperaturePageValidationReport?.unresolvedMissingSlugs || [],

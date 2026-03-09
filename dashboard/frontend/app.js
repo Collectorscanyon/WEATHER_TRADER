@@ -278,10 +278,15 @@ function renderOpportunities(rows){
   
   // Also get watchlist edges for split display
   const scan = window.lastScanData;
-  const { watchlistEdges } = getScanBuckets(scan);
+  const { watchlistEdges, allEdges } = getScanBuckets(scan);
   const actionableEdges = rows; // Already filtered to actionable
-  
-  if(!actionableEdges.length && !watchlistEdges.length){ 
+
+  // Gamma fallback: markets discovered but forecast scoring failed
+  const gammaSamples = Array.isArray(scan?.tradeEligibleSamples) ? scan.tradeEligibleSamples : [];
+  const noForecastCount = Number(scan?.noForecastCount || 0);
+  const hasGammaFallback = gammaSamples.length > 0 && noForecastCount > 0 && allEdges.length === 0;
+
+  if(!actionableEdges.length && !watchlistEdges.length && !hasGammaFallback){ 
     list.innerHTML='<div class="text-slate-400 text-sm">No opportunities yet.</div>'; 
     return; 
   }
@@ -299,9 +304,16 @@ function renderOpportunities(rows){
   const reconciliation = scan?.reconciliationSummary || scan?.summary?.reconciliationSummary || null;
   const reconHistory = scan?.reconciliationHistory || scan?.summary?.reconciliationHistory || window.lastReconciliationHistory || [];
   const drift = reconHistory.length >= 2 ? Number(reconHistory[reconHistory.length-1]?.officialPageMarketCount||0) - Number(reconHistory[reconHistory.length-2]?.officialPageMarketCount||0) : 0;
+  const gammaDiscoveredSnippet = (scan?.gammaTradeEligibleCount != null && scan.gammaTradeEligibleCount !== actionableEdges.length)
+    ? ` <span class="text-slate-500">|</span> <span class="text-slate-400">Gamma discovered:</span> <span class="text-slate-300">${scan.gammaTradeEligibleCount}</span>`
+    : '';
+  const forecastFailureSnippet = scan?.noForecastCount > 0
+    ? `<div><span class="text-slate-400">Forecast failures:</span> <span class="text-amber-400">${scan.noForecastCount}</span> <span class="text-slate-500">markets skipped (no forecast data)${scan?.forecastProviderStatus ? ' · status: ' + scan.forecastProviderStatus : ''}</span></div>`
+    : '';
   html += `<div class="mb-4 rounded-xl border ${failClosed==='PASS'?'border-emerald-700':'border-rose-700'} bg-slate-900 p-3 text-xs space-y-1">`
     + `<div><span class="text-slate-400">Fail-closed:</span> <span class="${failClosed==='PASS'?'text-emerald-400':'text-rose-400'} font-semibold">${failClosed}</span></div>`
-    + `<div><span class="text-slate-400">Actionable:</span> ${actionableEdges.length} <span class="text-slate-500">|</span> <span class="text-slate-400">Watchlist:</span> ${watchlistEdges.length}</div>`
+    + `<div><span class="text-slate-400">Actionable:</span> ${actionableEdges.length} <span class="text-slate-500">|</span> <span class="text-slate-400">Watchlist:</span> ${watchlistEdges.length}${gammaDiscoveredSnippet}</div>`
+    + forecastFailureSnippet
     + (reconciliation ? `<div><span class="text-slate-400">Reconciliation:</span> page ${reconciliation.officialPageMarketCount||0} <span class="text-slate-500">|</span> slug matches ${reconciliation.matchedPageSeedSlugCount||0} <span class="text-slate-500">|</span> past-dated ${reconciliation.pastDatedPageSeedSlugCount||0} <span class="text-slate-500">|</span> true missing ${reconciliation.trueMissingPageSeedSlugCount||0} <span class="text-slate-500">|</span> delta ${reconciliation.reconciliationDelta||0}</div><div><span class="text-slate-400">Delta reason:</span> ${reconciliation.reconciliationDeltaReason||'n/a'}</div>` : '')
     + (reconHistory.length ? `<div><span class="text-slate-400">Page drift:</span> <span class="${drift===0?'text-slate-300':(Math.abs(drift)>=5?'text-amber-300':'text-sky-300')}">${drift>0?'+':''}${drift}</span> <span class="text-slate-500">(vs previous snapshot)</span></div><div class="pt-1"><span class="text-slate-400">Last 5 snapshots:</span><div class="mt-1 space-y-1">${reconHistory.slice(-5).reverse().map(s=>`<div class="text-[11px] text-slate-300">#${s.seq||'?'} ${new Date(s.timestamp).toLocaleTimeString()} · page ${s.officialPageMarketCount} · gamma ${s.gammaHydratedActiveFutureMarketCount} · actionable ${s.actionableCount} · watchlist ${s.watchlistCount} · Δ ${s.reconciliationDelta} · ${s.hash||'nohash'}</div>`).join('')}</div></div>` : '')
     + `</div>`;
@@ -343,6 +355,23 @@ function renderOpportunities(rows){
   </article>`).join('') + '</div>';
   }
   
+  // Section 3: Gamma-backed markets discovered, forecast unavailable
+  if (hasGammaFallback) {
+    html += '<h2 class="text-lg font-bold text-slate-500 mb-2 mt-4">⚠️ Gamma-backed markets discovered, forecast unavailable</h2>';
+    html += `<div class="mb-3 text-xs text-slate-600">${gammaSamples.length} market(s) found by Gamma validator — forecast scoring failed (${noForecastCount} no forecast). Scoring cannot proceed without forecast data. Manual trading only via Polymarket directly.</div>`;
+    html += '<div class="grid gap-2">' + gammaSamples.slice(0, 10).map(m => {
+      const title = (m.title || m.market || m.question || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return `<article class="rounded-xl border border-slate-700 bg-slate-900/60 p-3 space-y-1 opacity-50">
+  <div class="flex items-start justify-between gap-2">
+    <h3 class="text-sm font-semibold leading-5 text-slate-400">${title}</h3>
+    <span class="text-[11px] px-2 py-1 rounded bg-slate-800 whitespace-nowrap text-slate-500">${m.date || '-'}</span>
+  </div>
+  <div class="text-xs text-slate-500">🚫 No forecast available — autofill disabled</div>
+  <div class="text-xs text-slate-700">City: ${m.city || '-'}</div>
+</article>`;
+    }).join('') + '</div>';
+  }
+
   list.innerHTML = html;
 
   list.querySelectorAll('article[data-id][data-actionable="true"]').forEach(card=>card.onclick=()=>{
