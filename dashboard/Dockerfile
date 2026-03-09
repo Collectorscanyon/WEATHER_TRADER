@@ -7,7 +7,7 @@ RUN npm install
 
 COPY dashboard/ ./
 COPY src/ ./src/
-COPY scripts/ ./
+COPY scripts/ ./scripts/
 
 EXPOSE 10000
 

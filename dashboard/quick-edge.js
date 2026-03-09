@@ -711,7 +711,8 @@ async function fetchTemperaturePageReconciliation({ debug = false } = {}) {
 function resolveGammaValidatorModule() {
   const candidates = [
     path.join(__dirname, '..', 'scripts', 'validate-gamma-temperature.js'),
-    path.join(__dirname, 'scripts', 'validate-gamma-temperature.js')
+    path.join(__dirname, 'scripts', 'validate-gamma-temperature.js'),
+    path.join(__dirname, 'validate-gamma-temperature.js')
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
