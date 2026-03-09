@@ -31,6 +31,21 @@ const logger = winston.createLogger({
 });
 
 /**
+ * Normalize raw Bankr job status strings into canonical status enum:
+ * idle | submitting | pending | completed | completed_empty | timeout | failed | stale_cache | terminal_error
+ */
+function normalizeBankrStatus(rawStatus) {
+  if (!rawStatus) return 'pending';
+  const s = String(rawStatus).toLowerCase().trim();
+  if (s === 'completed') return 'completed';
+  if (s === 'failed' || s === 'error') return 'failed';
+  if (s === 'cancelled' || s === 'canceled') return 'failed';
+  if (s === 'timeout' || s === 'timed_out') return 'timeout';
+  if (s === 'pending' || s === 'queued' || s === 'running' || s === 'processing') return 'pending';
+  return 'pending';
+}
+
+/**
  * Submit a prompt to Bankr and get job ID
  */
 async function submitBankrPrompt(prompt) {
@@ -40,6 +55,9 @@ async function submitBankrPrompt(prompt) {
     logger.error('Bankr API key not configured');
     return { success: false, error: 'BANKR_API_KEY not set' };
   }
+
+  const submitAt = new Date().toISOString();
+  logger.info('[Bankr] Submitting prompt', { submitAt, promptLength: prompt.length });
   
   try {
     const response = await axios.post(
@@ -56,13 +74,16 @@ async function submitBankrPrompt(prompt) {
     );
     
     if (response.data?.jobId) {
+      logger.info('[Bankr] Prompt submitted successfully', { jobId: response.data.jobId, submitAt, succeededAt: new Date().toISOString() });
       return {
         success: true,
         jobId: response.data.jobId,
-        status: response.data.status
+        status: response.data.status,
+        submittedAt: submitAt
       };
     }
     
+    logger.warn('[Bankr] Prompt submit returned no jobId', { responseStatus: response.status });
     return {
       success: false,
       error: 'No jobId in response',
@@ -70,9 +91,10 @@ async function submitBankrPrompt(prompt) {
     };
     
   } catch (error) {
-    logger.error('Failed to submit Bankr prompt', {
+    logger.error('[Bankr] Failed to submit prompt', {
       error: error.message,
-      response: error.response?.data
+      submitAt,
+      httpStatus: error.response?.status
     });
     return {
       success: false,
@@ -84,13 +106,16 @@ async function submitBankrPrompt(prompt) {
 
 /**
  * Poll Bankr job until complete
+ * Returns structured telemetry: { success, status, response, raw, jobId, pollAttempts, verificationSummary, lastAttemptAt }
  */
 async function pollBankrJob(jobId, maxAttempts = 60, intervalMs = 5000) {
   const apiKey = process.env.BANKR_API_KEY || process.env.BANKRBOT_API_KEY;
+  const pollStartAt = new Date().toISOString();
   
-  logger.info(`Polling Bankr job ${jobId}...`);
+  logger.info(`[Bankr] Starting job poll`, { jobId, maxAttempts, intervalMs, pollStartAt });
   
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const attemptAt = new Date().toISOString();
     try {
       const response = await axios.get(
         `${BANKR_API_URL}/agent/job/${jobId}`,
@@ -104,46 +129,74 @@ async function pollBankrJob(jobId, maxAttempts = 60, intervalMs = 5000) {
       );
       
       const data = response.data;
+      const rawStatus = data.status;
+      const normalizedStatus = normalizeBankrStatus(rawStatus);
+      const safeMsg = String(data.message || data.statusMessage || '').replace(/key|token|secret|auth/gi, '[REDACTED]').slice(0, 200);
       
-      if (data.status === 'completed') {
-        logger.info('Bankr job completed', { jobId });
+      logger.info('[Bankr] Poll attempt', { jobId, attempt, maxAttempts, rawStatus, normalizedStatus, attemptAt, message: safeMsg || undefined });
+      
+      if (normalizedStatus === 'completed') {
+        const summary = `completed after ${attempt} poll attempt(s)`;
+        logger.info('[Bankr] Job completed', { jobId, attempt, summary });
         return {
           success: true,
           status: 'completed',
           response: data.response,
-          raw: data
+          raw: data,
+          jobId,
+          pollAttempts: attempt,
+          verificationSummary: summary,
+          lastAttemptAt: attemptAt
         };
       }
       
-      if (data.status === 'failed') {
-        logger.error('Bankr job failed', { jobId, error: data.error });
+      if (normalizedStatus === 'failed') {
+        const summary = `failed at attempt ${attempt}: ${data.error || rawStatus}`;
+        logger.error('[Bankr] Job failed', { jobId, attempt, rawStatus, summary });
         return {
           success: false,
           status: 'failed',
           error: data.error || 'Job failed',
-          raw: data
+          raw: data,
+          jobId,
+          pollAttempts: attempt,
+          verificationSummary: summary,
+          lastAttemptAt: attemptAt
         };
       }
       
       // Still pending, wait and retry
-      logger.debug(`Job ${jobId} still ${data.status}, attempt ${attempt}/${maxAttempts}`);
+      logger.debug(`[Bankr] Job ${jobId} still ${rawStatus} (normalized: ${normalizedStatus}), attempt ${attempt}/${maxAttempts}`);
       await new Promise(r => setTimeout(r, intervalMs));
       
     } catch (error) {
-      logger.error(`Poll error (attempt ${attempt})`, { error: error.message });
+      logger.error(`[Bankr] Poll error at attempt ${attempt}`, { jobId, attempt, error: error.message, attemptAt });
       if (attempt === maxAttempts) {
+        const summary = `poll error after ${maxAttempts} attempts: ${error.message}`;
         return {
           success: false,
-          error: `Polling failed after ${maxAttempts} attempts: ${error.message}`
+          status: 'failed',
+          error: `Polling failed after ${maxAttempts} attempts: ${error.message}`,
+          jobId,
+          pollAttempts: attempt,
+          verificationSummary: summary,
+          lastAttemptAt: attemptAt
         };
       }
       await new Promise(r => setTimeout(r, intervalMs));
     }
   }
   
+  const summary = `timeout after ${maxAttempts} poll attempts`;
+  logger.warn('[Bankr] Job poll timeout', { jobId, maxAttempts, summary });
   return {
     success: false,
-    error: `Timeout: Job ${jobId} did not complete within ${maxAttempts * intervalMs / 1000}s`
+    status: 'timeout',
+    error: `Timeout: Job ${jobId} did not complete within ${maxAttempts * intervalMs / 1000}s`,
+    jobId,
+    pollAttempts: maxAttempts,
+    verificationSummary: summary,
+    lastAttemptAt: new Date().toISOString()
   };
 }
 
@@ -283,5 +336,6 @@ module.exports = {
   checkBankrStatus,
   placeBankrLadderOrders,
   submitBankrPrompt,
-  pollBankrJob
+  pollBankrJob,
+  normalizeBankrStatus
 };
