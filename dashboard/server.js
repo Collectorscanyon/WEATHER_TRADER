@@ -4,6 +4,7 @@ const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
 const axios = require('axios');
+const crypto = require('crypto');
 require('dotenv').config({ path: path.join(__dirname, '.env'), override: true, quiet: true });
 
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
@@ -122,7 +123,7 @@ function nowIso() {
 }
 
 function appendReconciliationHistory(scanData) {
-  const snapshot = {
+  const core = {
     timestamp: scanData?.timestamp || nowIso(),
     officialPageMarketCount: Number(scanData?.officialPageMarketCount || 0),
     gammaHydratedActiveFutureMarketCount: Number(scanData?.gammaHydratedActiveFutureMarketCount || 0),
@@ -130,6 +131,11 @@ function appendReconciliationHistory(scanData) {
     watchlistCount: Number(scanData?.watchlistCount || 0),
     reconciliationDelta: Number(scanData?.reconciliationDelta || 0),
     reconciliationDeltaReason: scanData?.reconciliationDeltaReason || null
+  };
+  const snapshot = {
+    ...core,
+    seq: Number(reconciliationHistory.length ? (reconciliationHistory[reconciliationHistory.length - 1]?.seq || reconciliationHistory.length) + 1 : 1),
+    hash: crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex').slice(0, 16)
   };
 
   reconciliationHistory.push(snapshot);
