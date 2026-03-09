@@ -1379,6 +1379,9 @@ async function scan() {
   const skipped = [];
   const calibration = loadCalibration();
   const scanDeadline = Date.now() + 240000; // stop processing 60s before 300s SIGKILL
+  const forecastResolvedCitiesSet = new Set();
+  const forecastMissingCitiesSet = new Set();
+  let marketDataMissingCount = 0;
   
   for (const market of markets) {
     if (Date.now() > scanDeadline) {
@@ -1394,11 +1397,15 @@ async function scan() {
     ]);
     
     if (!ensemble) {
+      if (market.city) forecastMissingCitiesSet.add(market.city.toLowerCase());
       skipped.push({ market: market.question, reason: 'No forecast available' });
       continue;
     }
     
+    if (market.city) forecastResolvedCitiesSet.add(market.city.toLowerCase());
+    
     if (!marketData) {
+      marketDataMissingCount++;
       skipped.push({ market: market.question, reason: 'No market data' });
       continue;
     }
@@ -1509,20 +1516,17 @@ async function scan() {
 
     const gammaTradeEligibleCount = Number(temperaturePageValidationReport?.actionableCount || 0);
     const actionableCount = primaryEdges.length;
-    const scoredOpportunityCount = primaryEdges.length;
     const scoredAllEdgesCount = edges.length;
     const watchlistCount = Number(temperaturePageValidationReport?.watchlistCount || 0);
     const failClosedStatus = temperaturePageValidationReport?.failClosedStatus || 'FAIL';
     const noForecastCount = skipped.filter(s => s.reason === 'No forecast available').length;
-    const noMarketDataCount = skipped.filter(s => s.reason === 'No market data').length;
     const citiesAttempted = [...new Set(markets.map(m => m.city).filter(Boolean))];
-    const citiesResolvedSet = new Set(edges.map(e => e.city).filter(Boolean));
-    const citiesResolved = [...citiesResolvedSet];
-    const citiesMissingForecast = citiesAttempted.filter(c => !citiesResolvedSet.has(c));
+    const forecastResolvedCities = [...forecastResolvedCitiesSet];
+    const forecastMissingCities = [...forecastMissingCitiesSet];
     const citiesNotInCoords = citiesAttempted.filter(c => !CITY_COORDS[c.toLowerCase()]);
-    const forecastProviderStatus = edges.length > 0 ? 'ok' : (noForecastCount > 0 ? 'all_failed' : 'no_markets');
-    const forecastProviderError = forecastProviderStatus === 'all_failed'
-      ? `All ${noForecastCount} of ${markets.length} candidate markets skipped: forecast unavailable`
+    let forecastProviderStatus = computeForecastProviderStatus(markets.length, noForecastCount, forecastResolvedCities.length);
+    const forecastProviderError = (forecastProviderStatus === 'all_failed' || forecastProviderStatus === 'degraded')
+      ? `${noForecastCount} of ${markets.length} candidate markets skipped: forecast unavailable`
       : null;
     let storedReconciliationHistory = [];
     try {
@@ -1558,23 +1562,22 @@ async function scan() {
       trueMissingCityDateBuckets: temperaturePageValidationReport?.trueMissingCityDateBuckets || [],
       actionableCount,
       gammaTradeEligibleCount,
-      scoredOpportunityCount,
       scoredAllEdgesCount,
       watchlistCount,
       failClosedStatus,
       noForecastCount,
       forecastFailureSummary: {
         noForecastCount,
-        noMarketDataCount,
+        noMarketDataCount: marketDataMissingCount,
         timeoutCount: skipped.filter(s => s.reason === 'Scan timeout approaching').length
       },
       forecastProviderStatus,
       forecastProviderError,
       citiesAttempted,
-      citiesResolved,
-      citiesMissingForecast,
+      forecastResolvedCities,
+      forecastMissingCities,
       citiesNotInCoords,
-      firstMissingForecastCities: citiesMissingForecast.slice(0, 5),
+      firstMissingForecastCities: forecastMissingCities.slice(0, 5),
       reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
       reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null,
       unresolvedMissingSlugs: temperaturePageValidationReport?.unresolvedMissingSlugs || [],
@@ -1708,4 +1711,15 @@ async function scan() {
   return edges;
 }
 
-scan().then(() => process.exit(0)).catch(err => { console.error(err); process.exit(1); });
+function computeForecastProviderStatus(marketsCount, noForecastCount, forecastResolvedCitiesCount) {
+  if (marketsCount === 0) return 'no_markets';
+  if (noForecastCount === 0) return 'ok';
+  if (forecastResolvedCitiesCount === 0) return 'all_failed';
+  return 'degraded';
+}
+
+if (require.main === module) {
+  scan().then(() => process.exit(0)).catch(err => { console.error(err); process.exit(1); });
+}
+
+module.exports = { __test: { computeForecastProviderStatus } };
