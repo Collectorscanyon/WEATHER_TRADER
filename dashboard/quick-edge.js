@@ -20,7 +20,9 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname);
-const CALIBRATION_FILE = path.join(ROOT, 'state', 'confidence-calibration.json');
+const STATE_DIR = path.join(ROOT, 'state');
+const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
+const RECON_HISTORY_FILE = path.join(STATE_DIR, 'reconciliation-history.json');
 
 // Load ML forecaster if available
 let mlForecaster = null;
@@ -1461,6 +1463,24 @@ async function scan() {
     const actionableCount = Number(temperaturePageValidationReport?.actionableCount || 0);
     const watchlistCount = Number(temperaturePageValidationReport?.watchlistCount || 0);
     const failClosedStatus = temperaturePageValidationReport?.failClosedStatus || 'FAIL';
+    const reconciliationSnapshot = {
+      timestamp: new Date().toISOString(),
+      officialPageMarketCount: Number(temperaturePageValidationReport?.officialPageMarketCount || 0),
+      gammaHydratedActiveFutureMarketCount: Number(temperaturePageValidationReport?.gammaHydratedActiveFutureMarketCount || 0),
+      actionableCount,
+      watchlistCount,
+      reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
+      reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null
+    };
+    let reconciliationHistory = [];
+    try {
+      reconciliationHistory = JSON.parse(fs.readFileSync(RECON_HISTORY_FILE, 'utf8'));
+      if (!Array.isArray(reconciliationHistory)) reconciliationHistory = [];
+    } catch {}
+    reconciliationHistory.push(reconciliationSnapshot);
+    if (reconciliationHistory.length > 200) reconciliationHistory = reconciliationHistory.slice(-200);
+    try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(RECON_HISTORY_FILE, JSON.stringify(reconciliationHistory, null, 2)); } catch {}
+    const recentReconciliationHistory = reconciliationHistory.slice(-5);
     console.log(JSON.stringify({
       timestamp: new Date().toISOString(),
       scanStartedAt: scanStart.toISOString(),
@@ -1517,6 +1537,7 @@ async function scan() {
         reconciliationDeltaReason: temperaturePageValidationReport.reconciliationDeltaReason || null,
         unresolvedMissingSlugs: temperaturePageValidationReport.unresolvedMissingSlugs || []
       } : null,
+      reconciliationHistory: recentReconciliationHistory,
       ensemble: true,
       mlEnabled: useML,
       calibrationEnabled: true,

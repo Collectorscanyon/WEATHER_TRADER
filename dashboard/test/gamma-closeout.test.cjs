@@ -43,4 +43,5 @@ test('production scan never marks non-gamma markets as tradeEligible', () => {
 
   assert.equal(nonGamma.length, 0, `expected 0 non-gamma tradeEligible edges, found ${nonGamma.length}`);
   assert.ok(actionable.every(edge => edge.marketClass === 'local_city_temperature'), 'all actionable edges must be local city temperature');
+  assert.ok(!(Number(result.actionableCount || 0) > 0 && result.failClosedStatus !== 'PASS'), 'failClosedStatus must be PASS whenever actionableCount > 0');
 });

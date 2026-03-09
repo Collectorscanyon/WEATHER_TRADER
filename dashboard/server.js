@@ -26,6 +26,7 @@ const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
 const BANKR_OPEN_CACHE_FILE = path.join(STATE_DIR, 'bankr-open-cache.json');
 const DECISION_LEDGER_FILE = path.join(STATE_DIR, 'decision-ledger.json');
 const BANKR_BUDGET_FILE = path.join(STATE_DIR, 'bankr-budget.json');
+const RECON_HISTORY_FILE = path.join(STATE_DIR, 'reconciliation-history.json');
 
 const CANONICAL_EXECUTOR = String(process.env.CANONICAL_EXECUTOR || 'dashboard').toLowerCase();
 const ENFORCE_CANONICAL_PATH = String(process.env.ENFORCE_CANONICAL_PATH || 'true').toLowerCase() !== 'false';
@@ -66,6 +67,7 @@ let sourceReliability = loadJson(SOURCE_RELIABILITY_FILE, { sources: {}, updated
 let bankrOpenCache = loadJson(BANKR_OPEN_CACHE_FILE, { ids: [], fetchedAt: null, reliable: false, raw: '' });
 let decisionLedger = loadJson(DECISION_LEDGER_FILE, { version: 1, lastUpdated: null, decisions: {} });
 let bankrBudget = loadJson(BANKR_BUDGET_FILE, { dayKey: null, promptCalls: 0, directCalls: 0, tradeCalls: 0, lastUpdated: null });
+let reconciliationHistory = loadJson(RECON_HISTORY_FILE, []);
 let bankrBalanceCache = { value: null, fetchedAt: null };
 let bankrSyncInFlight = null;
 let scanRefreshInFlight = false;
@@ -117,6 +119,23 @@ function atomicWriteJson(file, payload) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function appendReconciliationHistory(scanData) {
+  const snapshot = {
+    timestamp: scanData?.timestamp || nowIso(),
+    officialPageMarketCount: Number(scanData?.officialPageMarketCount || 0),
+    gammaHydratedActiveFutureMarketCount: Number(scanData?.gammaHydratedActiveFutureMarketCount || 0),
+    actionableCount: Number(scanData?.actionableCount || 0),
+    watchlistCount: Number(scanData?.watchlistCount || 0),
+    reconciliationDelta: Number(scanData?.reconciliationDelta || 0),
+    reconciliationDeltaReason: scanData?.reconciliationDeltaReason || null
+  };
+
+  reconciliationHistory.push(snapshot);
+  if (reconciliationHistory.length > 200) reconciliationHistory = reconciliationHistory.slice(-200);
+  atomicWriteJson(RECON_HISTORY_FILE, reconciliationHistory);
+  return reconciliationHistory.slice(-5);
 }
 
 function getDayKey() {
@@ -970,6 +989,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/sw.js') return writeStatic(req, res, path.join(FRONTEND_DIR, 'sw.js'), 'application/javascript');
   if (pathname === '/api/scan-results') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(lastScan));
   if (pathname === '/api/history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(edgeHistory.slice(-400)));
+  if (pathname === '/api/reconciliation-history') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reconciliationHistory.slice(-5)));
   if (pathname === '/api/ticker') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(cityTicker));
   if (pathname === '/api/calibration') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(getCalibrationDiagnostics()));
   if (pathname === '/api/positions') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(loadPositions()));
@@ -1053,19 +1073,26 @@ async function runQuickEdge() {
         detectNewEmergingMarkets(allEdges);
         updateSourceReliabilityFromEdges(allEdges);
 
+        const scanTimestamp = new Date().toISOString();
+        const recentReconciliationHistory = data.reconciliationHistory || reconciliationHistory.slice(-5);
+        reconciliationHistory = recentReconciliationHistory.length ? loadJson(RECON_HISTORY_FILE, recentReconciliationHistory) : reconciliationHistory;
         lastScan = {
           ...data,
-          timestamp: new Date().toISOString(),
+          timestamp: scanTimestamp,
           edges: data.edges || [],
           allEdges,
+          reconciliationHistory: recentReconciliationHistory,
           summary: {
             totalMarkets: data.totalMarkets || 0,
             qualifyingEdges: data.qualifyingEdges || 0,
             actionableCount: data.actionableCount || 0,
             watchlistCount: data.watchlistCount || 0,
             failClosedStatus: data.failClosedStatus || 'FAIL',
+            reconciliationDelta: data.reconciliationDelta || 0,
+            reconciliationDeltaReason: data.reconciliationDeltaReason || null,
             dateBuckets: data.dateBuckets || {},
-            reconciliationSummary: data.reconciliationSummary || null
+            reconciliationSummary: data.reconciliationSummary || null,
+            reconciliationHistory: recentReconciliationHistory
           }
         };
         atomicWriteJson(LAST_SCAN_FILE, lastScan);
@@ -2194,6 +2221,7 @@ wss.on('connection', ws => {
   ws.send(JSON.stringify({ type: 'calibration_diagnostics', data: getCalibrationDiagnostics() }));
   ws.send(JSON.stringify({ type: 'ml_model', data: mlModel }));
   ws.send(JSON.stringify({ type: 'training_data', data: trainingData }));
+  ws.send(JSON.stringify({ type: 'reconciliation_history', data: reconciliationHistory.slice(-5) }));
 
   // Auto-load fresh data for dashboard clients
   emitBankrPositions(ws, { force: false }).catch(e => {

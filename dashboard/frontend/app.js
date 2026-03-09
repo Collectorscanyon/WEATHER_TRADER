@@ -220,10 +220,13 @@ function renderOpportunities(rows){
   let html = '';
   const failClosed = scan?.failClosedStatus || scan?.summary?.failClosedStatus || 'FAIL';
   const reconciliation = scan?.reconciliationSummary || scan?.summary?.reconciliationSummary || null;
+  const reconHistory = scan?.reconciliationHistory || scan?.summary?.reconciliationHistory || window.lastReconciliationHistory || [];
+  const drift = reconHistory.length >= 2 ? Number(reconHistory[reconHistory.length-1]?.officialPageMarketCount||0) - Number(reconHistory[reconHistory.length-2]?.officialPageMarketCount||0) : 0;
   html += `<div class="mb-4 rounded-xl border ${failClosed==='PASS'?'border-emerald-700':'border-rose-700'} bg-slate-900 p-3 text-xs space-y-1">`
     + `<div><span class="text-slate-400">Fail-closed:</span> <span class="${failClosed==='PASS'?'text-emerald-400':'text-rose-400'} font-semibold">${failClosed}</span></div>`
     + `<div><span class="text-slate-400">Actionable:</span> ${actionableEdges.length} <span class="text-slate-500">|</span> <span class="text-slate-400">Watchlist:</span> ${watchlistEdges.length}</div>`
     + (reconciliation ? `<div><span class="text-slate-400">Reconciliation:</span> page ${reconciliation.officialPageMarketCount||0} <span class="text-slate-500">|</span> slug matches ${reconciliation.matchedPageSeedSlugCount||0} <span class="text-slate-500">|</span> past-dated ${reconciliation.pastDatedPageSeedSlugCount||0} <span class="text-slate-500">|</span> true missing ${reconciliation.trueMissingPageSeedSlugCount||0} <span class="text-slate-500">|</span> delta ${reconciliation.reconciliationDelta||0}</div><div><span class="text-slate-400">Delta reason:</span> ${reconciliation.reconciliationDeltaReason||'n/a'}</div>` : '')
+    + (reconHistory.length ? `<div><span class="text-slate-400">Page drift:</span> <span class="${drift===0?'text-slate-300':(Math.abs(drift)>=5?'text-amber-300':'text-sky-300')}">${drift>0?'+':''}${drift}</span> <span class="text-slate-500">(vs previous snapshot)</span></div><div class="pt-1"><span class="text-slate-400">Last 5 snapshots:</span><div class="mt-1 space-y-1">${reconHistory.slice(-5).reverse().map(s=>`<div class="text-[11px] text-slate-300">${new Date(s.timestamp).toLocaleTimeString()} · page ${s.officialPageMarketCount} · gamma ${s.gammaHydratedActiveFutureMarketCount} · actionable ${s.actionableCount} · watchlist ${s.watchlistCount} · Δ ${s.reconciliationDelta}</div>`).join('')}</div></div>` : '')
     + `</div>`;
   
   // Section 1: Actionable Weather Opportunities
@@ -289,6 +292,7 @@ function applyOppSort(sortKey){
 
 function updateScanList(scan){
   window.lastScanData = scan; // Store for UI split
+  window.lastReconciliationHistory = scan?.reconciliationHistory || scan?.summary?.reconciliationHistory || window.lastReconciliationHistory || [];
   const allEdges = (scan?.allEdges||scan?.edges||[]);
   const actionableEdges = allEdges.filter(e => e.tradeEligible === true);
   const watchlistEdges = allEdges.filter(e => e.tradeEligible === false);
@@ -368,6 +372,7 @@ ws.onmessage=(ev)=>{
   if(msg.type==='ticker') updateTicker(msg.data);
   if(msg.type==='decision') updateDecisionFeed(msg.data);
   if(msg.type==='scan_results') updateScanList(msg.data);
+  if(msg.type==='reconciliation_history') window.lastReconciliationHistory = msg.data || [];
   if(msg.type==='command_result') {
     if (msg.data?.scope === 'load_bankr_positions') {
       // Loading stays true until bankr_positions arrives
