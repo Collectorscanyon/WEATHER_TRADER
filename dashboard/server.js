@@ -2773,6 +2773,7 @@ async function startServer() {
       console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
       addRationale('Dashboard server started.');
       await reconcilePendingJobsOnStartup();
+      await reconcileDecisionLedgerOnStartup().catch(e => addRationale(`Startup decision-ledger reconcile error: ${e.message}`));
       await refreshTicker();
       await runQuickEdge().catch(e => addRationale(`Startup scan error: ${e.message}`));
       await syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Startup Bankr sync error: ${e.message}`));
@@ -2804,6 +2805,7 @@ module.exports = {
       bankrPositionsState = { ...bankrPositionsState, ...nextState };
       if (nextCache) bankrOpenCache = nextCache;
       bankrPositionsError = nextError;
-    }
+    },
+    runStartupDecisionLedgerReconcile: () => reconcileDecisionLedgerOnStartup()
   }
 };

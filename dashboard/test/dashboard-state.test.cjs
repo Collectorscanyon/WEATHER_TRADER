@@ -470,3 +470,101 @@ test('getScanBuckets falls back to primaryEdges when allEdges absent', () => {
   assert.equal(result.watchlistEdges.length, 0);
   assert.equal(result.allEdges.length, 1);
 });
+
+
+test('startup boot order includes decision-ledger reconcile between pending jobs and ticker refresh', () => {
+  const serverPath = path.join(__dirname, '..', 'server.js');
+  const source = fs.readFileSync(serverPath, 'utf8');
+
+  const pendingIdx = source.indexOf('await reconcilePendingJobsOnStartup();');
+  const ledgerIdx = source.indexOf('await reconcileDecisionLedgerOnStartup()');
+  const tickerIdx = source.indexOf('await refreshTicker();');
+
+  assert.ok(pendingIdx >= 0, 'missing reconcilePendingJobsOnStartup invocation');
+  assert.ok(ledgerIdx >= 0, 'missing reconcileDecisionLedgerOnStartup invocation');
+  assert.ok(tickerIdx >= 0, 'missing refreshTicker invocation');
+  assert.ok(pendingIdx < ledgerIdx && ledgerIdx < tickerIdx, 'expected startup order pending -> decision-ledger -> ticker');
+});
+
+
+test('startup decision-ledger reconcile commits matching ORDER_CONFIRMED fixture safely', async () => {
+  const stateDir = path.join(__dirname, '..', 'state');
+  const positionsPath = path.join(stateDir, 'positions.json');
+  const ledgerPath = path.join(stateDir, 'decision-ledger.json');
+  const lockPath = path.join(stateDir, '.decision-ledger-reconcile-test.lock');
+  const originalPositions = fs.existsSync(positionsPath) ? fs.readFileSync(positionsPath, 'utf8') : null;
+  const originalLedger = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
+
+  const decisionId = 'fixture-decision-1';
+  const now = new Date().toISOString();
+  let lockFd = null;
+
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    try {
+      lockFd = fs.openSync(lockPath, 'wx');
+    } catch (e) {
+      if (e?.code === 'EEXIST') throw new Error('state fixture lock already held; rerun this test serially');
+      throw e;
+    }
+    fs.writeFileSync(positionsPath, JSON.stringify({
+      positions: [
+        {
+          marketId: 'mkt-1',
+          action: 'BUY YES',
+          timestamp: now,
+          status: 'open',
+          sizeUSD: 2
+        }
+      ],
+      summary: {}
+    }, null, 2));
+
+    fs.writeFileSync(ledgerPath, JSON.stringify({
+      version: 1,
+      lastUpdated: now,
+      decisions: {
+        [decisionId]: {
+          decisionId,
+          runId: 'run-fixture',
+          marketId: 'mkt-1',
+          side: 'BUY YES',
+          source: 'test-fixture',
+          decisionType: 'open',
+          status: 'ORDER_CONFIRMED',
+          createdAt: now,
+          updatedAt: now
+        }
+      }
+    }, null, 2));
+
+    delete require.cache[require.resolve('../server.js')];
+    const freshServer = require('../server.js');
+    await freshServer.__test.runStartupDecisionLedgerReconcile();
+
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+    const entry = ledger?.decisions?.[decisionId];
+    assert.ok(entry, 'decision entry should exist after reconcile');
+    assert.equal(entry.status, 'STATE_COMMITTED');
+    assert.equal(entry.recovered, true);
+  } finally {
+    if (originalPositions === null) {
+      try { fs.unlinkSync(positionsPath); } catch {}
+    } else {
+      fs.writeFileSync(positionsPath, originalPositions);
+    }
+
+    if (originalLedger === null) {
+      try { fs.unlinkSync(ledgerPath); } catch {}
+    } else {
+      fs.writeFileSync(ledgerPath, originalLedger);
+    }
+
+    if (lockFd !== null) {
+      try { fs.closeSync(lockFd); } catch {}
+    }
+    try { fs.unlinkSync(lockPath); } catch {}
+
+    delete require.cache[require.resolve('../server.js')];
+  }
+});
