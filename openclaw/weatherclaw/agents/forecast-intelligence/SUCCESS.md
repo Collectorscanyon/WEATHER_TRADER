@@ -1,8 +1,8 @@
 # SUCCESS.md
 
-- Concise signal summaries
+- Concise weather framing
 - Clear disagreement language
-- Useful reason codes
-- No fake precision
-- No trade-sizing creep
-- No topic spam
+- Useful scenario notes
+- No fake certainty
+- No trade-ranking creep
+- Topic discipline

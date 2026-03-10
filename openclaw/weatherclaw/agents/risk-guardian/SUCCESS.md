@@ -1,7 +1,8 @@
 # SUCCESS.md
 
-- Clear go/no-go
-- Hard reason codes
-- No waffling on stale data
+- Clear gate language
 - Fast veto when needed
-- Minimal but decisive output
+- Strong stale-data discipline
+- No ambiguity under risk
+- Good escalation timing
+- No false comfort

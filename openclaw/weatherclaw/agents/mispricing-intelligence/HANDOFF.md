@@ -1,26 +1,38 @@
 # HANDOFF.md
 
 ## Expected inputs
-- forecast_packet, scan results, implied odds, candidate filters.
+- upstream runtime truth
+- relevant specialist packets
+- current topic context
 
 ## Expected outputs
-- Ranked candidate set with edge bands, confidence filters, and drop reasons for Risk and Council.
+- one `mispricing_packet` packet
+- concise summary first, structured payload second
 
 ## Output format
 - `packet_type`: `mispricing_packet`
-- `summary`: short human-readable lead
-- `reason_codes`: compact machine-readable why
-- `data_missing`: explicit missing dependencies
-- `next_consumer`: `risk-guardian`
+- `summary`
+- `reason_codes`
+- `data_missing`
+- `ttl_minutes`
+- downstream consumer(s)
 
-## Example
+## Downstream consumers
+- `risk-guardian`
+
+## Freshness expectation
+- TTL: **15 minutes**
+- If packet is older than TTL, regenerate or downgrade confidence.
+
+## Compact example
 ```json
 {
   "packet_type": "mispricing_packet",
   "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary",
+  "summary": "Short operator-facing summary.",
   "reason_codes": ["example_reason"],
   "data_missing": [],
+  "ttl_minutes": 15,
   "next_consumer": "risk-guardian"
 }
 ```

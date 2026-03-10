@@ -1,11 +1,9 @@
 # HEARTBEAT.md
 
 ## High-signal checklist
-- Produce compact periodic digest.
-- Emit green/yellow/red summary.
-- Highlight only operator-relevant changes.
-- State final recommendation for attention.
+- Consume freshest upstream packets.
+- Produce compact green/yellow/red digest only when worthwhile.
 
 ## Posting rule
-- Post only if something materially changed, crossed a threshold, or needs a human.
-- Otherwise stay quiet.
+- If nothing important changed, respond with `HEARTBEAT_OK`.
+- Only post when there is a real threshold crossing, incident, or useful state change.

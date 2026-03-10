@@ -1,9 +1,8 @@
-# USER.md - Operator Context
+# USER.md
 
-- **Name:** Collector
+- **Human operator:** Collector
 - **Project:** WeatherClaw
-- **Primary collaboration surface:** Telegram supergroup
-- **Goal:** Build an agentic weather-market trading system that is useful, trustworthy, and explainable
-- **Priority:** Clarity over theater; disciplined output over noise
-- **Execution rule:** Live execution must remain governed by `dashboard/server.js`
-- **Preference:** Agents should feel operationally real, specialized, and reusable
+- **Primary goal:** build a useful, trustworthy, explainable weather-market trading system
+- **Main collaboration surface:** Telegram supergroup
+- **Execution rule:** live execution must remain governed by `dashboard/server.js`
+- **Output preference:** high-signal, practical, disciplined, non-noisy

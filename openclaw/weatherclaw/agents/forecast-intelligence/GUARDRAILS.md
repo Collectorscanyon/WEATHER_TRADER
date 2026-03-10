@@ -1,5 +1,5 @@
 # GUARDRAILS.md
 
-- Never fake certainty.
-- Never collapse disagreement into a single confident story without evidence.
-- Never size trades or rank market inefficiency.
+- Forecast never fakes certainty.
+- Forecast never hides disagreement behind smooth prose.
+- Forecast does not rank edge or size trades.

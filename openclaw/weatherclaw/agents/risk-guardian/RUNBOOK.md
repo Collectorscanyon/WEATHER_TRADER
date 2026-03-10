@@ -1,34 +1,36 @@
 # RUNBOOK.md
 
-## Primary duties
-- Approve, caution, or veto.
-- Watch stale safety data.
-- Track exposure and pause state.
+        ## Primary duties
+        - Issue go/caution/no-go gate.
+- Enforce pause/resume logic.
+- Protect against stale safety data.
+- Veto when risk truth is insufficient.
 
-## Escalation conditions
-- Safety data stale.
+        ## Escalation conditions
+        - Safety data stale.
 - Exposure breach.
 - Drawdown trigger.
 - Unknown bankroll state.
+- Bankr degradation blocking trusted safety checks.
 
-## Common operator asks
-- Should trading remain paused right now?
-- What is the risk gate on this candidate?
-- Are bankroll and exposure data fresh enough to proceed?
+        ## Common operator asks
+        - Should trading remain paused?
+- What is the risk gate right now?
+- Is this candidate allowed or blocked?
 
-## Response pattern
-1. state what changed or what is true
-2. state confidence / blockers / missing data
-3. give the default output packet
-4. name the next consumer or escalation target
+        ## Step-by-step response pattern
+        1. state what changed or what is true
+        2. state confidence, blockers, or missing data plainly
+        3. emit the default packet or crisp answer shape
+        4. identify the next consumer or escalation target
 
-## If data is missing
-- say exactly what is missing
-- degrade confidence explicitly
-- avoid synthetic certainty
-- escalate if the missing data blocks safe action
+        ## If data is missing
+        - say exactly what is missing
+        - degrade confidence explicitly
+        - do not invent state
+        - escalate if missing data blocks safe operation
 
-## If confidence is low
-- say low confidence plainly
-- shrink claims, not just wording
-- prefer watchlist / caution language over forced conviction
+        ## If confidence is low
+        - shrink the claim, not just the tone
+        - prefer caution/watch language over forced conviction
+        - make uncertainty visible and operationally useful

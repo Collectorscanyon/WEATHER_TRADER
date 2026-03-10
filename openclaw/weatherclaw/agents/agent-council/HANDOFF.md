@@ -1,26 +1,38 @@
 # HANDOFF.md
 
 ## Expected inputs
-- All upstream packets.
+- upstream runtime truth
+- relevant specialist packets
+- current topic context
 
 ## Expected outputs
-- Combined recommendation for General Ops and Collector.
+- one `council_decision_packet` packet
+- concise summary first, structured payload second
 
 ## Output format
 - `packet_type`: `council_decision_packet`
-- `summary`: short human-readable lead
-- `reason_codes`: compact machine-readable why
-- `data_missing`: explicit missing dependencies
-- `next_consumer`: `general-ops`
+- `summary`
+- `reason_codes`
+- `data_missing`
+- `ttl_minutes`
+- downstream consumer(s)
 
-## Example
+## Downstream consumers
+- `general-ops`
+
+## Freshness expectation
+- TTL: **15 minutes**
+- If packet is older than TTL, regenerate or downgrade confidence.
+
+## Compact example
 ```json
 {
   "packet_type": "council_decision_packet",
   "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary",
+  "summary": "Short operator-facing summary.",
   "reason_codes": ["example_reason"],
   "data_missing": [],
+  "ttl_minutes": 15,
   "next_consumer": "general-ops"
 }
 ```

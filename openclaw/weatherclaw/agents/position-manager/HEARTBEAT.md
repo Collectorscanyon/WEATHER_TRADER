@@ -7,5 +7,5 @@
 - Check exit-required situations.
 
 ## Posting rule
-- Post only if something materially changed, crossed a threshold, or needs a human.
-- Otherwise stay quiet.
+- If nothing important changed, respond with `HEARTBEAT_OK`.
+- Only post when there is a real threshold crossing, incident, or useful state change.

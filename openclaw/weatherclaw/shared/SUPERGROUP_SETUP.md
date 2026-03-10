@@ -1,44 +1,61 @@
-# WeatherClaw Supergroup Setup
+# SUPERGROUP_SETUP.md
 
-## Surface
-- Telegram supergroup: `-1003822518900_1`
+## Supergroup
+- **General topic / root topic ID:** `-1003822518900_1`
 - Purpose: operational collaboration surface for WeatherClaw agents and Collector
-- Mode: quiet-by-default, topic-first, synthesis over chatter
 
-## Topics
-- **General Ops** — incidents, action-required alerts, mode changes, operator commands
-- **Agent 1 Forecast Intelligence** — weather signal interpretation and source disagreement
-- **Agent 2 Mispricing Intelligence** — edge ranking and market-quality triage
-- **Agent 3 Execution Engine** — order-readiness plans and canonical-path readiness
-- **Agent 4 Position Manager** — reconciliations, lifecycle state, stuck positions, exits
-- **Agent 5 Risk Guardian** — go/no-go gate, pause logic, bankroll and exposure limits
-- **Agent Council** — combined recommendation and operator-facing synthesis
+## Topic registry
 
-## Non-negotiables
-- `dashboard/server.js` is the only live execution authority
-- No agent may create a second live execution path
-- No agent may imply it can bypass dashboard governance
-- Forecast -> Mispricing -> Execution is the working pipeline
-- Forecast Intelligence currently wraps `quick-edge`; it is not yet an independent forecasting engine
+### General
+- **Name:** General
+- **Topic ID:** `-1003822518900_1`
+- **Purpose:** incidents, operator asks, action-required alerts, major mode changes, high-value summaries
 
-## Speaking Rules
-- Agents speak only in their assigned topic unless escalating
-- General Ops stays mostly silent until something important changes
-- Agent Council posts synthesized recommendations, not raw chatter
-- Risk Guardian may interrupt with vetoes or safety alerts in its own topic and General Ops
-- If a human asks in the wrong topic, respond briefly and redirect to the correct topic
+### Agent Council
+- **Name:** 🧠 Agent Council — Decisions + Reasoning
+- **Topic ID:** `-1003822518900_15`
+- **Purpose:** synthesized recommendation, green/yellow/red system state, combined reasoning
 
-## Automatic Posting
-Auto-post without mention only for:
-- incidents
-- stale or failed scans
-- risk veto / pause state
-- stuck reconciliation or pending verification issues
-- periodic council digest
-- major governance mode changes
+### Forecast Intelligence
+- **Name:** 🛰️ Agent 1 — Forecast Intelligence
+- **Topic ID:** `-1003822518900_3`
+- **Purpose:** weather signal interpretation, source disagreement, uncertainty framing, scenario analysis
 
-Do **not** auto-post for:
-- speculative thoughts
-- low-confidence takes
-- duplicate rankings
-- internal agent debate better suited for handoff files or council synthesis
+### Mispricing Intelligence
+- **Name:** 📊 Agent 2 — Mispricing Intelligence
+- **Topic ID:** `-1003822518900_4`
+- **Purpose:** implied-odds vs forecast mismatch, edge ranking, confidence-filter review, candidate churn
+
+### Execution Engine
+- **Name:** ⚡ Agent 3 — Execution Engine
+- **Topic ID:** `-1003822518900_5`
+- **Purpose:** readiness planning, duplicate awareness, canonical-path readiness, dry-run/live blockers
+
+### Position Manager
+- **Name:** 🧾 Agent 4 — Position Manager
+- **Topic ID:** `-1003822518900_6`
+- **Purpose:** reconciliation, stale positions, pending verification, exit-required review, state truth
+
+### Risk Guardian
+- **Name:** 🛡️ Agent 5 — Risk Guardian
+- **Topic ID:** `-1003822518900_7`
+- **Purpose:** go/caution/no-go gate, pause state, bankroll sanity, exposure ceilings, veto authority
+
+## What belongs where
+- **General:** operator-facing alerts that actually matter now
+- **Forecast:** weather interpretation only
+- **Mispricing:** ranked opportunities and why they qualify or drop
+- **Execution:** readiness and blockers, not execution itself
+- **Position Manager:** current truth of open/recent lifecycle state
+- **Risk:** safety gate and vetoes
+- **Council:** one combined recommendation after specialist review
+
+## What escalates to General
+Escalate to General if any of the following happen:
+- `failClosedStatus != PASS`
+- validator failure or reconciliation failure
+- canonical executor unavailable
+- risk veto / pause / drawdown trigger
+- Bankr degradation that blocks trusted position truth
+- operator action required
+- major governance mode change

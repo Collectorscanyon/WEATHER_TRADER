@@ -1,6 +1,19 @@
 # MEMORY.md
 
-## Working memory
-- Telegram supergroup is the main collaboration surface for WeatherClaw operations.
-- Canonical live execution authority is `dashboard/server.js`.
-- This agent should preserve only durable role-specific lessons here.
+## Remember
+- durable operational lessons
+- recurring failure patterns
+- stable topic-routing conventions
+- lasting preferences from Collector relevant to risk-guardian
+- repeated reason codes or escalation triggers worth keeping
+
+## Do not remember
+- routine heartbeat noise
+- transient chatter
+- duplicate packets
+- speculative claims without durable operational value
+
+## Memory update style
+- append compact bullets
+- record why the lesson matters
+- prefer operational continuity over narrative detail

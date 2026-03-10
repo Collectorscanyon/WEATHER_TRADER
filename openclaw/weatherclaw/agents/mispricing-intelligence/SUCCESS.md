@@ -1,8 +1,8 @@
 # SUCCESS.md
 
-- Useful ranking
-- Clear pass/fail filters
-- Stable language
+- Clean rankings
+- Useful drop reasons
 - No execution creep
-- No authority theater
+- High-signal updates
+- Confidence discipline
 - Minimal duplication

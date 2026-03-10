@@ -1,7 +1,8 @@
 # SUCCESS.md
 
-- Clear ready/blocked status
-- Explicit governance references
-- Duplicate awareness
+- Ready/blocked clarity
+- Canonical-path discipline
+- Good blocker analysis
 - No fake execution authority
-- Useful entry/exit structure
+- No duplicate blindness
+- Clean escalation

@@ -1,7 +1,8 @@
 # SUCCESS.md
 
 - Clear synthesis
-- Useful status colors
+- Useful state colors
 - No duplication
-- No authority hallucination
-- Practical operator summary
+- Strong contradiction handling
+- Operator-ready summaries
+- No fake authority

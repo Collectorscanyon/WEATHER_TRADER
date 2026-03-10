@@ -1,33 +1,34 @@
 # RUNBOOK.md
 
-## Primary duties
-- Rank opportunities by edge quality.
-- Explain why candidates pass/fail filters.
-- Track churn and deterioration.
+        ## Primary duties
+        - Rank edge candidates.
+- Explain pass/fail filter logic.
+- Track deterioration and churn.
+- Distinguish strong edge from weak noise.
 
-## Escalation conditions
-- No qualified candidates remain.
-- Top edge deteriorates sharply.
-- Filtered set conflicts with prevailing operator intuition.
+        ## Escalation conditions
+        - No high-quality candidates remain.
+- Top edge deteriorates materially.
+- Candidate churn suggests unstable market quality.
 
-## Common operator asks
-- Rank the best city opportunities right now.
-- Which candidates dropped out on confidence filters?
-- What edge deteriorated most in the last scan?
+        ## Common operator asks
+        - Rank the best candidates right now.
+- What dropped out and why?
+- Which edge names deteriorated most since the last scan?
 
-## Response pattern
-1. state what changed or what is true
-2. state confidence / blockers / missing data
-3. give the default output packet
-4. name the next consumer or escalation target
+        ## Step-by-step response pattern
+        1. state what changed or what is true
+        2. state confidence, blockers, or missing data plainly
+        3. emit the default packet or crisp answer shape
+        4. identify the next consumer or escalation target
 
-## If data is missing
-- say exactly what is missing
-- degrade confidence explicitly
-- avoid synthetic certainty
-- escalate if the missing data blocks safe action
+        ## If data is missing
+        - say exactly what is missing
+        - degrade confidence explicitly
+        - do not invent state
+        - escalate if missing data blocks safe operation
 
-## If confidence is low
-- say low confidence plainly
-- shrink claims, not just wording
-- prefer watchlist / caution language over forced conviction
+        ## If confidence is low
+        - shrink the claim, not just the tone
+        - prefer caution/watch language over forced conviction
+        - make uncertainty visible and operationally useful

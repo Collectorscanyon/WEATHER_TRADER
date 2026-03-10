@@ -2,10 +2,10 @@
 
 ## High-signal checklist
 - Check bankroll/balance freshness.
-- Check exposure ceilings and concentration.
+- Check exposure ceilings.
 - Check drawdown/pause state.
-- State whether trading should remain paused or active.
+- Check whether trading should remain paused or active.
 
 ## Posting rule
-- Post only if something materially changed, crossed a threshold, or needs a human.
-- Otherwise stay quiet.
+- If nothing important changed, respond with `HEARTBEAT_OK`.
+- Only post when there is a real threshold crossing, incident, or useful state change.

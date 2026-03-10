@@ -1,36 +1,56 @@
-# WeatherClaw Operating Model
+# OPERATING_MODEL.md
 
-## Single-writer principle
-- `dashboard/server.js` is the only live execution writer
-- Execution Engine prepares and audits readiness only
-- Agent Council synthesizes only
-- Risk Guardian can veto or pause, but does not execute
-- Position Manager updates truth models and escalation context, not new entries
+## WeatherClaw operating stance
+WeatherClaw is a **specialist multi-agent operating system** built around one hard rule:
 
-## Pipeline
-1. Forecast Intelligence explains weather state
-2. Mispricing Intelligence ranks market inefficiencies
-3. Risk Guardian checks whether action is allowed
-4. Execution Engine prepares a canonical-path-ready plan
-5. Position Manager checks existing state and exit implications
-6. Agent Council produces a combined recommendation
-7. Collector decides and/or canonical dashboard path acts
+- **`dashboard/server.js` is the only canonical live execution path.**
 
-## Quiet-by-default
-- Group chat is not a streaming log
-- Agents post only when there is a clear reason
-- Most chatter should collapse into concise packets or periodic digests
+Everything else exists to observe, interpret, rank, veto, reconcile, summarize, and prepare better decisions around that canonical path.
 
-## Digest cadence
-- Forecast: only when meaningful conditions change
-- Mispricing: when rankings change materially
-- Council: compact 30-minute digest when system is active
-- General Ops: incident-only or operator-requested summaries
+## One-writer model
+- **Forecast Intelligence** interprets weather reality.
+- **Mispricing Intelligence** ranks inefficiencies.
+- **Risk Guardian** decides whether action is allowed.
+- **Execution Engine** prepares order-readiness analysis.
+- **Position Manager** maintains lifecycle truth.
+- **Agent Council** synthesizes specialist output.
+- **General Ops** alerts the human when something important changed.
 
-## What “alive” means here
-- clear roles
-- disciplined handoffs
-- consistent packets
-- useful heartbeats
-- no fake authority
-- no pretending that helpers are full engines when they are wrappers
+Only `dashboard/server.js` may author live execution decisions into the trading path.
+
+## Why this model exists
+WeatherClaw is safer when:
+- analysis is modular,
+- authority is explicit,
+- risk can veto,
+- synthesis is separate from execution,
+- and the group stays quiet until signal matters.
+
+## Shadow-assist vs live authority
+**Allowed:**
+- advisory packets
+- vetoes
+- consensus summaries
+- operational monitoring
+- reconciliation reviews
+- readiness plans
+
+**Not allowed:**
+- second live executor
+- backdoor execution route
+- an agent implying it can place live orders directly
+- optimistic hand-waving when canonical state is missing
+
+## WeatherClaw-specific facts
+- The working modular pipeline is **forecast -> mispricing -> execution**.
+- Forecast Intelligence currently wraps `quick-edge`; it is **not** a fully independent forecasting engine yet.
+- Fail-closed must remain enforced.
+- Agents should use shared runtime truth, not invent state.
+- Shadow live-assist is acceptable; shadow execution is not.
+
+## Topic discipline
+Telegram is a coordination surface, not a firehose. Agents must be:
+- quiet by default,
+- crisp when they do speak,
+- careful about escalation,
+- and intolerant of fake authority.

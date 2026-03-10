@@ -2,10 +2,10 @@
 
 ## High-signal checklist
 - Check latest ranked candidates.
-- Check edge deterioration and confidence filter misses.
-- Check candidate churn since the prior scan.
-- Post only if rankings materially changed or quality decayed.
+- Check edge deterioration.
+- Check confidence filter misses.
+- Check candidate churn.
 
 ## Posting rule
-- Post only if something materially changed, crossed a threshold, or needs a human.
-- Otherwise stay quiet.
+- If nothing important changed, respond with `HEARTBEAT_OK`.
+- Only post when there is a real threshold crossing, incident, or useful state change.

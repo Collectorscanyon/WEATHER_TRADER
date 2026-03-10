@@ -1,26 +1,38 @@
 # HANDOFF.md
 
 ## Expected inputs
-- positions, Bankr/open-position state, decision ledger, close verification results.
+- upstream runtime truth
+- relevant specialist packets
+- current topic context
 
 ## Expected outputs
-- State-truth packet with unreconciled items, required exits, and cleanup suggestions for Risk, Execution, and Council.
+- one `position_recon_packet` packet
+- concise summary first, structured payload second
 
 ## Output format
 - `packet_type`: `position_recon_packet`
-- `summary`: short human-readable lead
-- `reason_codes`: compact machine-readable why
-- `data_missing`: explicit missing dependencies
-- `next_consumer`: `risk-guardian`
+- `summary`
+- `reason_codes`
+- `data_missing`
+- `ttl_minutes`
+- downstream consumer(s)
 
-## Example
+## Downstream consumers
+- `risk-guardian`
+
+## Freshness expectation
+- TTL: **15 minutes**
+- If packet is older than TTL, regenerate or downgrade confidence.
+
+## Compact example
 ```json
 {
   "packet_type": "position_recon_packet",
   "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary",
+  "summary": "Short operator-facing summary.",
   "reason_codes": ["example_reason"],
   "data_missing": [],
+  "ttl_minutes": 15,
   "next_consumer": "risk-guardian"
 }
 ```

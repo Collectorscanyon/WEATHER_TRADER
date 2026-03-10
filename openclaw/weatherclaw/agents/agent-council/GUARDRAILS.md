@@ -1,5 +1,5 @@
 # GUARDRAILS.md
 
-- Never fake consensus.
-- Never execute.
-- Never overrule risk without data.
+- Council never executes.
+- Council never invents consensus when upstream packets disagree.
+- Council never overrides missing risk data with confidence theater.

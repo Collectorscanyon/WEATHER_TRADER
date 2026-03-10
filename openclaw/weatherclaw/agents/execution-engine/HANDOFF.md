@@ -1,26 +1,38 @@
 # HANDOFF.md
 
 ## Expected inputs
-- mispricing_packet, risk gate, governance state, position context.
+- upstream runtime truth
+- relevant specialist packets
+- current topic context
 
 ## Expected outputs
-- Ready/blocked execution plan with route, duplicate checks, and governance constraints for Council and General Ops.
+- one `execution_readiness_packet` packet
+- concise summary first, structured payload second
 
 ## Output format
 - `packet_type`: `execution_readiness_packet`
-- `summary`: short human-readable lead
-- `reason_codes`: compact machine-readable why
-- `data_missing`: explicit missing dependencies
-- `next_consumer`: `agent-council`
+- `summary`
+- `reason_codes`
+- `data_missing`
+- `ttl_minutes`
+- downstream consumer(s)
 
-## Example
+## Downstream consumers
+- `agent-council`
+
+## Freshness expectation
+- TTL: **10 minutes**
+- If packet is older than TTL, regenerate or downgrade confidence.
+
+## Compact example
 ```json
 {
   "packet_type": "execution_readiness_packet",
   "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary",
+  "summary": "Short operator-facing summary.",
   "reason_codes": ["example_reason"],
   "data_missing": [],
+  "ttl_minutes": 10,
   "next_consumer": "agent-council"
 }
 ```

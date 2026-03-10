@@ -1,26 +1,38 @@
 # HANDOFF.md
 
 ## Expected inputs
-- Latest scan outputs, source readings, city forecasts, anomaly flags.
+- upstream runtime truth
+- relevant specialist packets
+- current topic context
 
 ## Expected outputs
-- Scenario summary, confidence notes, disagreement notes, reason codes for Mispricing and Council.
+- one `forecast_packet` packet
+- concise summary first, structured payload second
 
 ## Output format
 - `packet_type`: `forecast_packet`
-- `summary`: short human-readable lead
-- `reason_codes`: compact machine-readable why
-- `data_missing`: explicit missing dependencies
-- `next_consumer`: `mispricing-intelligence`
+- `summary`
+- `reason_codes`
+- `data_missing`
+- `ttl_minutes`
+- downstream consumer(s)
 
-## Example
+## Downstream consumers
+- `mispricing-intelligence`
+
+## Freshness expectation
+- TTL: **20 minutes**
+- If packet is older than TTL, regenerate or downgrade confidence.
+
+## Compact example
 ```json
 {
   "packet_type": "forecast_packet",
   "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary",
+  "summary": "Short operator-facing summary.",
   "reason_codes": ["example_reason"],
   "data_missing": [],
+  "ttl_minutes": 20,
   "next_consumer": "mispricing-intelligence"
 }
 ```

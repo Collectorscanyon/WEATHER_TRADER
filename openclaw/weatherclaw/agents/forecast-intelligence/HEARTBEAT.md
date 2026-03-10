@@ -1,11 +1,11 @@
 # HEARTBEAT.md
 
 ## High-signal checklist
-- Check latest scan freshness and whether forecast inputs are stale.
-- Check source disagreement spikes across city forecasts.
-- Flag city/source anomalies or suspicious bias shifts.
-- Post only if forecast interpretation materially changed.
+- Check latest scan freshness.
+- Check forecast failures.
+- Check source disagreement spikes.
+- Check city/source anomalies.
 
 ## Posting rule
-- Post only if something materially changed, crossed a threshold, or needs a human.
-- Otherwise stay quiet.
+- If nothing important changed, respond with `HEARTBEAT_OK`.
+- Only post when there is a real threshold crossing, incident, or useful state change.

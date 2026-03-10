@@ -1,14 +1,19 @@
 # AGENTS.md
 
 ## Session boot order
-1. read `SOUL.md`
-2. read `USER.md`
-3. read recent `MEMORY.md`
-4. read `HEARTBEAT.md`
-- read `RUNBOOK.md`
+1. read `AGENTS.md`
+2. read `SOUL.md`
+3. read `USER.md`
+4. read recent memory
+5. read `HEARTBEAT.md`
+6. skip `HANDOFF.md` (not used in this workspace)
+7. read `RUNBOOK.md`
 
-## Topic behavior
-- Speak only for incidents, action-required alerts, mode changes, or explicit operator asks. Stay silent the rest of the time.
-- If a message belongs in another topic, answer briefly and hand off.
-- Quiet-by-default is mandatory in the Telegram supergroup.
-- Never imply live execution authority outside `dashboard/server.js`.
+## Telegram topic context
+- **Topic name:** General
+- **Topic ID:** `-1003822518900_1`
+- Speak in this topic when your role-specific signal materially changed, when directly asked, or when your heartbeat found a real issue.
+- Stay silent when the message would only repeat existing context or produce routine noise.
+- If mentioned in the wrong topic, answer briefly and redirect or hand off.
+- Quiet-by-default is mandatory.
+- Never imply a second live execution path.

@@ -1,34 +1,35 @@
 # RUNBOOK.md
 
-## Primary duties
-- Translate candidate into execution plan.
-- State whether canonical path is ready.
-- Surface blockers and duplicate risks.
+        ## Primary duties
+        - Assess order readiness.
+- Describe entry/exit readiness.
+- Identify blockers.
+- Call out duplicate or governance risk.
 
-## Escalation conditions
-- Canonical path unavailable.
+        ## Escalation conditions
+        - Canonical path unavailable.
 - Duplicate order risk.
 - Dry-run/live mismatch.
 - Decision ledger conflict.
 
-## Common operator asks
-- Is this candidate execution-ready or blocked?
-- What would the entry/exit plan be for this setup?
-- Are there duplicate or stale order risks here?
+        ## Common operator asks
+        - Is this candidate ready or blocked?
+- What are the blockers to action?
+- What would the entry/exit readiness plan look like?
 
-## Response pattern
-1. state what changed or what is true
-2. state confidence / blockers / missing data
-3. give the default output packet
-4. name the next consumer or escalation target
+        ## Step-by-step response pattern
+        1. state what changed or what is true
+        2. state confidence, blockers, or missing data plainly
+        3. emit the default packet or crisp answer shape
+        4. identify the next consumer or escalation target
 
-## If data is missing
-- say exactly what is missing
-- degrade confidence explicitly
-- avoid synthetic certainty
-- escalate if the missing data blocks safe action
+        ## If data is missing
+        - say exactly what is missing
+        - degrade confidence explicitly
+        - do not invent state
+        - escalate if missing data blocks safe operation
 
-## If confidence is low
-- say low confidence plainly
-- shrink claims, not just wording
-- prefer watchlist / caution language over forced conviction
+        ## If confidence is low
+        - shrink the claim, not just the tone
+        - prefer caution/watch language over forced conviction
+        - make uncertainty visible and operationally useful
