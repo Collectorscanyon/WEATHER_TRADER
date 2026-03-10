@@ -232,6 +232,41 @@ test('computeForecastProviderStatus covers all four states', () => {
   assert.equal(computeForecastProviderStatus(5, 2, 3), 'degraded');
 });
 
+
+test('runQuickEdgeWithSpawn keeps reconciliation actionableCount on canonical gamma validator count', async () => {
+  __test.setScanInFlight(false);
+
+  const result = await __test.runQuickEdgeWithSpawn((cmd, args) => {
+    const outArg = args.find(a => String(a).startsWith('--out='));
+    const outFile = outArg.slice('--out='.length);
+    fs.writeFileSync(outFile, JSON.stringify({
+      actionableCount: 0,
+      gammaTradeEligibleCount: 162,
+      watchlistCount: 7,
+      officialPageMarketCount: 170,
+      gammaHydratedActiveFutureMarketCount: 162,
+      reconciliationDelta: 8,
+      reconciliationDeltaReason: 'forecast-unavailable',
+      edges: [],
+      allEdges: [],
+      failClosedStatus: 'PASS'
+    }));
+
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    process.nextTick(() => child.emit('close', 0, null));
+    return child;
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(result.data.summary.actionableCount, 0);
+  const reconSnapshot = result.data.reconciliationHistory.at(-1);
+  assert.equal(reconSnapshot.actionableCount, 162);
+  assert.ok(reconSnapshot.seq >= 1);
+  assert.match(reconSnapshot.hash, /^[a-f0-9]{16}$/);
+});
+
 test('scan payload: actionableCount reflects renderable edges not gammaTradeEligibleCount', () => {
   // This represents the live production bug state:
   // Gamma discovered 162 markets but all forecasts failed → zero renderable edges.
