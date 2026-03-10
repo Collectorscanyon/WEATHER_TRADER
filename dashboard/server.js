@@ -1155,8 +1155,15 @@ async function runQuickEdgeWithSpawn(spawnFn = spawn) {
         updateSourceReliabilityFromEdges(allEdges);
 
         const scanTimestamp = new Date().toISOString();
-        const recentReconciliationHistory = data.reconciliationHistory || reconciliationHistory.slice(-5);
-        reconciliationHistory = recentReconciliationHistory.length ? loadJson(RECON_HISTORY_FILE, recentReconciliationHistory) : reconciliationHistory;
+        const recentReconciliationHistory = appendReconciliationHistory({
+          timestamp: scanTimestamp,
+          officialPageMarketCount: Number(data.officialPageMarketCount || 0),
+          gammaHydratedActiveFutureMarketCount: Number(data.gammaHydratedActiveFutureMarketCount || 0),
+          actionableCount: Number(data.gammaTradeEligibleCount || 0),
+          watchlistCount: Number(data.watchlistCount || 0),
+          reconciliationDelta: Number(data.reconciliationDelta || 0),
+          reconciliationDeltaReason: data.reconciliationDeltaReason || null
+        });
         lastScan = {
           ...data,
           timestamp: scanTimestamp,

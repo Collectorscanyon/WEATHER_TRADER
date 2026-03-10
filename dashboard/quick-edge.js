@@ -16,7 +16,6 @@
 
 require('dotenv').config({ quiet: true });
 const axios = require('axios');
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -24,22 +23,6 @@ const { pathToFileURL } = require('url');
 const ROOT = path.join(__dirname);
 const STATE_DIR = path.join(ROOT, 'state');
 const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
-const RECON_HISTORY_FILE = path.join(STATE_DIR, 'reconciliation-history.json');
-
-function buildReconciliationSnapshot(base, previous = []) {
-  const core = {
-    timestamp: base.timestamp,
-    officialPageMarketCount: Number(base.officialPageMarketCount || 0),
-    gammaHydratedActiveFutureMarketCount: Number(base.gammaHydratedActiveFutureMarketCount || 0),
-    actionableCount: Number(base.actionableCount || 0),
-    watchlistCount: Number(base.watchlistCount || 0),
-    reconciliationDelta: Number(base.reconciliationDelta || 0),
-    reconciliationDeltaReason: base.reconciliationDeltaReason || null
-  };
-  const seq = Number(previous.length ? (previous[previous.length - 1]?.seq || previous.length) + 1 : 1);
-  const hash = crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex').slice(0, 16);
-  return { ...core, seq, hash };
-}
 
 // Load ML forecaster if available
 let mlForecaster = null;
@@ -1530,12 +1513,7 @@ async function scan() {
     const forecastProviderError = (forecastProviderStatus === 'all_failed' || forecastProviderStatus === 'degraded')
       ? `${noForecastCount} of ${markets.length} candidate markets skipped: forecast unavailable`
       : null;
-    let storedReconciliationHistory = [];
-    try {
-      storedReconciliationHistory = JSON.parse(fs.readFileSync(RECON_HISTORY_FILE, 'utf8'));
-      if (!Array.isArray(storedReconciliationHistory)) storedReconciliationHistory = [];
-    } catch {}
-    const reconciliationSnapshot = buildReconciliationSnapshot({
+    const reconciliationSnapshot = {
       timestamp: new Date().toISOString(),
       officialPageMarketCount: Number(temperaturePageValidationReport?.officialPageMarketCount || 0),
       gammaHydratedActiveFutureMarketCount: Number(temperaturePageValidationReport?.gammaHydratedActiveFutureMarketCount || 0),
@@ -1543,11 +1521,8 @@ async function scan() {
       watchlistCount,
       reconciliationDelta: Number(temperaturePageValidationReport?.reconciliationDelta || 0),
       reconciliationDeltaReason: temperaturePageValidationReport?.reconciliationDeltaReason || null
-    }, storedReconciliationHistory);
-    storedReconciliationHistory.push(reconciliationSnapshot);
-    if (storedReconciliationHistory.length > 200) storedReconciliationHistory = storedReconciliationHistory.slice(-200);
-    try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(RECON_HISTORY_FILE, JSON.stringify(storedReconciliationHistory, null, 2)); } catch {}
-    const recentReconciliationHistory = storedReconciliationHistory.slice(-5);
+    };
+    const recentReconciliationHistory = [reconciliationSnapshot];
     const payload = {
       timestamp: new Date().toISOString(),
       scanStartedAt: scanStart.toISOString(),
