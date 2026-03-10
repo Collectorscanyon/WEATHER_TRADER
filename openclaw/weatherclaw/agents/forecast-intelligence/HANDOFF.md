@@ -1,38 +1,25 @@
 # HANDOFF.md
 
+## Purpose
+Translate forecast/weather interpretation only into a clean `forecast_packet` handoff for `wc-mispricing`.
+
 ## Expected inputs
-- upstream runtime truth
-- relevant specialist packets
 - current topic context
+- freshest relevant runtime truth
+- freshest required upstream packet(s)
+- dashboard auth if runtime truth is needed
 
-## Expected outputs
-- one `forecast_packet` packet
-- concise summary first, structured payload second
+## Required output
+1. Start with the shared council output contract block
+2. Then provide a compact `forecast_packet` summary
+3. End with an explicit handoff to `wc-mispricing`
 
-## Output format
-- `packet_type`: `forecast_packet`
-- `summary`
-- `reason_codes`
-- `data_missing`
-- `ttl_minutes`
-- downstream consumer(s)
-
-## Downstream consumers
-- `mispricing-intelligence`
+## Required recommendation states
+Use only: APPROVED | APPROVED_SMALL | WATCHLIST | REJECTED | BLOCKED_INFRA | BLOCKED_DATA
 
 ## Freshness expectation
-- TTL: **20 minutes**
-- If packet is older than TTL, regenerate or downgrade confidence.
+- Use fresh runtime truth whenever possible
+- If required inputs are stale or missing, degrade explicitly instead of improvising
 
-## Compact example
-```json
-{
-  "packet_type": "forecast_packet",
-  "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary.",
-  "reason_codes": ["example_reason"],
-  "data_missing": [],
-  "ttl_minutes": 20,
-  "next_consumer": "mispricing-intelligence"
-}
-```
+## Downstream consumer
+- `wc-mispricing`

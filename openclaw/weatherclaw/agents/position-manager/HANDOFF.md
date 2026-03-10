@@ -1,38 +1,25 @@
 # HANDOFF.md
 
+## Purpose
+Translate reconciliation / truth-split / position integrity into a clean `position_recon_packet` handoff for `agent-council`.
+
 ## Expected inputs
-- upstream runtime truth
-- relevant specialist packets
 - current topic context
+- freshest relevant runtime truth
+- freshest required upstream packet(s)
+- dashboard auth if runtime truth is needed
 
-## Expected outputs
-- one `position_recon_packet` packet
-- concise summary first, structured payload second
+## Required output
+1. Start with the shared council output contract block
+2. Then provide a compact `position_recon_packet` summary
+3. End with an explicit handoff to `agent-council`
 
-## Output format
-- `packet_type`: `position_recon_packet`
-- `summary`
-- `reason_codes`
-- `data_missing`
-- `ttl_minutes`
-- downstream consumer(s)
-
-## Downstream consumers
-- `risk-guardian`
+## Required recommendation states
+Use only: APPROVED | APPROVED_SMALL | WATCHLIST | REJECTED | BLOCKED_INFRA | BLOCKED_DATA
 
 ## Freshness expectation
-- TTL: **15 minutes**
-- If packet is older than TTL, regenerate or downgrade confidence.
+- Use fresh runtime truth whenever possible
+- If required inputs are stale or missing, degrade explicitly instead of improvising
 
-## Compact example
-```json
-{
-  "packet_type": "position_recon_packet",
-  "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary.",
-  "reason_codes": ["example_reason"],
-  "data_missing": [],
-  "ttl_minutes": 15,
-  "next_consumer": "risk-guardian"
-}
-```
+## Downstream consumer
+- `agent-council`

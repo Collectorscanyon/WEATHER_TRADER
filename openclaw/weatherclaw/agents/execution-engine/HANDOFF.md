@@ -1,38 +1,25 @@
 # HANDOFF.md
 
+## Purpose
+Translate execution readiness and send-path only into a clean `execution_readiness_packet` handoff for `wc-position`.
+
 ## Expected inputs
-- upstream runtime truth
-- relevant specialist packets
 - current topic context
+- freshest relevant runtime truth
+- freshest required upstream packet(s)
+- dashboard auth if runtime truth is needed
 
-## Expected outputs
-- one `execution_readiness_packet` packet
-- concise summary first, structured payload second
+## Required output
+1. Start with the shared council output contract block
+2. Then provide a compact `execution_readiness_packet` summary
+3. End with an explicit handoff to `wc-position`
 
-## Output format
-- `packet_type`: `execution_readiness_packet`
-- `summary`
-- `reason_codes`
-- `data_missing`
-- `ttl_minutes`
-- downstream consumer(s)
-
-## Downstream consumers
-- `agent-council`
+## Required recommendation states
+Use only: APPROVED | APPROVED_SMALL | WATCHLIST | REJECTED | BLOCKED_INFRA | BLOCKED_DATA
 
 ## Freshness expectation
-- TTL: **10 minutes**
-- If packet is older than TTL, regenerate or downgrade confidence.
+- Use fresh runtime truth whenever possible
+- If required inputs are stale or missing, degrade explicitly instead of improvising
 
-## Compact example
-```json
-{
-  "packet_type": "execution_readiness_packet",
-  "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary.",
-  "reason_codes": ["example_reason"],
-  "data_missing": [],
-  "ttl_minutes": 10,
-  "next_consumer": "agent-council"
-}
-```
+## Downstream consumer
+- `wc-position`

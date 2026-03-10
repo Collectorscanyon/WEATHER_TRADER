@@ -1,105 +1,109 @@
 # HANDOFF_SCHEMAS.md
 
-All packet types must include:
-- `packet_type`
-- `timestamp`
-- `summary`
-- `reason_codes`
-- `data_missing`
-- `ttl_minutes`
+## Consensus status vocabulary
+- `APPROVED` — lane supports action with normal confidence and no blocking truth gap.
+- `APPROVED_SMALL` — lane supports action only in reduced size or cautious mode.
+- `WATCHLIST` — no send-path approval; monitor only.
+- `REJECTED` — lane actively opposes the candidate on its own merits.
+- `BLOCKED_INFRA` — infra/runtime/auth/executor state prevents trustworthy action.
+- `BLOCKED_DATA` — missing, stale, or contradictory data prevents trustworthy action.
 
-## forecast_packet
-```json
-{
-  "packet_type": "forecast_packet",
-  "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "London/Paris remain clean; Seoul disagreement and bias risk elevated.",
-  "city_views": [
-    {"city": "London", "signal": "stable", "confidence": "high"},
-    {"city": "Seoul", "signal": "messy", "confidence": "low"}
-  ],
-  "source_disagreement": ["Seoul"],
-  "reason_codes": ["source_agreement_high", "seoul_disagreement"],
-  "data_missing": [],
-  "ttl_minutes": 20
-}
+## Failure classes
+Use one primary failure class when possible:
+- `NONE`
+- `AUTH_MISSING`
+- `BACKEND_UNAVAILABLE`
+- `STALE_SCAN`
+- `FORECAST_DEGRADED`
+- `MISPRICING_WEAK`
+- `RISK_VETO`
+- `EXECUTION_DISABLED`
+- `BANKR_DEGRADED`
+- `TRUTH_SPLIT`
+- `MISSING_UPSTREAM_PACKET`
+
+## Shared council output contract
+All specialist outputs and council summaries must start with this exact block before any extra detail:
+
+```text
+ROLE:
+STATUS:
+AUTHORITATIVE:
+FAILURE_CLASS:
+STATUS_DETAIL:
+INPUTS_USED:
+CLAIM:
+CONFIDENCE:
+RECOMMENDATION:
+BLOCKERS:
+HANDOFF:
 ```
 
-## mispricing_packet
-```json
-{
-  "packet_type": "mispricing_packet",
-  "timestamp": "2026-03-09T08:05:00Z",
-  "summary": "London and Toronto remain top edge-quality names after confidence filters.",
-  "ranked_candidates": [
-    {"slug": "highest-temperature-in-london-on-march-9-2026-16c", "edge_band": "high"}
-  ],
-  "drop_reasons": [
-    {"slug": "highest-temperature-in-seoul-on-march-9-2026-5c", "reason": "low forecast confidence"}
-  ],
-  "reason_codes": ["edge_ranked", "confidence_filter_applied"],
-  "data_missing": [],
-  "ttl_minutes": 15
-}
-```
+Rules:
+- `STATUS` is the lane health/status, not a vibe.
+- `AUTHORITATIVE` must be `yes`, `no`, or `mixed`.
+- `RECOMMENDATION` must be one of: `APPROVED`, `APPROVED_SMALL`, `WATCHLIST`, `REJECTED`, `BLOCKED_INFRA`, `BLOCKED_DATA`.
+- `BLOCKERS` must say `none` when empty.
+- `HANDOFF` must name the next lane or say `operator` / `none`.
+- If auth is missing, say so plainly.
+- If stale cache is all you have, `AUTHORITATIVE: no`.
+- If Bankr and local truth disagree, `FAILURE_CLASS: TRUTH_SPLIT` and do not smooth it over.
 
-## execution_readiness_packet
-```json
-{
-  "packet_type": "execution_readiness_packet",
-  "timestamp": "2026-03-09T08:08:00Z",
-  "summary": "Candidate is order-ready in dry-run, but live action remains governed by dashboard/server.js.",
-  "candidate_slug": "highest-temperature-in-london-on-march-9-2026-16c",
-  "readiness": "ready",
-  "canonical_executor": "dashboard/server.js",
-  "duplicate_risk": "low",
-  "blockers": [],
-  "reason_codes": ["canonical_path_available", "no_duplicate_detected"],
-  "data_missing": [],
-  "ttl_minutes": 10
-}
-```
+## Source-of-truth hierarchy
+### Opportunity finding
+1. authenticated `/api/scan-results`
+2. local scanner fallback only when backend is unavailable
+3. no unsupported market claims
 
-## position_recon_packet
-```json
-{
-  "packet_type": "position_recon_packet",
-  "timestamp": "2026-03-09T08:11:00Z",
-  "summary": "Two positions need verification review; no unreconciled exposure drift detected.",
-  "stale_positions": [],
-  "unreconciled_items": [],
-  "pending_verification": ["job_123", "job_124"],
-  "reason_codes": ["verification_backlog"],
-  "data_missing": [],
-  "ttl_minutes": 15
-}
-```
+### Execution readiness
+1. dashboard governance/runtime state
+2. Bankr execution state
+3. local config/env only as fallback context
 
-## risk_gate_packet
-```json
-{
-  "packet_type": "risk_gate_packet",
-  "timestamp": "2026-03-09T08:14:00Z",
-  "summary": "Caution only: bankroll freshness is acceptable, but Bankr reliability remains degraded.",
-  "gate_status": "caution",
-  "veto": false,
-  "pause_state": "unchanged",
-  "reason_codes": ["bankr_degraded", "exposure_within_limits"],
-  "data_missing": [],
-  "ttl_minutes": 10
-}
-```
+### Open positions / reconciliation
+1. Bankr positions when authoritative
+2. local positions / decision ledger when Bankr sync is degraded
+3. explicitly mark truth splits when they disagree
 
-## council_decision_packet
-```json
-{
-  "packet_type": "council_decision_packet",
-  "timestamp": "2026-03-09T08:16:00Z",
-  "summary": "Green on scan quality, yellow on operations due to Bankr degradation; no change to governed execution authority.",
-  "system_state": "yellow",
-  "final_recommendation": "caution",
-  "reason_codes": ["gamma_scan_healthy", "bankr_degraded"],
-  "data_missing": [],
-  "ttl_minutes": 15
-}
-```
+## Lane packet expectations
+### forecast_packet
+- Owner: `wc-forecast`
+- Main truth: `/api/scan-results` + dashboard freshness
+- Main handoff: `wc-mispricing`
+- Never rank markets or approve sends.
+
+### mispricing_packet
+- Owner: `wc-mispricing`
+- Main truth: `/api/scan-results`
+- Main handoff: `wc-risk`
+- Never pretend forecast certainty or execution readiness.
+
+### risk_gate_packet
+- Owner: `wc-risk`
+- Main truth: `/api/governance`, `/api/bankr-positions`, `/api/reconciliation-history`, `/api/decision-ledger`
+- Main handoff: `wc-execution`
+- Risk may veto.
+
+### execution_readiness_packet
+- Owner: `wc-execution`
+- Main truth: `/api/governance`, `/api/health`, `/api/bankr-positions`, `/api/decision-ledger`
+- Main handoff: `wc-position`
+- Execution may only approve send-path readiness, never invent live authority.
+
+### position_recon_packet
+- Owner: `wc-position`
+- Main truth: `/api/bankr-positions`, `/api/reconciliation-history`, `/api/decision-ledger`
+- Main handoff: `agent-council`
+- Position integrity may force `BLOCKED_DATA` on unresolved truth splits.
+
+### council_decision_packet
+- Owner: `agent-council`
+- Inputs: freshest specialist packets + dashboard runtime truth
+- Main handoff: `wc-general`
+- No fake consensus. If required packets are stale or missing, block.
+
+### general_summary_packet
+- Owner: `wc-general`
+- Inputs: `council_decision_packet` + critical infra state
+- Main handoff: `weatherclaw main` / operator
+- No new vote. Human-facing synthesis only.

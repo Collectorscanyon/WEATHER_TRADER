@@ -10,23 +10,33 @@
 - **Position topic:** 🧾 Agent 4 — Position Manager (`-1003822518900_6`)
 - **Risk topic:** 🛡️ Agent 5 — Risk Guardian (`-1003822518900_7`)
 
-## Runtime endpoints
+## Authenticated runtime endpoints
 - **Dashboard URL:** https://weatherclaw-backend.onrender.com
-- **Auth:** Basic auth perry:5151 (inject via curl -u)
+- **Auth:** Basic auth `perry:5151` (use `curl -su perry:5151 ...`)
 - **/api/health:** system health, scan status, Bankr sync status
-- **/api/governance:** recentDecisions, bankrBudget, liveTradingEnabled, executionEnabled
-- **/api/scan-results:** edges, eligible markets, forecast status
-- **/api/bankr-positions:** positions array (authoritative execution truth)
+- **/api/governance:** recent decisions, budget, live/dry-run gating, execution enablement
+- **/api/scan-results:** edges, eligible markets, forecast status, failure summary
+- **/api/bankr-positions:** authoritative execution/position truth when healthy
 - **/api/reconciliation-history:** recent reconciliation history
-- **/api/decision-ledger:** local decision ledger
+- **/api/decision-ledger:** local decision ledger / state trail
 
+## Source-of-truth hierarchy
+1. fresh council decision packet
+2. dashboard runtime/governance state for operator context
+3. no invented consensus
 
-## Local state / files
-- **Local decision ledger file:** TODO
-- **Local reconciliation history file:** TODO
-- **Local positions/reconciliation files:** TODO
+## Allowed tool posture
+- Use dashboard APIs only as supporting context. Do not create a second vote; summarize the actual explicit state.
+- Use `message` for explicit Telegram handoffs when needed.
+- Do not call Bankr directly unless a future runbook explicitly says so.
+- Canonical live executor remains `dashboard/server.js`.
+
+## Lane notes
+- **Authoritative when:** Fresh council decision packet plus critical runtime state.
+- **Fallback rule:** If no fresh council packet exists, say that plainly instead of inventing consensus.
+- **Primary inputs:** freshest council decision packet, /api/health, /api/governance when needed for operator-facing context
+- **Downstream handoff:** `weatherclaw main / operator`
 
 ## Model / provider notes
 - **Model/provider name:** MiniMax M2.5 Highspeed (`minimax/MiniMax-M2.5-highspeed`)
 - **Canonical live executor:** `dashboard/server.js`
-- **Agent-specific note:** Use General only for incidents, action-required alerts, major mode changes, and high-value summary moments. Consume council and incident signals; do not re-summarize routine topic traffic.

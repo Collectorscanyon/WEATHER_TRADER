@@ -10,23 +10,33 @@
 - **Position topic:** 🧾 Agent 4 — Position Manager (`-1003822518900_6`)
 - **Risk topic:** 🛡️ Agent 5 — Risk Guardian (`-1003822518900_7`)
 
-## Runtime endpoints
+## Authenticated runtime endpoints
 - **Dashboard URL:** https://weatherclaw-backend.onrender.com
-- **Auth:** Basic auth perry:5151 (inject via curl -u)
+- **Auth:** Basic auth `perry:5151` (use `curl -su perry:5151 ...`)
 - **/api/health:** system health, scan status, Bankr sync status
-- **/api/governance:** recentDecisions, bankrBudget, liveTradingEnabled, executionEnabled
-- **/api/scan-results:** edges, eligible markets, forecast status
-- **/api/bankr-positions:** positions array (authoritative execution truth)
+- **/api/governance:** recent decisions, budget, live/dry-run gating, execution enablement
+- **/api/scan-results:** edges, eligible markets, forecast status, failure summary
+- **/api/bankr-positions:** authoritative execution/position truth when healthy
 - **/api/reconciliation-history:** recent reconciliation history
-- **/api/decision-ledger:** local decision ledger
+- **/api/decision-ledger:** local decision ledger / state trail
 
+## Source-of-truth hierarchy
+1. authenticated `/api/scan-results`
+2. local scanner fallback only when backend is unavailable
+3. no unsupported market claims
 
-## Local state / files
-- **Local decision ledger file:** TODO
-- **Local reconciliation history file:** TODO
-- **Local positions/reconciliation files:** TODO
+## Allowed tool posture
+- Use `exec` with authenticated `curl -su perry:5151` for runtime truth. `browser`/`canvas` are allowed for dashboard inspection. No direct Bankr calls.
+- Use `message` for explicit Telegram handoffs when needed.
+- Do not call Bankr directly unless a future runbook explicitly says so.
+- Canonical live executor remains `dashboard/server.js`.
+
+## Lane notes
+- **Authoritative when:** Authenticated `/api/scan-results` forecast state and dashboard freshness.
+- **Fallback rule:** Local scanner / local forecast fallback only when backend is unavailable, always labeled degraded and never used for unsupported market claims.
+- **Primary inputs:** /api/health, /api/scan-results, freshest forecast packet memory
+- **Downstream handoff:** `wc-mispricing`
 
 ## Model / provider notes
 - **Model/provider name:** MiniMax M2.5 Highspeed (`minimax/MiniMax-M2.5-highspeed`)
 - **Canonical live executor:** `dashboard/server.js`
-- **Agent-specific note:** Use `/api/scan-results` as the main runtime truth. Treat forecast details as wrapper-derived unless upgraded later. Keep the topic focused on interpretation, not opportunity ranking.

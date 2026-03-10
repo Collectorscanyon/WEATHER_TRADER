@@ -1,38 +1,25 @@
 # HANDOFF.md
 
+## Purpose
+Translate opportunity ranking / edge analysis only into a clean `mispricing_packet` handoff for `wc-risk`.
+
 ## Expected inputs
-- upstream runtime truth
-- relevant specialist packets
 - current topic context
+- freshest relevant runtime truth
+- freshest required upstream packet(s)
+- dashboard auth if runtime truth is needed
 
-## Expected outputs
-- one `mispricing_packet` packet
-- concise summary first, structured payload second
+## Required output
+1. Start with the shared council output contract block
+2. Then provide a compact `mispricing_packet` summary
+3. End with an explicit handoff to `wc-risk`
 
-## Output format
-- `packet_type`: `mispricing_packet`
-- `summary`
-- `reason_codes`
-- `data_missing`
-- `ttl_minutes`
-- downstream consumer(s)
-
-## Downstream consumers
-- `risk-guardian`
+## Required recommendation states
+Use only: APPROVED | APPROVED_SMALL | WATCHLIST | REJECTED | BLOCKED_INFRA | BLOCKED_DATA
 
 ## Freshness expectation
-- TTL: **15 minutes**
-- If packet is older than TTL, regenerate or downgrade confidence.
+- Use fresh runtime truth whenever possible
+- If required inputs are stale or missing, degrade explicitly instead of improvising
 
-## Compact example
-```json
-{
-  "packet_type": "mispricing_packet",
-  "timestamp": "2026-03-09T08:00:40Z",
-  "summary": "Short operator-facing summary.",
-  "reason_codes": ["example_reason"],
-  "data_missing": [],
-  "ttl_minutes": 15,
-  "next_consumer": "risk-guardian"
-}
-```
+## Downstream consumer
+- `wc-risk`

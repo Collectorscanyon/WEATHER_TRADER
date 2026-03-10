@@ -10,21 +10,33 @@
 - **Position topic:** 🧾 Agent 4 — Position Manager (`-1003822518900_6`)
 - **Risk topic:** 🛡️ Agent 5 — Risk Guardian (`-1003822518900_7`)
 
-## Runtime endpoints
-- **Dashboard URL:** TODO
-- **/api/health:** TODO
-- **/api/governance:** TODO
-- **/api/scan-results:** TODO
-- **/api/bankr-positions:** TODO
-- **/api/reconciliation-history:** TODO
-- **/api/decision-ledger:** TODO
+## Authenticated runtime endpoints
+- **Dashboard URL:** https://weatherclaw-backend.onrender.com
+- **Auth:** Basic auth `perry:5151` (use `curl -su perry:5151 ...`)
+- **/api/health:** system health, scan status, Bankr sync status
+- **/api/governance:** recent decisions, budget, live/dry-run gating, execution enablement
+- **/api/scan-results:** edges, eligible markets, forecast status, failure summary
+- **/api/bankr-positions:** authoritative execution/position truth when healthy
+- **/api/reconciliation-history:** recent reconciliation history
+- **/api/decision-ledger:** local decision ledger / state trail
 
-## Local state / files
-- **Local decision ledger file:** TODO
-- **Local reconciliation history file:** TODO
-- **Local positions/reconciliation files:** TODO
+## Source-of-truth hierarchy
+1. freshest specialist packets
+2. dashboard governance/runtime truth to cross-check
+3. no fake consensus
+
+## Allowed tool posture
+- Prefer explicit packet consumption and dashboard truth. Do not call Bankr directly; use governed dashboard endpoints. Never execute.
+- Use `message` for explicit Telegram handoffs when needed.
+- Do not call Bankr directly unless a future runbook explicitly says so.
+- Canonical live executor remains `dashboard/server.js`.
+
+## Lane notes
+- **Authoritative when:** Fresh specialist packets plus dashboard runtime truth. Mixed if any required upstream packet is stale or missing.
+- **Fallback rule:** No fallback consensus exists. Missing packets or stale truth must produce `BLOCKED_DATA` or `BLOCKED_INFRA`.
+- **Primary inputs:** forecast_packet, mispricing_packet, risk_gate_packet, execution_readiness_packet, position_recon_packet, /api/governance, /api/bankr-positions
+- **Downstream handoff:** `wc-general`
 
 ## Model / provider notes
-- **Model/provider name:** TODO
+- **Model/provider name:** Workspace spec / council synthesis layer (activate in gateway when ready)
 - **Canonical live executor:** `dashboard/server.js`
-- **Agent-specific note:** Consume freshest upstream packets and shared runtime truth. Prefer compact synthesis over commentary. Never execute.

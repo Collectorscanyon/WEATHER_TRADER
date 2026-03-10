@@ -10,23 +10,33 @@
 - **Position topic:** 🧾 Agent 4 — Position Manager (`-1003822518900_6`)
 - **Risk topic:** 🛡️ Agent 5 — Risk Guardian (`-1003822518900_7`)
 
-## Runtime endpoints
+## Authenticated runtime endpoints
 - **Dashboard URL:** https://weatherclaw-backend.onrender.com
-- **Auth:** Basic auth perry:5151 (inject via curl -u)
+- **Auth:** Basic auth `perry:5151` (use `curl -su perry:5151 ...`)
 - **/api/health:** system health, scan status, Bankr sync status
-- **/api/governance:** recentDecisions, bankrBudget, liveTradingEnabled, executionEnabled
-- **/api/scan-results:** edges, eligible markets, forecast status
-- **/api/bankr-positions:** positions array (authoritative execution truth)
+- **/api/governance:** recent decisions, budget, live/dry-run gating, execution enablement
+- **/api/scan-results:** edges, eligible markets, forecast status, failure summary
+- **/api/bankr-positions:** authoritative execution/position truth when healthy
 - **/api/reconciliation-history:** recent reconciliation history
-- **/api/decision-ledger:** local decision ledger
+- **/api/decision-ledger:** local decision ledger / state trail
 
+## Source-of-truth hierarchy
+1. Bankr positions when authoritative
+2. local positions / decision ledger when Bankr sync is degraded
+3. explicitly mark truth splits when they disagree
 
-## Local state / files
-- **Local decision ledger file:** TODO
-- **Local reconciliation history file:** TODO
-- **Local positions/reconciliation files:** TODO
+## Allowed tool posture
+- Use authenticated dashboard APIs and local reconciliation files if present. Never hide position mismatches.
+- Use `message` for explicit Telegram handoffs when needed.
+- Do not call Bankr directly unless a future runbook explicitly says so.
+- Canonical live executor remains `dashboard/server.js`.
+
+## Lane notes
+- **Authoritative when:** Bankr positions when healthy; local decision ledger / reconciliation history when Bankr is degraded.
+- **Fallback rule:** Local files and decision ledger are fallback truth only when Bankr sync is degraded, and every mismatch must be flagged as a truth split.
+- **Primary inputs:** /api/health, /api/governance, /api/bankr-positions, /api/reconciliation-history, /api/decision-ledger
+- **Downstream handoff:** `agent-council`
 
 ## Model / provider notes
 - **Model/provider name:** MiniMax M2.5 Highspeed (`minimax/MiniMax-M2.5-highspeed`)
 - **Canonical live executor:** `dashboard/server.js`
-- **Agent-specific note:** Use `/api/bankr-positions`, reconciliation history, local state files, and decision-ledger truth. If Bankr is degraded, say that plainly.
