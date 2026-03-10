@@ -11,13 +11,15 @@
 - **Risk topic:** 🛡️ Agent 5 — Risk Guardian (`-1003822518900_7`)
 
 ## Runtime endpoints
-- **Dashboard URL:** TODO
-- **/api/health:** TODO
-- **/api/governance:** TODO
-- **/api/scan-results:** TODO
-- **/api/bankr-positions:** TODO
-- **/api/reconciliation-history:** TODO
-- **/api/decision-ledger:** TODO
+- **Dashboard URL:** https://weatherclaw-backend.onrender.com
+- **Auth:** Basic auth perry:5151 (inject via curl -u)
+- **/api/health:** system health, scan status, Bankr sync status
+- **/api/governance:** recentDecisions, bankrBudget, liveTradingEnabled, executionEnabled
+- **/api/scan-results:** edges, eligible markets, forecast status
+- **/api/bankr-positions:** positions array (authoritative execution truth)
+- **/api/reconciliation-history:** recent reconciliation history
+- **/api/decision-ledger:** local decision ledger
+
 
 ## Local state / files
 - **Local decision ledger file:** TODO
@@ -25,6 +27,6 @@
 - **Local positions/reconciliation files:** TODO
 
 ## Model / provider notes
-- **Model/provider name:** TODO
+- **Model/provider name:** MiniMax M2.5 Highspeed (`minimax/MiniMax-M2.5-highspeed`)
 - **Canonical live executor:** `dashboard/server.js`
 - **Agent-specific note:** Use `/api/bankr-positions`, reconciliation history, local state files, and decision-ledger truth. If Bankr is degraded, say that plainly.
