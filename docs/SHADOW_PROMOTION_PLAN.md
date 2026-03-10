@@ -4,7 +4,7 @@
 Improve prediction quality and system reliability **without introducing regressions**.
 
 ## Current Operating Mode
-- `AUTO_USE_AGENT_SIGNALS=false` (quick-edge remains primary execution source)
+- `CANONICAL_EXECUTOR=dashboard` and `ENFORCE_CANONICAL_PATH=true` (dashboard/server.js remains canonical execution path; quick-edge scanner remains primary)
 - Agent pipeline runs in shadow for validation and comparison
 
 ## Required Commands
@@ -29,7 +29,7 @@ node scripts/shadow-kpi-summary.js --hours=24
 - `shadow-kpi-summary --alert-if-missing`: every 15 minutes
 
 ## Pass/Fail Gates (Promotion Criteria)
-Promote `AUTO_USE_AGENT_SIGNALS=true` only if all pass for 72h:
+Maintain canonical dashboard execution (`CANONICAL_EXECUTOR=dashboard`) and only continue promotion tuning if all pass for 72h:
 
 1. **Reliability**
    - positions load endpoint healthy
@@ -47,8 +47,8 @@ Promote `AUTO_USE_AGENT_SIGNALS=true` only if all pass for 72h:
 
 ## Rollback Rule
 If reliability worsens at any point:
-- keep/restore `AUTO_USE_AGENT_SIGNALS=false`
-- continue quick-edge primary
+- keep/restore `CANONICAL_EXECUTOR=dashboard` and `ENFORCE_CANONICAL_PATH=true`
+- continue dashboard/server.js canonical execution with quick-edge primary scanner
 - fix issue, re-run shadow validation window
 
 ## Monitoring Data Files
@@ -64,5 +64,5 @@ If reliability worsens at any point:
 1. `bash scripts/verify-stability.sh` passes
 2. Recent light + full shadow samples are healthy (`state/shadow-compare.jsonl`)
 3. KPI watchdog status is `ok` (`state/shadow-kpi-summary.json`)
-4. Dashboard `/api/health` + `/api/agent-health` are healthy
+4. Dashboard `/api/health` + `/api/governance` are healthy and report canonical dashboard execution lock
 5. Auto-trading controls confirmed active ($2 size, cooldown, max entry price)

@@ -20,7 +20,7 @@ async function run(input = {}, ctx = {}) {
   assertObject(input, 'forecast-agent input');
 
   const root = ctx.root || path.join(__dirname, '..', '..');
-  const quickEdge = path.join(root, 'quick-edge.js');
+  const quickEdge = path.join(root, 'dashboard', 'quick-edge.js');
   const mode = input.mode || 'research';
 
   const args = [quickEdge, '--json', '--all', `--mode=${mode}`];
