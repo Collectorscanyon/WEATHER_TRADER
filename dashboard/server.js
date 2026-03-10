@@ -72,6 +72,9 @@ let bankrPositionsState = loadJson(BANKR_POSITIONS_STATE_FILE, {
   status: 'idle',
   terminal: false,
   reliable: false,
+  authoritative: false,
+  failureClass: null,
+  statusDetail: null,
   error: null,
   warning: null,
   source: null,
@@ -1088,6 +1091,11 @@ function buildBankrPositionsPayload({ positions, state = bankrPositionsState, ca
     reliable: state.reliable != null ? !!state.reliable : !!cache?.reliable,
     status: effectiveStatus,
     terminal: state.terminal != null ? !!state.terminal : isTerminalBankrStatus(effectiveStatus),
+    authoritative: state.authoritative != null
+      ? !!state.authoritative
+      : (((state.reliable != null ? !!state.reliable : !!cache?.reliable) && (effectiveStatus === 'completed' || effectiveStatus === 'completed_empty'))),
+    failureClass: state.failureClass || null,
+    statusDetail: state.statusDetail || null,
     error: state.error || fallbackError || null,
     warning: state.warning || null,
     source: state.source || (ids.length ? 'bankr-cache' : null),
@@ -1416,7 +1424,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
 
 async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
   const apiKey = getBankrApiKey();
-  if (!apiKey) return { success: false, error: 'Invalid/missing Bankr API key in environment', status: 'terminal_error', terminal: true };
+  if (!apiKey) return { success: false, error: 'Invalid/missing Bankr API key in environment', status: 'terminal_error', terminal: true, authoritative: false, failureClass: 'config_invalid', statusDetail: 'bankr_api_key_missing_or_invalid' };
 
   const scope = String(opts.scope || 'ops').toLowerCase();
   const baseUrlRaw = process.env.BANKRBOT_API_URL || 'https://api.bankr.bot';
@@ -1435,7 +1443,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
       const remaining = bankrPromptBudgetRemaining();
       const msg = `Bankr prompt budget blocked for scope=${scope} (remaining=${remaining}, reserve=${BANKR_PROMPT_RESERVE_FOR_TRADES}).`;
       progressCb({ phase: 'budget-blocked', attempt, message: msg });
-      return { success: false, error: msg, status: 'terminal_error', terminal: true, pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: msg };
+      return { success: false, error: msg, status: 'terminal_error', terminal: true, authoritative: false, failureClass: 'budget_blocked', statusDetail: 'prompt_budget_guard_blocked', pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: msg };
     }
 
     const submitAt = new Date().toISOString();
@@ -1448,7 +1456,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
       });
       if (!submit.data?.success || !submit.data?.jobId) {
         addRationale(`[Bankr] Submit failed (attempt ${attempt}): no jobId in response`);
-        if (attempt === attempts) return { success: false, error: 'Bankr verification submit failed', status: 'failed', terminal: true, pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: `submit failed after ${attempt} attempt(s)` };
+        if (attempt === attempts) return { success: false, error: 'Bankr verification submit failed', status: 'failed', terminal: true, authoritative: false, failureClass: 'submit_failed', statusDetail: 'submit_response_missing_job_id', pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: `submit failed after ${attempt} attempt(s)` };
       } else {
         const jobId = submit.data.jobId;
         lastJobId = jobId;
@@ -1477,22 +1485,22 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
           progressCb({ phase: 'status', status: rawStatus, normalizedStatus, jobId, attempt, pollAttempt: i + 1, maxPolls, message: `Verification poll ${i + 1}/${maxPolls}: ${rawStatus}${safeMsg ? ' — ' + safeMsg : ''}` });
           if (rawStatus === 'completed') {
             const summary = `completed after ${totalPollAttempts} poll attempt(s), attempt ${attempt}/${attempts}`;
-            return { success: true, response: String(poll.data?.response || ''), jobId, status: 'completed', terminal: true, pollAttempts: totalPollAttempts, lastAttemptAt: pollAt, verificationSummary: summary };
+            return { success: true, response: String(poll.data?.response || ''), jobId, status: 'completed', terminal: true, authoritative: true, failureClass: null, statusDetail: 'job_completed', pollAttempts: totalPollAttempts, lastAttemptAt: pollAt, verificationSummary: summary };
           }
           if (rawStatus === 'failed' || rawStatus === 'cancelled') {
             const summary = `failed at poll ${i + 1}/${maxPolls}, attempt ${attempt}/${attempts}: ${poll.data?.error || rawStatus}`;
             addRationale(`[Bankr] Job ${jobId} terminal failure: ${summary}`);
-            return { success: false, error: poll.data?.error || rawStatus, jobId, status: 'failed', terminal: true, pollAttempts: totalPollAttempts, lastAttemptAt: pollAt, verificationSummary: summary };
+            return { success: false, error: poll.data?.error || rawStatus, jobId, status: 'failed', terminal: true, authoritative: false, failureClass: 'submit_failed', statusDetail: `job_terminal_${String(rawStatus || 'failed').toLowerCase()}`, pollAttempts: totalPollAttempts, lastAttemptAt: pollAt, verificationSummary: summary };
           }
         }
         // Exhausted polls for this attempt
         const timeoutSummary = `Verification poll timeout after ${totalPollAttempts} poll attempt(s), attempt ${attempt}/${attempts}`;
         addRationale(`[Bankr] Poll timeout for jobId=${jobId}: ${timeoutSummary}`);
-        if (attempt === attempts) return { success: false, error: `Verification poll timeout after ${attempts} attempts`, jobId, status: 'timeout', terminal: true, pollAttempts: totalPollAttempts, lastAttemptAt, verificationSummary: timeoutSummary };
+        if (attempt === attempts) return { success: false, error: `Verification poll timeout after ${attempts} attempts`, jobId, status: 'timeout', terminal: true, authoritative: false, failureClass: 'poll_timeout', statusDetail: 'job_poll_timeout', pollAttempts: totalPollAttempts, lastAttemptAt, verificationSummary: timeoutSummary };
       }
     } catch (e) {
       addRationale(`[Bankr] Prompt attempt ${attempt} error: ${e.message}`);
-      if (attempt === attempts) return { success: false, error: e.message, status: 'failed', terminal: true, pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: `error after ${attempt} attempt(s): ${e.message}` };
+      if (attempt === attempts) return { success: false, error: e.message, status: 'failed', terminal: true, authoritative: false, failureClass: 'submit_failed', statusDetail: 'request_error', pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: `error after ${attempt} attempt(s): ${e.message}` };
     }
 
     const waitMs = backoffBaseMs * Math.pow(2, attempt - 1);
@@ -1500,7 +1508,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
     await new Promise(r => setTimeout(r, waitMs));
   }
 
-  return { success: false, error: 'Verification failed after retries', status: 'failed', terminal: true, pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: `failed after ${attempts} attempt(s)` };
+  return { success: false, error: 'Verification failed after retries', status: 'failed', terminal: true, authoritative: false, failureClass: 'submit_failed', statusDetail: 'retries_exhausted', pollAttempts: totalPollAttempts, lastAttemptAt, jobId: lastJobId, verificationSummary: `failed after ${attempts} attempt(s)` };
 }
 
 async function verifyPositionClosedWithBankr(position, progressCb = () => {}) {
@@ -1668,6 +1676,9 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       status: 'pending',
       terminal: false,
       reliable: false,
+      authoritative: false,
+      failureClass: null,
+      statusDetail: 'sync_started',
       error: null,
       warning: null,
       jobId: null,
@@ -1693,7 +1704,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
         saveBankrOpenCache();
         addRationale(`Bankr positions loaded via direct API: ${direct.ids.length} open.`);
         const status = direct.ids.length === 0 ? 'completed_empty' : 'completed';
-        bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: true, error: null, warning: null, source: direct.source || 'direct-api', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: `direct API: ${direct.ids.length} position(s)` };
+        bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: true, authoritative: true, failureClass: null, statusDetail: 'direct_api_success', error: null, warning: null, source: direct.source || 'direct-api', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: `direct API: ${direct.ids.length} position(s)` };
         saveBankrPositionsState();
         return { success: true, ids: direct.ids, reliable: true, source: direct.source || 'direct-api', richPositions: direct.positions || null };
       }
@@ -1735,29 +1746,31 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     if (!result.success) {
       // Distinguish timeout from generic failure
       const isTimeout = result.status === 'timeout' || (result.error || '').toLowerCase().includes('timeout');
+      const failureClass = result.failureClass || (isTimeout ? 'poll_timeout' : 'submit_failed');
+      const statusDetail = result.statusDetail || (isTimeout ? 'prompt_poll_timeout' : 'prompt_failed');
       if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
         addRationale(`Bankr prompt ${isTimeout ? 'timed out' : 'failed'}, using stale cache (${bankrOpenCache.ids.length} positions).`);
-        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, error: result.error, source: 'stale-cache', warning: isTimeout ? `Bankr timeout — serving stale cache` : `Bankr failed — serving stale cache` };
+        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail, error: result.error, source: 'stale-cache', warning: isTimeout ? `Bankr timeout — serving stale cache` : `Bankr failed — serving stale cache` };
         saveBankrPositionsState();
-        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: result.error, richPositions: bankrOpenCache.richPositions || null };
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail, source: 'stale-cache', warning: result.error, richPositions: bankrOpenCache.richPositions || null };
       }
       const failStatus = isTimeout ? 'timeout' : 'failed';
-      bankrPositionsState = { ...bankrPositionsState, status: failStatus, terminal: true, reliable: false, error: result.error, warning: null, source: null };
+      bankrPositionsState = { ...bankrPositionsState, status: failStatus, terminal: true, reliable: false, authoritative: false, failureClass, statusDetail, error: result.error, warning: null, source: null };
       saveBankrPositionsState();
-      return { success: false, error: result.error, status: failStatus };
+      return { success: false, error: result.error, status: failStatus, authoritative: false, failureClass, statusDetail };
     }
 
     const parsed = extractMarketIds(result.response || '');
     const usable = parsed.reliable || (parsed.ids || []).length > 0;
     if (!usable) {
       if (Array.isArray(bankrOpenCache?.ids)) {
-        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, warning: 'Unreliable Bankr response format', source: 'stale-cache' };
+        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail: 'parse_failed', warning: 'Unreliable Bankr response format', source: 'stale-cache' };
         saveBankrPositionsState();
-        return { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache', warning: 'Unreliable Bankr response format', richPositions: bankrOpenCache.richPositions || null };
+        return { success: true, ids: bankrOpenCache.ids, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail: 'parse_failed', source: 'stale-cache', warning: 'Unreliable Bankr response format', richPositions: bankrOpenCache.richPositions || null };
       }
-      bankrPositionsState = { ...bankrPositionsState, status: 'failed', terminal: true, reliable: false, error: 'Bankr response format unreliable' };
+      bankrPositionsState = { ...bankrPositionsState, status: 'failed', terminal: true, reliable: false, authoritative: false, failureClass: 'parse_failed', statusDetail: 'parse_failed', error: 'Bankr response format unreliable' };
       saveBankrPositionsState();
-      return { success: false, error: 'Bankr response format unreliable' };
+      return { success: false, error: 'Bankr response format unreliable', authoritative: false, failureClass: 'parse_failed', statusDetail: 'parse_failed' };
     }
 
     const fetchedAt = new Date().toISOString();
@@ -1772,7 +1785,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open. Raw: ${rawSnippet}`);
 
     const status = parsed.ids.length === 0 ? 'completed_empty' : 'completed';
-    bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: !!parsed.reliable, error: null, warning: null, source: 'bankr', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: result.verificationSummary || `prompt: ${parsed.ids.length} position(s)` };
+    bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: !!parsed.reliable, authoritative: true, failureClass: null, statusDetail: 'prompt_success', error: null, warning: null, source: 'bankr', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: result.verificationSummary || `prompt: ${parsed.ids.length} position(s)` };
     saveBankrPositionsState();
 
     return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
@@ -2310,17 +2323,17 @@ async function emitBankrPositions(ws, opts = {}) {
     const timeoutAt = new Date().toISOString();
     if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
       addRationale(`Bankr load timed out — serving ${bankrOpenCache.ids.length} cached positions.`);
-      synced = { success: true, ids: bankrOpenCache.ids, reliable: false, source: 'stale-cache-timeout', richPositions: bankrOpenCache.richPositions || null, warning: timeoutErr.message };
-      bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, error: timeoutErr.message, warning: 'Bankr timed out — stale cache used', source: 'stale-cache-timeout', lastAttemptAt: timeoutAt };
+      synced = { success: true, ids: bankrOpenCache.ids, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail: 'transport_timeout', source: 'stale-cache-timeout', richPositions: bankrOpenCache.richPositions || null, warning: timeoutErr.message };
+      bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail: 'transport_timeout', error: timeoutErr.message, warning: 'Bankr timed out — stale cache used', source: 'stale-cache-timeout', lastAttemptAt: timeoutAt };
       saveBankrPositionsState();
     } else {
       bankrPositionsError = timeoutErr.message;
-      bankrPositionsState = { ...bankrPositionsState, status: 'timeout', terminal: true, reliable: false, error: timeoutErr.message, warning: null, source: null, lastAttemptAt: timeoutAt };
+      bankrPositionsState = { ...bankrPositionsState, status: 'timeout', terminal: true, reliable: false, authoritative: false, failureClass: 'transport_timeout', statusDetail: 'transport_timeout', error: timeoutErr.message, warning: null, source: null, lastAttemptAt: timeoutAt };
       saveBankrPositionsState();
       const payload = buildBankrPositionsPayload({ positions: [] });
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'bankr_positions', data: payload }));
-        ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: timeoutErr.message, status: 'timeout' } }));
+        ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: timeoutErr.message, status: 'timeout', authoritative: false, failureClass: 'transport_timeout', statusDetail: 'transport_timeout' } }));
       }
       return;
     }
@@ -2330,12 +2343,14 @@ async function emitBankrPositions(ws, opts = {}) {
     const failureError = synced.error || 'Failed to load positions from Bankr';
     bankrPositionsError = failureError;
     const failStatus = synced.status || 'failed';
-    bankrPositionsState = { ...bankrPositionsState, status: failStatus, terminal: true, reliable: false, error: failureError, warning: null, source: null, lastAttemptAt: bankrPositionsState.lastAttemptAt || new Date().toISOString() };
+    const failureClass = synced.failureClass || 'submit_failed';
+    const statusDetail = synced.statusDetail || 'sync_failed';
+    bankrPositionsState = { ...bankrPositionsState, status: failStatus, terminal: true, reliable: false, authoritative: false, failureClass, statusDetail, error: failureError, warning: null, source: null, lastAttemptAt: bankrPositionsState.lastAttemptAt || new Date().toISOString() };
     saveBankrPositionsState();
     const payload = buildBankrPositionsPayload({ positions: [] });
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'bankr_positions', data: payload }));
-      ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: failureError, status: failStatus } }));
+      ws.send(JSON.stringify({ type: 'command_result', data: { success: false, scope: 'load_bankr_positions', error: failureError, status: failStatus, authoritative: false, failureClass, statusDetail } }));
     }
     return;
   }
@@ -2378,11 +2393,19 @@ async function emitBankrPositions(ws, opts = {}) {
   if (isReliable && bankrPositionsState.lastSuccessAt == null) {
     bankrPositionsState.lastSuccessAt = bankrOpenCache?.fetchedAt || new Date().toISOString();
   }
+  const resolvedAuthoritative = !!(synced.authoritative ?? (isReliable && resolvedStatus !== 'stale_cache'));
+  const resolvedFailureClass = resolvedStatus === 'stale_cache'
+    ? (synced.failureClass || bankrPositionsState.failureClass || 'stale_cache_served')
+    : (synced.failureClass || null);
+  const resolvedStatusDetail = synced.statusDetail || (resolvedStatus === 'stale_cache' ? (bankrPositionsState.statusDetail || 'stale_cache') : null);
   bankrPositionsState = {
     ...bankrPositionsState,
     status: resolvedStatus,
     terminal: true,
     reliable: isReliable,
+    authoritative: resolvedAuthoritative,
+    failureClass: resolvedFailureClass,
+    statusDetail: resolvedStatusDetail,
     error: bankrPositionsError,
     warning: synced.warning || null,
     source: synced.source || 'bankr',
@@ -2394,7 +2417,7 @@ async function emitBankrPositions(ws, opts = {}) {
 
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'bankr_positions', data: wsPayload }));
-    ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length, source: synced.source || 'bankr', reliable: isReliable, error: bankrPositionsError, status: resolvedStatus } }));
+    ws.send(JSON.stringify({ type: 'command_result', data: { success: true, scope: 'load_bankr_positions', count: positions.length, source: synced.source || 'bankr', reliable: isReliable, authoritative: resolvedAuthoritative, error: bankrPositionsError, status: resolvedStatus, failureClass: bankrPositionsState.failureClass || null, statusDetail: bankrPositionsState.statusDetail || null } }));
   }
 }
 

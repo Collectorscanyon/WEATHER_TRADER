@@ -45,6 +45,7 @@ test('bankr payload normalizes timeout and stale cache as terminal degraded stat
       status: 'timeout',
       terminal: true,
       reliable: false,
+      failureClass: 'transport_timeout',
       error: 'Verification poll timeout after 1 attempts',
       warning: null,
       source: null,
@@ -63,6 +64,7 @@ test('bankr payload normalizes timeout and stale cache as terminal degraded stat
   assert.equal(timeoutPayload.status, 'timeout');
   assert.equal(timeoutPayload.terminal, true);
   assert.equal(timeoutPayload.reliable, false);
+  assert.equal(timeoutPayload.failureClass, 'transport_timeout');
   assert.match(timeoutPayload.error, /timeout/i);
 
   __test.setBankrTestState(
