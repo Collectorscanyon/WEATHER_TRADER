@@ -1470,6 +1470,13 @@ async function scan() {
       timestamp: new Date().toISOString(),
       sources: forecast.sources?.map(s => s.name).join(', ') || 'Open-Meteo',
       sourceCount: forecast.sources?.length || 1,
+      ensembleWeights: Object.fromEntries((forecast.rawSources || []).map(s => [s.name, Number((s.weight || 0).toFixed(3))])),
+      ensembleSourcesDetailed: (forecast.rawSources || []).map(s => ({
+        name: s.name,
+        temp: Number(s.forecast?.avgTemp ?? 0),
+        confidence: Number(s.confidence ?? 0),
+        normalizedWeight: Number((((s.weight || 0) / Math.max(0.0001, (forecast.rawSources || []).reduce((sum, src) => sum + (src.weight || 0), 0))).toFixed(3)))
+      })),
       mlCalibrated: forecast.mlCalibrated || false,
       modelSpread: forecast.modelSpread || '0.0',
       spreadPercent: Math.round(spread * 10000) / 100,

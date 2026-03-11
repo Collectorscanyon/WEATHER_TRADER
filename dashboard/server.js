@@ -24,6 +24,11 @@ const MARKET_WATCH_FILE = path.join(STATE_DIR, 'market-watch.json');
 const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const RECON_FILE = path.join(STATE_DIR, 'reconciliation.json');
 const SOURCE_RELIABILITY_FILE = path.join(STATE_DIR, 'source-reliability.json');
+const ML_MODEL_FILE = path.join(STATE_DIR, 'ml-forecaster.json');
+const ROOT_ML_MODEL_FILE = path.join(ROOT, 'ml-forecaster.json');
+const ROOT_CALIBRATION_FILE = path.join(ROOT, 'confidence-calibration.json');
+const ROOT_SOURCE_RELIABILITY_FILE = path.join(ROOT, 'source-reliability.json');
+const ROOT_TRAINING_DATA_FILE = path.join(ROOT, 'training-data.json');
 const BANKR_OPEN_CACHE_FILE = path.join(STATE_DIR, 'bankr-open-cache.json');
 const BANKR_POSITIONS_STATE_FILE = path.join(STATE_DIR, 'bankr-positions-state.json');
 const DECISION_LEDGER_FILE = path.join(STATE_DIR, 'decision-ledger.json');
@@ -63,9 +68,9 @@ let edgeHistory = loadJson(EDGE_HISTORY_FILE, []);
 let rationaleLogs = [];
 let cityTicker = [];
 let marketWatch = loadJson(MARKET_WATCH_FILE, { seenMarketIds: [], firstSeenAt: {}, lastAlertAt: null });
-let calibrationState = loadJson(CALIBRATION_FILE, { byCity: {}, byBucket: {}, totalClosed: 0, updatedAt: null });
+let calibrationState = loadJsonWithFallback(CALIBRATION_FILE, ROOT_CALIBRATION_FILE, { byCity: {}, byBucket: {}, totalClosed: 0, updatedAt: null }, validCalibrationState);
 let reconciliationState = loadJson(RECON_FILE, { lastRunAt: null, openLocal: [], openBankr: [], mismatches: {}, notes: [] });
-let sourceReliability = loadJson(SOURCE_RELIABILITY_FILE, { sources: {}, updatedAt: null });
+let sourceReliability = loadJsonWithFallback(SOURCE_RELIABILITY_FILE, ROOT_SOURCE_RELIABILITY_FILE, { sources: {}, updatedAt: null }, validSourceReliability);
 let bankrOpenCache = loadJson(BANKR_OPEN_CACHE_FILE, { ids: [], fetchedAt: null, reliable: false, raw: '' });
 let bankrPositionsError = null;
 let bankrPositionsState = loadJson(BANKR_POSITIONS_STATE_FILE, {
@@ -83,7 +88,9 @@ let bankrPositionsState = loadJson(BANKR_POSITIONS_STATE_FILE, {
   lastSuccessAt: null,
   pollAttempts: 0,
   verificationSummary: null,
-  fetchedAt: null
+  fetchedAt: null,
+  parseDiagnostics: null,
+  budgetBlocked: false
 });
 let decisionLedger = loadJson(DECISION_LEDGER_FILE, { version: 1, lastUpdated: null, decisions: {} });
 let bankrBudget = loadJson(BANKR_BUDGET_FILE, { dayKey: null, promptCalls: 0, directCalls: 0, tradeCalls: 0, lastUpdated: null });
@@ -120,13 +127,23 @@ function loadJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-// Load ML model data at startup
-let mlModel = loadJson(path.join(STATE_DIR, 'ml-forecaster.json'), { trainedWeights: { cityBiases: {} }, modelVersion: '1.0.0' });
-// Try state dir first, then fall back to root (dashboard folder)
-let trainingData = loadJson(path.join(STATE_DIR, 'training-data.json'), null);
-if (!trainingData || !trainingData.records) {
-  trainingData = loadJson(path.join(ROOT, 'training-data.json'), { records: [] });
+function loadJsonWithFallback(primaryFile, fallbackFile, fallbackValue, validator = () => true) {
+  const primary = loadJson(primaryFile, null);
+  if (primary && validator(primary)) return primary;
+  const secondary = loadJson(fallbackFile, null);
+  if (secondary && validator(secondary)) return secondary;
+  return fallbackValue;
 }
+
+function validMlModel(v) { return !!(v && typeof v === 'object' && v.trainedWeights && typeof v.trainedWeights === 'object'); }
+function validCalibrationState(v) { return !!(v && typeof v === 'object' && typeof v.byCity === 'object'); }
+function validSourceReliability(v) { return !!(v && typeof v === 'object' && typeof v.sources === 'object'); }
+function validTrainingData(v) { return !!(v && typeof v === 'object' && Array.isArray(v.records)); }
+
+// Load ML model data at startup
+let mlModel = loadJsonWithFallback(ML_MODEL_FILE, ROOT_ML_MODEL_FILE, { trainedWeights: { cityBiases: {} }, modelVersion: '1.0.0' }, validMlModel);
+// Try state dir first, then fall back to root (dashboard folder)
+let trainingData = loadJsonWithFallback(path.join(STATE_DIR, 'training-data.json'), ROOT_TRAINING_DATA_FILE, { records: [] }, validTrainingData);
 console.log(`ML Model loaded: ${Object.keys(mlModel.trainedWeights?.cityBiases || {}).length} cities`);
 console.log(`Training data: ${trainingData.records?.length || 0} records`);
 
@@ -373,6 +390,9 @@ function updateSourceReliabilityFromEdges(edges = []) {
 }
 
 function getCalibrationDiagnostics() {
+  const hasCalibrationFile = fs.existsSync(CALIBRATION_FILE) || fs.existsSync(ROOT_CALIBRATION_FILE);
+  const hasMlModelFile = fs.existsSync(ML_MODEL_FILE) || fs.existsSync(ROOT_ML_MODEL_FILE);
+  const hasSourceReliabilityFile = fs.existsSync(SOURCE_RELIABILITY_FILE) || fs.existsSync(ROOT_SOURCE_RELIABILITY_FILE);
   const calCities = calibrationState.byCity || {};
   const trainedCities = mlModel?.trainedWeights?.cityBiases || {};
   const trainedSources = mlModel?.trainedWeights?.sourceAccuracy || {};
@@ -457,6 +477,11 @@ function getCalibrationDiagnostics() {
       activeCities: cityRows.length,
       totalSamples
     },
+    hasCalibrationFile,
+    hasMlModelFile,
+    hasSourceReliabilityFile,
+    calibrationRows: cityRows.length,
+    sourceRows: sourceRows.length,
     perCity: cityRows,
     sourceReliability: sourceRows,
     impactSeries: edgeHistory.slice(-120).map(p => ({
@@ -1036,7 +1061,21 @@ const server = http.createServer((req, res) => {
     return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(buildBankrPositionsPayload()));
   }
   if (pathname === '/api/health') {
-    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, wsClients: wss.clients?.size || 0, scanInFlight, bankrSyncInFlight: !!bankrSyncInFlight, lastScanAt: lastScan?.timestamp || null, bankrFetchedAt: bankrOpenCache?.fetchedAt || null }));
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      ok: true,
+      wsClients: wss.clients?.size || 0,
+      scanInFlight,
+      bankrSyncInFlight: !!bankrSyncInFlight,
+      lastScanAt: lastScan?.timestamp || null,
+      bankrFetchedAt: bankrOpenCache?.fetchedAt || null,
+      bankrPositionsStatus: bankrPositionsState?.status || null,
+      bankrBudgetBlocked: !!bankrPositionsState?.budgetBlocked,
+      calibrationFiles: {
+        hasCalibrationFile: fs.existsSync(CALIBRATION_FILE) || fs.existsSync(ROOT_CALIBRATION_FILE),
+        hasMlModelFile: fs.existsSync(ML_MODEL_FILE) || fs.existsSync(ROOT_ML_MODEL_FILE),
+        hasSourceReliabilityFile: fs.existsSync(SOURCE_RELIABILITY_FILE) || fs.existsSync(ROOT_SOURCE_RELIABILITY_FILE)
+      }
+    }));
   }
 
   // Governance status endpoint
@@ -1082,11 +1121,17 @@ function buildBankrPositionsPayload({ positions, state = bankrPositionsState, ca
       ? richPositions.map(p => ({ ...p, status: p.status || 'open', source: p.source || state.source || 'bankr-cache' }))
       : ids.map(id => ({ marketId: String(id), marketTitle: `Open Position ${id}`, status: 'open', source: state.source || 'bankr-cache' })));
   const derivedStatus = state.status || ((state.fetchedAt || cache?.fetchedAt) ? 'completed' : 'idle');
-  const effectiveStatus = (derivedStatus === 'completed' && normalizedPositions.length === 0)
+  const parseDiagnostics = state.parseDiagnostics || null;
+  const parserRejectedIds = Number(parseDiagnostics?.rejectedIdsCount || 0);
+  const parserExtractedIds = Number(parseDiagnostics?.idsExtractedCount || 0);
+  const hasRawResponse = !!(parseDiagnostics?.rawResponsePreview && String(parseDiagnostics.rawResponsePreview).trim());
+  const shouldAvoidFalseEmpty = parserRejectedIds > 0 && parserExtractedIds === 0 && hasRawResponse;
+  const effectiveStatus = (derivedStatus === 'completed' && normalizedPositions.length === 0 && !shouldAvoidFalseEmpty)
     ? 'completed_empty'
     : derivedStatus;
   return {
     positions: normalizedPositions,
+    count: normalizedPositions.length,
     fetchedAt: state.fetchedAt || cache?.fetchedAt || null,
     reliable: state.reliable != null ? !!state.reliable : !!cache?.reliable,
     status: effectiveStatus,
@@ -1103,7 +1148,11 @@ function buildBankrPositionsPayload({ positions, state = bankrPositionsState, ca
     lastAttemptAt: state.lastAttemptAt || null,
     lastSuccessAt: state.lastSuccessAt || null,
     pollAttempts: state.pollAttempts || 0,
-    verificationSummary: state.verificationSummary || null
+    verificationSummary: state.verificationSummary || null,
+    parseDiagnostics,
+    budgetBlocked: !!state.budgetBlocked,
+    staleCacheServed: effectiveStatus === 'stale_cache',
+    cacheAgeMs: cache?.fetchedAt ? Math.max(0, Date.now() - new Date(cache.fetchedAt).getTime()) : null
   };
 }
 
@@ -1535,47 +1584,81 @@ async function verifyPositionClosedWithBankr(position, progressCb = () => {}) {
 }
 
 
+function normalizeCandidateMarketId(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^['"`]|['"`]$/g, '')
+    .replace(/^[({\[]+|[)}\],.;:!?]+$/g, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const lower = cleaned.toLowerCase();
+  const junk = new Set(['open', 'none', 'market', 'yes', 'no', 'id', 'position', 'positions', 'null', 'undefined']);
+  if (junk.has(lower)) return null;
+
+  if (/^\d{4,24}$/.test(cleaned)) return cleaned;
+  if (/^0x[a-f0-9]{16,}$/i.test(cleaned)) return cleaned;
+  if (/^[a-f0-9]{24,}$/i.test(cleaned) && /\d/.test(cleaned)) return cleaned;
+
+  if (/^[a-z0-9]+(?:[-_:][a-z0-9]+)+$/i.test(cleaned)) {
+    const hasDigit = /\d/.test(cleaned);
+    const hasMeaningfulSeparator = /[-_:]/.test(cleaned) && cleaned.length >= 7;
+    if (hasDigit || hasMeaningfulSeparator) return cleaned;
+  }
+
+  return null;
+}
+
 function extractMarketIds(text = '') {
   const t = String(text || '');
-  const ids = new Set();
+  const acceptedIds = new Set();
+  const rejectedIds = [];
   let reliable = false;
 
-  // Preferred JSON format: {"open_market_ids":["123", "456"]}
+  const consider = (candidate) => {
+    const normalized = normalizeCandidateMarketId(candidate);
+    if (normalized) {
+      acceptedIds.add(normalized);
+      return true;
+    }
+    if (String(candidate || '').trim()) rejectedIds.push(String(candidate).trim());
+    return false;
+  };
+
   const jsonMatch = t.match(/\{[\s\S]*\}/);
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[0]);
       const arr = parsed?.open_market_ids;
       if (Array.isArray(arr)) {
-        arr.map(x => String(x)).forEach(x => {
-          if (/^\d{5,12}$/.test(x)) ids.add(x);
-        });
+        arr.forEach(consider);
         reliable = true;
       }
     } catch {}
   }
 
   const block = t.match(/OPEN_MARKET_IDS\s*:\s*([^\n\r]+)/i);
-
   if (block?.[1]) {
     const v = block[1].trim();
     reliable = true;
     if (!/^none$/i.test(v)) {
-      (v.match(/\d{5,12}/g) || []).forEach(x => ids.add(String(x)));
+      v.split(/[\s,|]+/g).forEach(consider);
     }
   }
 
-
-  (t.match(/OPEN\s*:\s*(\d{5,12})/gi) || []).forEach(m => {
-    const n = m.match(/(\d{5,12})/);
-    if (n) ids.add(String(n[1]));
-    reliable = true;
+  (t.match(/OPEN\s*:\s*([a-z0-9:_\-]{3,})/gi) || []).forEach(m => {
+    const n = m.match(/OPEN\s*:\s*([a-z0-9:_\-]{3,})/i);
+    if (n?.[1]) {
+      consider(n[1]);
+      reliable = true;
+    }
   });
 
-  (t.match(/market\s*id\s*[:#-]?\s*(\d{5,12})/gi) || []).forEach(m => {
-    const n = m.match(/(\d{5,12})/);
-    if (n) {
-      ids.add(String(n[1]));
+  (t.match(/market\s*id\s*[:#-]?\s*([a-z0-9:_\-]{3,})/gi) || []).forEach(m => {
+    const n = m.match(/([a-z0-9:_\-]{3,})/i);
+    if (n?.[1]) {
+      consider(n[1]);
       reliable = true;
     }
   });
@@ -1584,11 +1667,16 @@ function extractMarketIds(text = '') {
     reliable = true;
   }
 
-  if (!reliable && ids.size > 0) {
-    reliable = true;
-  }
+  if (!reliable && acceptedIds.size > 0) reliable = true;
 
-  return { ids: Array.from(ids), reliable };
+  return {
+    ids: Array.from(acceptedIds),
+    reliable,
+    rejectedIds,
+    rejectedIdsCount: rejectedIds.length,
+    idsExtractedCount: acceptedIds.size,
+    rawResponsePreview: t.slice(0, 280).replace(/[\n\r]+/g, ' ')
+  };
 }
 
 // ── Fast-path: try Bankr direct portfolio/positions API ──
@@ -1618,17 +1706,17 @@ async function getBankrDirectPositions(progressCb = () => {}) {
       else if (Array.isArray(data.open_positions)) positions = data.open_positions;
       else if (Array.isArray(data.data)) positions = data.data;
       else if (data.open_market_ids && Array.isArray(data.open_market_ids)) {
-        return { ids: data.open_market_ids.map(String), reliable: true, positions: null, source: 'direct-api' };
+        return { ids: data.open_market_ids.map(normalizeCandidateMarketId).filter(Boolean), reliable: true, positions: null, source: 'direct-api' };
       }
 
       if (positions !== null) {
         // Extract market IDs from position objects
         const ids = positions
-          .map(p => String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''))
-          .filter(id => /^\d{4,}$/.test(id));
+          .map(p => normalizeCandidateMarketId(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''))
+          .filter(Boolean);
         // Also store rich position data if available
         const richPositions = positions.map(p => ({
-          marketId: String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''),
+          marketId: normalizeCandidateMarketId(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || '') || String(p.marketId || p.market_id || p.conditionId || p.condition_id || p.id || ''),
           marketTitle: p.marketTitle || p.title || p.market || p.question || `Position ${p.marketId || p.market_id || p.id || ''}`,
           side: p.side || p.outcome || p.action || p.direction || 'UNKNOWN',
           action: p.action || p.side || p.outcome || p.direction || 'UNKNOWN',
@@ -1684,6 +1772,8 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       jobId: null,
       pollAttempts: 0,
       verificationSummary: null,
+      parseDiagnostics: null,
+      budgetBlocked: false,
       lastAttemptAt: attemptAt
     };
     saveBankrPositionsState();
@@ -1704,7 +1794,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
         saveBankrOpenCache();
         addRationale(`Bankr positions loaded via direct API: ${direct.ids.length} open.`);
         const status = direct.ids.length === 0 ? 'completed_empty' : 'completed';
-        bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: true, authoritative: true, failureClass: null, statusDetail: 'direct_api_success', error: null, warning: null, source: direct.source || 'direct-api', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: `direct API: ${direct.ids.length} position(s)` };
+        bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: true, authoritative: true, failureClass: null, statusDetail: 'direct_api_success', error: null, warning: null, source: direct.source || 'direct-api', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: `direct API: ${direct.ids.length} position(s)`, parseDiagnostics: { rawResponsePreview: 'direct-api', idsExtractedCount: direct.ids.length, rejectedIdsCount: 0 }, budgetBlocked: false };
         saveBankrPositionsState();
         return { success: true, ids: direct.ids, reliable: true, source: direct.source || 'direct-api', richPositions: direct.positions || null };
       }
@@ -1742,6 +1832,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     if (result.pollAttempts != null) bankrPositionsState.pollAttempts = result.pollAttempts;
     if (result.lastAttemptAt) bankrPositionsState.lastAttemptAt = result.lastAttemptAt;
     if (result.verificationSummary) bankrPositionsState.verificationSummary = result.verificationSummary;
+    if (result.failureClass === 'budget_blocked') bankrPositionsState.budgetBlocked = true;
 
     if (!result.success) {
       // Distinguish timeout from generic failure
@@ -1750,25 +1841,30 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       const statusDetail = result.statusDetail || (isTimeout ? 'prompt_poll_timeout' : 'prompt_failed');
       if (Array.isArray(bankrOpenCache?.ids) && bankrOpenCache.ids.length) {
         addRationale(`Bankr prompt ${isTimeout ? 'timed out' : 'failed'}, using stale cache (${bankrOpenCache.ids.length} positions).`);
-        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail, error: result.error, source: 'stale-cache', warning: isTimeout ? `Bankr timeout — serving stale cache` : `Bankr failed — serving stale cache` };
+        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail, error: result.error, source: 'stale-cache', warning: isTimeout ? `Bankr timeout — serving stale cache` : `Bankr failed — serving stale cache`, budgetBlocked: result.failureClass === 'budget_blocked', parseDiagnostics: bankrPositionsState.parseDiagnostics || null };
         saveBankrPositionsState();
         return { success: true, ids: bankrOpenCache.ids, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail, source: 'stale-cache', warning: result.error, richPositions: bankrOpenCache.richPositions || null };
       }
       const failStatus = isTimeout ? 'timeout' : 'failed';
-      bankrPositionsState = { ...bankrPositionsState, status: failStatus, terminal: true, reliable: false, authoritative: false, failureClass, statusDetail, error: result.error, warning: null, source: null };
+      bankrPositionsState = { ...bankrPositionsState, status: failStatus, terminal: true, reliable: false, authoritative: false, failureClass, statusDetail, error: result.error, warning: null, source: null, budgetBlocked: failureClass === 'budget_blocked' };
       saveBankrPositionsState();
       return { success: false, error: result.error, status: failStatus, authoritative: false, failureClass, statusDetail };
     }
 
     const parsed = extractMarketIds(result.response || '');
+    bankrPositionsState.parseDiagnostics = {
+      rawResponsePreview: parsed.rawResponsePreview,
+      idsExtractedCount: parsed.idsExtractedCount,
+      rejectedIdsCount: parsed.rejectedIdsCount
+    };
     const usable = parsed.reliable || (parsed.ids || []).length > 0;
     if (!usable) {
       if (Array.isArray(bankrOpenCache?.ids)) {
-        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail: 'parse_failed', warning: 'Unreliable Bankr response format', source: 'stale-cache' };
+        bankrPositionsState = { ...bankrPositionsState, status: 'stale_cache', terminal: true, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail: 'parse_failed_rejected_ids', warning: 'Unreliable Bankr response format', source: 'stale-cache' };
         saveBankrPositionsState();
         return { success: true, ids: bankrOpenCache.ids, reliable: false, authoritative: false, failureClass: 'stale_cache_served', statusDetail: 'parse_failed', source: 'stale-cache', warning: 'Unreliable Bankr response format', richPositions: bankrOpenCache.richPositions || null };
       }
-      bankrPositionsState = { ...bankrPositionsState, status: 'failed', terminal: true, reliable: false, authoritative: false, failureClass: 'parse_failed', statusDetail: 'parse_failed', error: 'Bankr response format unreliable' };
+      bankrPositionsState = { ...bankrPositionsState, status: 'failed', terminal: true, reliable: false, authoritative: false, failureClass: 'parse_failed', statusDetail: 'parse_failed_rejected_ids', error: 'Bankr response format unreliable' };
       saveBankrPositionsState();
       return { success: false, error: 'Bankr response format unreliable', authoritative: false, failureClass: 'parse_failed', statusDetail: 'parse_failed' };
     }
@@ -1784,8 +1880,8 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     const rawSnippet = String(result.response || '').slice(0, 300).replace(/[\n\r]+/g, ' ');
     addRationale(`Bankr positions loaded via prompt: ${parsed.ids.length} open. Raw: ${rawSnippet}`);
 
-    const status = parsed.ids.length === 0 ? 'completed_empty' : 'completed';
-    bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: !!parsed.reliable, authoritative: true, failureClass: null, statusDetail: 'prompt_success', error: null, warning: null, source: 'bankr', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: result.verificationSummary || `prompt: ${parsed.ids.length} position(s)` };
+    const status = (parsed.ids.length === 0 && parsed.rejectedIdsCount === 0) ? 'completed_empty' : 'completed';
+    bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: !!parsed.reliable, authoritative: true, failureClass: null, statusDetail: 'prompt_success', error: null, warning: null, source: 'bankr', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: result.verificationSummary || `prompt: ${parsed.ids.length} position(s)`, parseDiagnostics: { rawResponsePreview: parsed.rawResponsePreview, idsExtractedCount: parsed.idsExtractedCount, rejectedIdsCount: parsed.rejectedIdsCount }, budgetBlocked: false };
     saveBankrPositionsState();
 
     return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
@@ -2836,6 +2932,15 @@ module.exports = {
       if (nextCache) bankrOpenCache = nextCache;
       bankrPositionsError = nextError;
     },
-    runStartupDecisionLedgerReconcile: () => reconcileDecisionLedgerOnStartup()
+    runStartupDecisionLedgerReconcile: () => reconcileDecisionLedgerOnStartup(),
+    normalizeCandidateMarketId,
+    getCalibrationDiagnostics,
+    loadJsonWithFallback,
+    setCalibrationArtifactsForTest: (next = {}) => {
+      if (next.mlModel) mlModel = next.mlModel;
+      if (next.calibrationState) calibrationState = next.calibrationState;
+      if (next.sourceReliability) sourceReliability = next.sourceReliability;
+      if (next.trainingData) trainingData = next.trainingData;
+    }
   }
 };

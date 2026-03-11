@@ -72,10 +72,16 @@ function updateBankrHealthBanner(status, data) {
   switch (status) {
     case 'completed':
       text = `✅ Bankr: ${data.count || 0} position(s) loaded (${data.source || 'bankr'})${data.fetchedAt ? ' · ' + new Date(data.fetchedAt).toLocaleTimeString() : ''}`;
+      if (isUntrustedEmptyBankrPayload(data)) {
+        text = '⚠️ Bankr response contained untrusted/rejected IDs; empty result not trusted.';
+      }
       classes += ' border-emerald-500/40 bg-emerald-500/10 text-emerald-200';
       break;
     case 'completed_empty':
       text = `✅ Bankr: Verified — no open positions${data.fetchedAt ? ' · ' + new Date(data.fetchedAt).toLocaleTimeString() : ''}`;
+      if (Number(data?.parseDiagnostics?.rejectedIdsCount || 0) > 0) {
+        text = `⚠️ Bankr parser rejected ${data.parseDiagnostics.rejectedIdsCount} id(s); response not trusted as empty.`;
+      }
       classes += ' border-emerald-500/40 bg-emerald-500/10 text-emerald-200';
       break;
     case 'pending':
@@ -84,6 +90,7 @@ function updateBankrHealthBanner(status, data) {
       break;
     case 'stale_cache':
       text = `⚠️ Bankr degraded — using stale cache${data.warning ? ': ' + data.warning : ''}${data.fetchedAt ? ' · cached at ' + new Date(data.fetchedAt).toLocaleTimeString() : ''}`;
+      if (data?.budgetBlocked) text = `⚠️ Bankr prompt budget blocked — serving stale cache${data.fetchedAt ? ' · cached at ' + new Date(data.fetchedAt).toLocaleTimeString() : ''}`;
       classes += ' border-amber-500/40 bg-amber-500/10 text-amber-200';
       break;
     case 'timeout':
@@ -136,12 +143,23 @@ function initCharts(){
 }
 
 function setText(id,v){const e=document.getElementById(id); if(e)e.textContent=v;}
+function isUntrustedEmptyBankrPayload(payload){
+  return (payload?.status === 'completed')
+    && ((payload?.positions?.length || 0) === 0)
+    && (Number(payload?.parseDiagnostics?.rejectedIdsCount || 0) > 0);
+}
 function getBankrPositionsUiState(payload) {
   const status = payload?.status || 'idle';
   if (status === 'completed' && (payload?.positions?.length || 0) > 0) {
     return { showPositions: true, closeEnabled: true, message: null };
   }
+  if (isUntrustedEmptyBankrPayload(payload)) {
+    return { showPositions: false, closeEnabled: false, message: '<div class="text-amber-300 text-sm">⚠️ Bankr response contained untrusted/rejected IDs; empty result not trusted.</div>' };
+  }
   if (status === 'completed_empty') {
+    if (Number(payload?.parseDiagnostics?.rejectedIdsCount || 0) > 0) {
+      return { showPositions: false, closeEnabled: false, message: `<div class="text-amber-300 text-sm">⚠️ Bankr parser rejected ${payload.parseDiagnostics.rejectedIdsCount} id(s). Empty result not trusted.</div>` };
+    }
     return { showPositions: false, closeEnabled: false, message: '<div class="text-slate-400 text-sm">✅ Verified — no open positions.</div>' };
   }
   if (status === 'pending') {
@@ -374,7 +392,7 @@ function renderOpportunities(rows){
   // Section 1: Actionable Weather Opportunities
   if (actionableEdges.length > 0) {
     html += '<h2 class="text-lg font-bold text-green-400 mb-3">🌡️ Actionable Weather Opportunities</h2>';
-    html += '<div class="grid gap-3 mb-6">' + actionableEdges.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-green-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-actionable="true" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
+    html += '<div class="grid gap-3 mb-6">' + actionableEdges.map((m,i)=>`<article class="cursor-pointer rounded-xl border border-green-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-actionable="true" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}" data-group="actionable" data-idx="${i}">
     <div class="flex items-start justify-between gap-2">
       <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
       <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
@@ -394,7 +412,7 @@ function renderOpportunities(rows){
   // Section 2: Watchlist / Excluded Climate Markets
   if (watchlistEdges.length > 0) {
     html += '<h2 class="text-lg font-bold text-amber-400 mb-3">📋 Watchlist / Excluded Climate Markets</h2>';
-    html += '<div class="grid gap-3">' + watchlistEdges.slice(0,10).map((m,i)=>`<article class="cursor-pointer rounded-xl border border-amber-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}">
+    html += '<div class="grid gap-3">' + watchlistEdges.slice(0,10).map((m,i)=>`<article class="cursor-pointer rounded-xl border border-amber-800 bg-slate-900 hover:bg-slate-800 p-3 space-y-2" data-id="${m.id}" data-market="${(m.market||'').replace(/"/g,'&quot;')}" data-outcome="${(m.direction||'').includes('YES')?'yes':'no'}" data-size="${m.recommendedSize||5}" data-group="watchlist" data-idx="${i}">
     <div class="flex items-start justify-between gap-2">
       <h3 class="text-sm font-semibold leading-5">${m.market||''}</h3>
       <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${m.dateBucket||m.date||'-'}</span>
@@ -427,7 +445,15 @@ function renderOpportunities(rows){
 
   list.innerHTML = html;
 
-  list.querySelectorAll('article[data-id][data-actionable="true"]').forEach(card=>card.onclick=()=>{
+  list.querySelectorAll('article[data-id]').forEach(card=>card.onclick=()=>{
+    const group = card.dataset.group;
+    const idx = Number(card.dataset.idx || -1);
+    const selectedEdge = Number.isInteger(idx) && idx >= 0
+      ? (group === 'watchlist' ? watchlistEdges[idx] : actionableEdges[idx])
+      : null;
+    if (selectedEdge) renderEnsembleWeights(selectedEdge);
+
+    if (card.dataset.actionable !== 'true') return;
     const mktIdEl = document.getElementById('manual-market-id');
     mktIdEl.value=card.dataset.id||'';
     mktIdEl.dataset.autofilled = 'true';
@@ -491,6 +517,7 @@ function updateScanList(scan){
 
   const sortKey = document.getElementById('opp-sort')?.value || 'rank';
   applyOppSort(sortKey);
+  renderEnsembleWeights(actionableEdges[0] || allEdges[0] || null);
 }
 function updateEdges(data){
   const d=(data||[]).slice(-80);
@@ -522,22 +549,43 @@ function updateCalibration(diag){
   sourceChart.update();
 }
 
+function renderEnsembleWeights(edge){
+  const el = document.getElementById('ensemble-weights');
+  if (!el) return;
+  if (!edge) {
+    el.innerHTML = 'No edge selected yet.';
+    return;
+  }
+  const weights = edge.ensembleWeights || {};
+  const detailed = edge.ensembleSourcesDetailed || [];
+  if (!Object.keys(weights).length && !detailed.length) {
+    el.innerHTML = 'No ensemble breakdown available for this edge.';
+    return;
+  }
+  const rows = (detailed.length ? detailed : Object.entries(weights).map(([name, normalizedWeight]) => ({ name, normalizedWeight, temp: null, confidence: null })))
+    .sort((a,b)=>Number(b.normalizedWeight||0)-Number(a.normalizedWeight||0));
+  el.innerHTML = rows.map(r => `<div class="mb-1"><span class="text-slate-200">${r.name}</span>: w=${Number(r.normalizedWeight||0).toFixed(3)}${r.temp!=null ? ` · temp=${Number(r.temp).toFixed(1)}°C` : ''}${r.confidence!=null ? ` · conf=${Math.round(Number(r.confidence||0)*100)}%` : ''}</div>`).join('');
+}
+
 initCharts();
 setLoadPositionsLoading(true);
 
 async function bootstrapDashboardState(){
   try {
-    const [healthRes, scanRes, bankrRes] = await Promise.all([
+    const [healthRes, scanRes, bankrRes, calRes] = await Promise.all([
       fetch('/api/health'),
       fetch('/api/scan-results'),
-      fetch('/api/bankr-positions')
+      fetch('/api/bankr-positions'),
+      fetch('/api/calibration')
     ]);
-    const [health, scan, bankr] = await Promise.all([
+    const [health, scan, bankr, calibration] = await Promise.all([
       healthRes.json(),
       scanRes.json(),
-      bankrRes.json()
+      bankrRes.json(),
+      calRes.json()
     ]);
     if (scan) updateScanList(scan);
+    if (calibration) updateCalibration(calibration);
     setScanLoading(!!health?.scanInFlight);
     if (bankr) applyBankrPayload(bankr);
   } catch (e) {

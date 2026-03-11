@@ -138,7 +138,7 @@ test('frontend scan rendering keeps actionable opportunities and disables autofi
       },
       scrollIntoView() {},
       querySelectorAll(selector) {
-        if (id === 'scan-list' && selector === 'article[data-id][data-actionable="true"]') {
+        if (id === 'scan-list' && (selector === 'article[data-id][data-actionable="true"]' || selector === 'article[data-id]')) {
           return Array.from(this._cards || []);
         }
         return [];
@@ -331,7 +331,7 @@ function makeFrontendSandbox(scanData) {
       },
       scrollIntoView() {},
       querySelectorAll(selector) {
-        if (id === 'scan-list' && selector === 'article[data-id][data-actionable="true"]') {
+        if (id === 'scan-list' && (selector === 'article[data-id][data-actionable="true"]' || selector === 'article[data-id]')) {
           return Array.from(this._cards || []);
         }
         return [];
@@ -604,4 +604,175 @@ test('startup decision-ledger reconcile commits matching ORDER_CONFIRMED fixture
 
     delete require.cache[require.resolve('../server.js')];
   }
+});
+
+
+test('getBankrPositionsUiState warns for completed with rejected IDs and zero positions', () => {
+  const appPath = path.join(__dirname, '..', 'frontend', 'app.js');
+  const source = fs.readFileSync(appPath, 'utf8');
+  const elements = new Map();
+  function makeElement(id) {
+    return {
+      id,
+      value: '',
+      textContent: '',
+      innerHTML: '',
+      checked: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      className: '',
+      onclick: null,
+      addEventListener() {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      scrollIntoView() {},
+      querySelectorAll() { return []; }
+    };
+  }
+  const document = { getElementById(id){ if(!elements.has(id)) elements.set(id, makeElement(id)); return elements.get(id); } };
+  class FakeWebSocket { constructor(){ this.readyState = 1; } addEventListener() {} send() {} }
+  FakeWebSocket.OPEN = 1;
+  const sandbox = {
+    console,
+    window: {},
+    document,
+    location: { protocol: 'http:', host: 'localhost:3000', search: '' },
+    localStorage: { getItem(){ return null; }, setItem(){} },
+    WebSocket: FakeWebSocket,
+    Chart: function(){ return { data:{ labels:[], datasets:[{data:[]},{data:[]},{data:[]}] }, update(){} }; },
+    fetch: () => Promise.resolve({ json: async () => ({}) }),
+    setInterval: () => 0,
+    clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+    URLSearchParams,
+    navigator: { serviceWorker: { register: () => Promise.resolve() } },
+    Math,
+    Date
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, { filename: appPath });
+
+  const state = vm.runInContext(`getBankrPositionsUiState({ status: 'completed', positions: [], parseDiagnostics: { rejectedIdsCount: 3 } })`, sandbox);
+  assert.equal(state.showPositions, false);
+  assert.equal(state.closeEnabled, false);
+  assert.match(state.message, /empty result not trusted/i);
+});
+
+test('clicking a watchlist card updates ensemble panel with selected edge data', () => {
+  const appPath = path.join(__dirname, '..', 'frontend', 'app.js');
+  const source = fs.readFileSync(appPath, 'utf8');
+  const elements = new Map();
+  const cards = [
+    { dataset: { id: 'a1', actionable: 'true', group: 'actionable', idx: '0', market: 'City A', outcome: 'yes', size: '5' }, onclick: null },
+    { dataset: { id: 'w1', group: 'watchlist', idx: '0', market: 'Watch', outcome: 'no', size: '5' }, onclick: null }
+  ];
+  function makeElement(id) {
+    return {
+      id,
+      value: '',
+      textContent: '',
+      innerHTML: '',
+      checked: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      className: '',
+      onclick: null,
+      addEventListener() {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      scrollIntoView() {},
+      querySelectorAll(selector) {
+        if (id === 'scan-list' && (selector === 'article[data-id]' || selector === 'article[data-id][data-actionable="true"]')) return cards;
+        return [];
+      }
+    };
+  }
+  const document = { getElementById(id){ if(!elements.has(id)) elements.set(id, makeElement(id)); return elements.get(id); } };
+  class FakeWebSocket { constructor(){ this.readyState = 1; } addEventListener() {} send() {} }
+  FakeWebSocket.OPEN = 1;
+  const sampleScan = {
+    edges: [{ id: 'a1', market: 'City A', direction: 'BUY YES', edge: 40, overallConfidence: 80, ensembleSourcesDetailed: [{ name: 'NOAA', normalizedWeight: 0.7, temp: 21, confidence: 0.8 }] }],
+    allEdges: [
+      { id: 'a1', market: 'City A', direction: 'BUY YES', edge: 40, overallConfidence: 80, ensembleSourcesDetailed: [{ name: 'NOAA', normalizedWeight: 0.7, temp: 21, confidence: 0.8 }] },
+      { id: 'w1', market: 'Watch', direction: 'BUY NO', edge: 12, overallConfidence: 55, ensembleSourcesDetailed: [{ name: 'ECMWF', normalizedWeight: 0.9, temp: 10, confidence: 0.6 }] }
+    ],
+    reconciliationHistory: []
+  };
+  const sandbox = {
+    console,
+    window: {},
+    document,
+    location: { protocol: 'http:', host: 'localhost:3000', search: '' },
+    localStorage: { getItem(){ return null; }, setItem(){} },
+    WebSocket: FakeWebSocket,
+    Chart: function(){ return { data:{ labels:[], datasets:[{data:[]},{data:[]},{data:[]}] }, update(){} }; },
+    fetch: () => Promise.resolve({ json: async () => ({}) }),
+    setInterval: () => 0,
+    clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+    URLSearchParams,
+    navigator: { serviceWorker: { register: () => Promise.resolve() } },
+    Math,
+    Date
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, { filename: appPath });
+  vm.runInContext(`updateScanList(${JSON.stringify(sampleScan)})`, sandbox);
+
+  cards[1].onclick();
+  const panel = document.getElementById('ensemble-weights');
+  assert.match(panel.innerHTML, /ECMWF/);
+  assert.match(panel.innerHTML, /w=0\.900/);
+});
+
+test('normalizeCandidateMarketId rejects junk tokens and accepts valid IDs', () => {
+  assert.equal(__test.normalizeCandidateMarketId('open'), null);
+  assert.equal(__test.normalizeCandidateMarketId('none'), null);
+  assert.equal(__test.normalizeCandidateMarketId('yes'), null);
+  assert.equal(__test.normalizeCandidateMarketId('market'), null);
+  assert.equal(__test.normalizeCandidateMarketId('123456789'), '123456789');
+  assert.equal(__test.normalizeCandidateMarketId('0xabc123abc123abc123abc123abc123ab'), '0xabc123abc123abc123abc123abc123ab');
+  assert.equal(__test.normalizeCandidateMarketId('condition-1234'), 'condition-1234');
+});
+
+test('loadJsonWithFallback loads root calibration/model/reliability artifacts when primary missing', () => {
+  const tempRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wt-fallback-'));
+  const rootFile = path.join(tempRoot, 'fallback.json');
+  fs.writeFileSync(rootFile, JSON.stringify({ byCity: { seattle: { n: 3 } }, sources: {}, trainedWeights: {} }));
+  const missingPrimary = path.join(tempRoot, 'missing.json');
+  const loaded = __test.loadJsonWithFallback(
+    missingPrimary,
+    rootFile,
+    { byCity: {}, sources: {}, trainedWeights: {} },
+    (v) => !!v && typeof v === 'object' && Object.keys(v).length > 0
+  );
+  assert.equal(loaded.byCity.seattle.n, 3);
+});
+
+
+test('calibration diagnostics populate rows using root-only fallback artifact loads', () => {
+  const tempRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wt-cal-fallback-'));
+  const missingPrimary = path.join(tempRoot, 'state-missing.json');
+  const rootMl = path.join(tempRoot, 'ml-root.json');
+  const rootCal = path.join(tempRoot, 'cal-root.json');
+  const rootSrc = path.join(tempRoot, 'src-root.json');
+
+  fs.writeFileSync(rootMl, JSON.stringify({ trainedWeights: { cityBiases: { seattle: { sampleSize: 11, accuracy: 0.71, adjustment: 1.05 } }, sourceAccuracy: { NOAA: { samples: 8, accuracy: 0.66, adjustment: 0.95 } } } }));
+  fs.writeFileSync(rootCal, JSON.stringify({ byCity: { seattle: { n: 4, wins: 3, avgPnl: 1.2 } }, byBucket: {}, totalClosed: 4, updatedAt: new Date().toISOString() }));
+  fs.writeFileSync(rootSrc, JSON.stringify({ sources: { NOAA: { samples: 9, avgMae: 1.4, weight: 0.7 } }, updatedAt: new Date().toISOString() }));
+
+  const ml = __test.loadJsonWithFallback(missingPrimary, rootMl, { trainedWeights: { cityBiases: {}, sourceAccuracy: {} } }, (v) => !!v?.trainedWeights);
+  const cal = __test.loadJsonWithFallback(missingPrimary, rootCal, { byCity: {}, byBucket: {}, totalClosed: 0 }, (v) => !!v?.byCity);
+  const src = __test.loadJsonWithFallback(missingPrimary, rootSrc, { sources: {} }, (v) => !!v?.sources);
+
+  __test.setCalibrationArtifactsForTest({ mlModel: ml, calibrationState: cal, sourceReliability: src, trainingData: { records: [] } });
+  const diag = __test.getCalibrationDiagnostics();
+
+  assert.ok(diag.perCity.length > 0);
+  assert.ok(diag.sourceReliability.length > 0);
+  assert.ok(diag.overview.totalSamples >= 4);
 });
