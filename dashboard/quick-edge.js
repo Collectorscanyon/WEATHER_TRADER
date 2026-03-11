@@ -23,6 +23,8 @@ const { pathToFileURL } = require('url');
 const ROOT = path.join(__dirname);
 const STATE_DIR = path.join(ROOT, 'state');
 const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
+const FORECAST_CACHE_TTL_MS = Math.max(0, Number(process.env.FORECAST_CACHE_TTL_MS || 600000));
+const forecastCache = new Map();
 
 // Load ML forecaster if available
 let mlForecaster = null;
@@ -47,6 +49,7 @@ const CITY_COORDS = {
   'buenos aires': { lat: -34.5592, lon: -58.4156, country: 'AR', coordSource: 'station:AEP' },
   'chicago': { lat: 41.9742, lon: -87.9073, country: 'US', coordSource: 'station:ORD' },
   'dallas': { lat: 32.8998, lon: -97.0403, country: 'US', coordSource: 'station:DFW' },
+  'hong kong': { lat: 22.3080, lon: 113.9185, country: 'HK', coordSource: 'station:HKG' },
   'london': { lat: 51.4700, lon: -0.4543, country: 'UK', coordSource: 'station:LHR' },
   'lucknow': { lat: 26.7606, lon: 80.8893, country: 'IN', coordSource: 'station:LKO' },
   'miami': { lat: 25.7959, lon: -80.2870, country: 'US', coordSource: 'station:MIA' },
@@ -58,6 +61,8 @@ const CITY_COORDS = {
   'sao paulo': { lat: -23.6261, lon: -46.6566, country: 'BR', coordSource: 'station:SBSP' },
   'seattle': { lat: 47.4502, lon: -122.3088, country: 'US', coordSource: 'station:SEA' },
   'seoul': { lat: 37.5583, lon: 126.7906, country: 'KR', coordSource: 'station:GMP' },
+  'shanghai': { lat: 31.1443, lon: 121.8083, country: 'CN', coordSource: 'station:PVG' },
+  'singapore': { lat: 1.3644, lon: 103.9915, country: 'SG', coordSource: 'station:SIN' },
   'sydney': { lat: -33.9399, lon: 151.1753, country: 'AU', coordSource: 'station:SYD' },
   'tel aviv': { lat: 32.0114, lon: 34.8867, country: 'IL', coordSource: 'station:TLV' },
   'tel aviv yafo': { lat: 32.0114, lon: 34.8867, country: 'IL', coordSource: 'station:TLV' },
@@ -117,20 +122,46 @@ function sanitizeSourceReason(error, fallback = 'request_failed') {
   if (!error || typeof error === 'string') return fallback;
   if (error.code === 'ECONNABORTED') return 'timeout';
   const status = error?.response?.status;
+  if (status === 429) return 'rate_limited';
   if (Number.isFinite(status)) return `http_${status}`;
   return fallback;
+}
+
+function cloneCachedValue(value) {
+  return value == null ? value : JSON.parse(JSON.stringify(value));
+}
+
+function getForecastCacheKey(providerKey, locationKey, date) {
+  return `${providerKey}:${locationKey}:${date}`;
+}
+
+async function withForecastCache(providerKey, locationKey, date, producer) {
+  if (!(FORECAST_CACHE_TTL_MS > 0)) return producer();
+  const cacheKey = getForecastCacheKey(providerKey, locationKey, date);
+  const now = Date.now();
+  const cached = forecastCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    const cachedValue = cloneCachedValue(cached.value);
+    if (cachedValue && typeof cachedValue === 'object') cachedValue.cacheHit = true;
+    return cachedValue;
+  }
+  const value = await producer();
+  forecastCache.set(cacheKey, { expiresAt: now + FORECAST_CACHE_TTL_MS, value: cloneCachedValue(value) });
+  return value;
 }
 
 function roundTemp(value) {
   return Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
 }
 
-function makeSourceOutcome(name, { status = 'ok', reason = null, forecast = null, provider = null } = {}) {
+function makeSourceOutcome(name, { status = 'ok', reason = null, forecast = null, provider = null, providerKey = null, cacheHit = false } = {}) {
   return {
     name,
     status,
     reason,
     provider: provider || name,
+    providerKey: providerKey || sourceFieldKey(name),
+    cacheHit,
     forecast,
     tempC: roundTemp(forecast?.avgTemp),
     minTempC: roundTemp(forecast?.minTemp),
@@ -164,6 +195,7 @@ function buildSourceDiagnostics(outcomes = []) {
   const sourceStatus = {};
   const sourceValues = {};
   const sourceReasons = {};
+  const providerStatusDetails = {};
   const ensembleFailureReasons = [];
 
   for (const outcome of outcomes) {
@@ -176,7 +208,19 @@ function buildSourceDiagnostics(outcomes = []) {
     if (outcome.tempC != null) value.tempC = outcome.tempC;
     if (outcome.minTempC != null) value.minTempC = outcome.minTempC;
     if (outcome.maxTempC != null) value.maxTempC = outcome.maxTempC;
+    if (outcome.cacheHit) value.cacheHit = true;
     sourceValues[key] = value;
+    providerStatusDetails[outcome.providerKey || key] = {
+      source: key,
+      provider: outcome.provider || outcome.name,
+      status: outcome.status,
+      reason: outcome.reason || null,
+      contributed: outcome.status === 'ok',
+      cacheHit: Boolean(outcome.cacheHit)
+    };
+    if (outcome.tempC != null) providerStatusDetails[outcome.providerKey || key].tempC = outcome.tempC;
+    if (outcome.minTempC != null) providerStatusDetails[outcome.providerKey || key].minTempC = outcome.minTempC;
+    if (outcome.maxTempC != null) providerStatusDetails[outcome.providerKey || key].maxTempC = outcome.maxTempC;
     if (outcome.status !== 'ok') {
       ensembleFailureReasons.push(`${key}:${outcome.reason || outcome.status}`);
     }
@@ -186,10 +230,48 @@ function buildSourceDiagnostics(outcomes = []) {
     sourceStatus,
     sourceValues,
     sourceReasons,
+    providerStatusDetails,
     ensembleFailureReasons: [...new Set(ensembleFailureReasons)]
   };
 }
 
+function bumpCount(bucket, key, delta = 1) {
+  bucket[key] = (bucket[key] || 0) + delta;
+}
+
+function mergeProviderStatusSummary(target, providerStatusDetails = {}) {
+  for (const [providerKey, detail] of Object.entries(providerStatusDetails || {})) {
+    const providerBucket = target[providerKey] || { statuses: {}, reasons: {}, contributions: 0, cacheHits: 0 };
+    bumpCount(providerBucket.statuses, detail.status || 'unknown');
+    if (detail.reason) bumpCount(providerBucket.reasons, detail.reason);
+    if (detail.contributed) providerBucket.contributions += 1;
+    if (detail.cacheHit) providerBucket.cacheHits += 1;
+    target[providerKey] = providerBucket;
+  }
+  return target;
+}
+
+function buildCoordsMissingDiagnostics(coordResolution) {
+  return {
+    sourceStatus: {},
+    sourceValues: {},
+    sourceReasons: {},
+    providerStatusDetails: {
+      coords: {
+        status: 'missing',
+        reason: 'missing_coords',
+        contributed: false,
+        requestedKey: coordResolution?.requestedKey || null
+      }
+    },
+    ensembleFailureReasons: ['coords:missing_coords'],
+    ensembleSourceCount: 0,
+    ensembleDegraded: true,
+    activeWeights: {},
+    activeSourceWeights: {},
+    baseSourceWeights: Object.fromEntries(Object.entries(ENSEMBLE_BASE_WEIGHTS).map(([name, weight]) => [sourceFieldKey(name), weight]))
+  };
+}
 
 // Base market templates - will be cloned with dynamic dates
 const MARKET_TEMPLATES = [
@@ -608,70 +690,76 @@ function isUSCity(city) {
   return coords.found && coords.country === 'US';
 }
 
-async function fetchOpenMeteo(lat, lon, date) {
-  try {
-    const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
-      params: {
-        latitude: lat,
-        longitude: lon,
-        daily: 'temperature_2m_max,temperature_2m_min',
-        forecast_days: 16,
-        timezone: 'auto'
-      },
-      timeout: 10000
-    });
+async function fetchOpenMeteo(lat, lon, date, resolvedCityKey = 'unknown') {
+  return withForecastCache('openmeteo', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
+    try {
+      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+        params: {
+          latitude: lat,
+          longitude: lon,
+          daily: 'temperature_2m_max,temperature_2m_min',
+          forecast_days: 16,
+          timezone: 'auto'
+        },
+        timeout: 10000
+      });
 
-    const dateIndex = res.data.daily.time.findIndex(t => t === date);
-    if (dateIndex === -1) return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: 'target_date_not_found' });
+      const dateIndex = res.data.daily.time.findIndex(t => t === date);
+      if (dateIndex === -1) return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: 'target_date_not_found', providerKey: 'openmeteo' });
 
-    const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
-    const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-    if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-      return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: 'missing_daily_temperatures' });
-    }
-
-    return makeSourceOutcome('Open-Meteo', {
-      forecast: {
-        avgTemp: (maxC + minC) / 2,
-        minTemp: minC,
-        maxTemp: maxC,
-        source: 'Open-Meteo',
-        confidence: 0.75
+      const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
+      const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
+      if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
+        return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: 'missing_daily_temperatures', providerKey: 'openmeteo' });
       }
-    });
-  } catch (e) {
-    return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: sanitizeSourceReason(e) });
-  }
+
+      return makeSourceOutcome('Open-Meteo', {
+        providerKey: 'openmeteo',
+        forecast: {
+          avgTemp: (maxC + minC) / 2,
+          minTemp: minC,
+          maxTemp: maxC,
+          source: 'Open-Meteo',
+          confidence: 0.75
+        }
+      });
+    } catch (e) {
+      return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: sanitizeSourceReason(e), providerKey: 'openmeteo' });
+    }
+  });
 }
 
-async function fetchWttrIn(city, date) {
-  try {
-    const res = await axios.get(`https://wttr.in/${encodeURIComponent(city)}?format=j1`, {
-      timeout: 10000,
-      headers: { 'User-Agent': 'WeatherClaw/1.0' }
-    });
+async function fetchWttrIn(city, date, resolvedCityKey = 'unknown') {
+  return withForecastCache('wttr', resolvedCityKey, date, async () => {
+    try {
+      const res = await axios.get(`https://wttr.in/${encodeURIComponent(city)}?format=j1`, {
+        timeout: 10000,
+        headers: { 'User-Agent': 'WeatherClaw/1.0' }
+      });
 
-    const forecast = pickWttrForecastDay(res.data.weather, date);
-    if (!forecast) return makeSourceOutcome('wttr.in', { status: 'fail', reason: 'target_date_not_found' });
+      const forecast = pickWttrForecastDay(res.data.weather, date);
+      if (!forecast) return makeSourceOutcome('wttr.in', { status: 'fail', reason: 'target_date_not_found', providerKey: 'wttr' });
 
-    const maxC = Number.parseInt(forecast.maxtempC, 10);
-    const minC = Number.parseInt(forecast.mintempC, 10);
-    if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-      return makeSourceOutcome('wttr.in', { status: 'fail', reason: 'missing_daily_temperatures' });
-    }
-
-    return makeSourceOutcome('wttr.in', {
-      forecast: {
-        avgTemp: (maxC + minC) / 2,
-        minTemp: minC,
-        maxTemp: maxC,
-        source: 'wttr.in',
-        confidence: 0.65
+      const maxC = Number.parseInt(forecast.maxtempC, 10);
+      const minC = Number.parseInt(forecast.mintempC, 10);
+      if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
+        return makeSourceOutcome('wttr.in', { status: 'fail', reason: 'missing_daily_temperatures', providerKey: 'wttr' });
       }
-    });
-  } catch (e) {
-    return makeSourceOutcome('wttr.in', { status: 'fail', reason: sanitizeSourceReason(e) });
-  }
+
+      return makeSourceOutcome('wttr.in', {
+        providerKey: 'wttr',
+        forecast: {
+          avgTemp: (maxC + minC) / 2,
+          minTemp: minC,
+          maxTemp: maxC,
+          source: 'wttr.in',
+          confidence: 0.65
+        }
+      });
+    } catch (e) {
+      return makeSourceOutcome('wttr.in', { status: 'fail', reason: sanitizeSourceReason(e), providerKey: 'wttr' });
+    }
+  });
 }
 
 
@@ -1009,28 +1097,19 @@ function fToC(f) {
   return (Number(f) - 32) * 5 / 9;
 }
 
-async function fetchNOAA(city, date) {
+async function fetchNOAA(city, date, resolvedCityKey = null) {
   const coords = resolveCityCoords(city);
-  if (!coords.found) return makeSourceOutcome('NOAA', { status: 'fail', reason: 'missing_coords' });
-  if (coords.country !== 'US') return makeSourceOutcome('NOAA', { status: 'na', reason: 'non_us_city' });
+  if (!coords.found) return makeSourceOutcome('NOAA', { status: 'fail', reason: 'missing_coords', providerKey: 'noaa' });
+  if (coords.country !== 'US') return makeSourceOutcome('NOAA', { status: 'na', reason: 'non_us_city', providerKey: 'noaa' });
 
-  const { lat, lon } = coords;
-  let nwsFailureReason = 'noaa_unavailable';
+  return withForecastCache('noaa', resolvedCityKey || coords.cityKey || normalizeCityKey(city), date, async () => {
+    const { lat, lon } = coords;
+    let nwsFailureReason = 'noaa_unavailable';
 
-  // Preferred: direct NWS API (free, no key; requires User-Agent)
-  try {
-    const ua = process.env.NOAA_USER_AGENT || 'WeatherClaw/1.0 (michaelperry1121@gmail.com)';
-    const points = await axios.get(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, {
-      timeout: 10000,
-      headers: {
-        'User-Agent': ua,
-        'Accept': 'application/geo+json'
-      }
-    });
-
-    const forecastUrl = points?.data?.properties?.forecast;
-    if (forecastUrl) {
-      const fc = await axios.get(forecastUrl, {
+    // Preferred: direct NWS API (free, no key; requires User-Agent)
+    try {
+      const ua = process.env.NOAA_USER_AGENT || 'WeatherClaw/1.0 (michaelperry1121@gmail.com)';
+      const points = await axios.get(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, {
         timeout: 10000,
         headers: {
           'User-Agent': ua,
@@ -1038,180 +1117,208 @@ async function fetchNOAA(city, date) {
         }
       });
 
-      const periods = fc?.data?.properties?.periods || [];
-      const dayPeriods = periods.filter(p => {
-        const d = String(p?.startTime || '').slice(0, 10);
-        return d === date;
+      const forecastUrl = points?.data?.properties?.forecast;
+      if (forecastUrl) {
+        const fc = await axios.get(forecastUrl, {
+          timeout: 10000,
+          headers: {
+            'User-Agent': ua,
+            'Accept': 'application/geo+json'
+          }
+        });
+
+        const periods = fc?.data?.properties?.periods || [];
+        const dayPeriods = periods.filter(p => {
+          const d = String(p?.startTime || '').slice(0, 10);
+          return d === date;
+        });
+
+        if (dayPeriods.length) {
+          const tempsC = dayPeriods
+            .map(p => {
+              const t = Number(p?.temperature);
+              const unit = String(p?.temperatureUnit || 'F').toUpperCase();
+              if (!Number.isFinite(t)) return null;
+              return unit === 'C' ? t : fToC(t);
+            })
+            .filter(v => Number.isFinite(v));
+
+          if (tempsC.length) {
+            const maxC = Math.max(...tempsC);
+            const minC = Math.min(...tempsC);
+            return makeSourceOutcome('NOAA', {
+              provider: 'NOAA NWS',
+              providerKey: 'noaa',
+              forecast: {
+                avgTemp: (maxC + minC) / 2,
+                minTemp: minC,
+                maxTemp: maxC,
+                source: 'NOAA NWS',
+                confidence: 0.88
+              }
+            });
+          }
+        }
+        nwsFailureReason = 'target_date_not_found';
+      }
+    } catch (e) {
+      nwsFailureReason = sanitizeSourceReason(e, 'noaa_unavailable');
+    }
+
+    // Fallback: Open-Meteo GFS proxy for NOAA-like signal
+    try {
+      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+        params: {
+          latitude: lat,
+          longitude: lon,
+          daily: 'temperature_2m_max,temperature_2m_min',
+          forecast_days: 16,
+          models: 'gfs_seamless',
+          timezone: 'auto'
+        },
+        timeout: 10000
       });
 
-      if (dayPeriods.length) {
-        const tempsC = dayPeriods
-          .map(p => {
-            const t = Number(p?.temperature);
-            const unit = String(p?.temperatureUnit || 'F').toUpperCase();
-            if (!Number.isFinite(t)) return null;
-            return unit === 'C' ? t : fToC(t);
-          })
-          .filter(v => Number.isFinite(v));
+      const dateIndex = res.data.daily.time.findIndex(t => t === date);
+      if (dateIndex === -1) return makeSourceOutcome('NOAA', { status: 'fail', reason: 'target_date_not_found', providerKey: 'noaa' });
 
-        if (tempsC.length) {
-          const maxC = Math.max(...tempsC);
-          const minC = Math.min(...tempsC);
-          return makeSourceOutcome('NOAA', {
-            forecast: {
-              avgTemp: (maxC + minC) / 2,
-              minTemp: minC,
-              maxTemp: maxC,
-              source: 'NOAA NWS',
-              confidence: 0.88
-            },
-            provider: 'NOAA NWS'
-          });
-        }
+      const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
+      const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
+      if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
+        return makeSourceOutcome('NOAA', { status: 'fail', reason: 'missing_daily_temperatures', providerKey: 'noaa' });
       }
-      nwsFailureReason = 'target_date_not_found';
+
+      return makeSourceOutcome('NOAA', {
+        provider: 'NOAA (GFS)',
+        providerKey: 'noaa',
+        forecast: {
+          avgTemp: (maxC + minC) / 2,
+          minTemp: minC,
+          maxTemp: maxC,
+          source: 'NOAA (GFS)',
+          confidence: 0.82
+        }
+      });
+    } catch (e) {
+      return makeSourceOutcome('NOAA', { status: 'fail', reason: sanitizeSourceReason(e, nwsFailureReason), providerKey: 'noaa' });
     }
-  } catch (e) {
-    nwsFailureReason = sanitizeSourceReason(e, 'noaa_unavailable');
-  }
-
-  // Fallback: Open-Meteo GFS proxy for NOAA-like signal
-  try {
-    const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
-      params: {
-        latitude: lat,
-        longitude: lon,
-        daily: 'temperature_2m_max,temperature_2m_min',
-        forecast_days: 16,
-        models: 'gfs_seamless',
-        timezone: 'auto'
-      },
-      timeout: 10000
-    });
-
-    const dateIndex = res.data.daily.time.findIndex(t => t === date);
-    if (dateIndex === -1) return makeSourceOutcome('NOAA', { status: 'fail', reason: 'target_date_not_found' });
-
-    const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
-    const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-    if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-      return makeSourceOutcome('NOAA', { status: 'fail', reason: 'missing_daily_temperatures' });
-    }
-
-    return makeSourceOutcome('NOAA', {
-      forecast: {
-        avgTemp: (maxC + minC) / 2,
-        minTemp: minC,
-        maxTemp: maxC,
-        source: 'NOAA (GFS)',
-        confidence: 0.82
-      },
-      provider: 'NOAA (GFS)'
-    });
-  } catch (e) {
-    return makeSourceOutcome('NOAA', { status: 'fail', reason: sanitizeSourceReason(e, nwsFailureReason) });
-  }
+  });
 }
 
-async function fetchXweather(city, date, lat, lon) {
+async function fetchXweather(city, date, lat, lon, resolvedCityKey = 'unknown') {
   const clientId = process.env.XWEATHER_CLIENT_ID || '';
   const clientSecret = process.env.XWEATHER_CLIENT_SECRET || '';
   if (!clientId || !clientSecret) {
-    return makeSourceOutcome('Xweather', { status: 'misconfigured', reason: 'missing_credentials' });
+    return makeSourceOutcome('Xweather', { status: 'misconfigured', reason: 'missing_credentials', providerKey: 'xweather' });
   }
 
-  try {
-    const location = `${lat},${lon}`;
-    const res = await axios.get(`https://data.api.xweather.com/forecasts/${location}`, {
-      params: {
-        client_id: clientId,
-        client_secret: clientSecret,
-        filter: 'day',
-        limit: 7
-      },
-      timeout: 12000
-    });
+  return withForecastCache('xweather', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
+    try {
+      const location = `${lat},${lon}`;
+      const res = await axios.get(`https://data.api.xweather.com/forecasts/${location}`, {
+        params: {
+          client_id: clientId,
+          client_secret: clientSecret,
+          filter: 'day',
+          limit: 7
+        },
+        timeout: 12000
+      });
 
-    const periods = res?.data?.response?.[0]?.periods || [];
-    const period = periods.find(p => String(p?.dateTimeISO || '').slice(0, 10) === date);
-    if (!period) return makeSourceOutcome('Xweather', { status: 'fail', reason: 'target_date_not_found' });
+      const periods = res?.data?.response?.[0]?.periods || [];
+      const period = periods.find(p => String(p?.dateTimeISO || '').slice(0, 10) === date);
+      if (!period) return makeSourceOutcome('Xweather', { status: 'fail', reason: 'target_date_not_found', providerKey: 'xweather' });
 
-    const maxC = Number(period.maxTempC);
-    const minC = Number(period.minTempC);
-    if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-      return makeSourceOutcome('Xweather', { status: 'fail', reason: 'missing_daily_temperatures' });
-    }
-
-    return makeSourceOutcome('Xweather', {
-      forecast: {
-        avgTemp: (maxC + minC) / 2,
-        minTemp: minC,
-        maxTemp: maxC,
-        source: 'Xweather',
-        confidence: 0.83
+      const maxC = Number(period.maxTempC);
+      const minC = Number(period.minTempC);
+      if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
+        return makeSourceOutcome('Xweather', { status: 'fail', reason: 'missing_daily_temperatures', providerKey: 'xweather' });
       }
-    });
-  } catch (e) {
-    return makeSourceOutcome('Xweather', { status: 'fail', reason: sanitizeSourceReason(e) });
-  }
+
+      return makeSourceOutcome('Xweather', {
+        providerKey: 'xweather',
+        forecast: {
+          avgTemp: (maxC + minC) / 2,
+          minTemp: minC,
+          maxTemp: maxC,
+          source: 'Xweather',
+          confidence: 0.83
+        }
+      });
+    } catch (e) {
+      return makeSourceOutcome('Xweather', { status: 'fail', reason: sanitizeSourceReason(e), providerKey: 'xweather' });
+    }
+  });
 }
 
-async function fetchECMWF(lat, lon, city, date) {
-  try {
-    // Try Open-Meteo with ECMWF model
-    const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
-      params: {
-        latitude: lat,
-        longitude: lon,
-        daily: 'temperature_2m_max,temperature_2m_min',
-        forecast_days: 16,
-        models: 'ecmwf_ifs04',
-        timezone: 'auto'
-      },
-      timeout: 10000
-    });
+async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
+  return withForecastCache('openmeteo_ecmwf', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
+    try {
+      // Try Open-Meteo with ECMWF model
+      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+        params: {
+          latitude: lat,
+          longitude: lon,
+          daily: 'temperature_2m_max,temperature_2m_min',
+          forecast_days: 16,
+          models: 'ecmwf_ifs04',
+          timezone: 'auto'
+        },
+        timeout: 10000
+      });
 
-    const dateIndex = res.data.daily.time.findIndex(t => t === date);
-    if (dateIndex === -1) return makeSourceOutcome('ECMWF', { status: 'fail', reason: 'target_date_not_found' });
+      const dateIndex = res.data.daily.time.findIndex(t => t === date);
+      if (dateIndex === -1) return makeSourceOutcome('ECMWF', { status: 'fail', reason: 'target_date_not_found', provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
 
-    const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
-    const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-    const payloadFailureReason = getECMWFPayloadFailureReason(minC, maxC);
-    if (payloadFailureReason) {
-      return makeSourceOutcome('ECMWF', { status: 'fail', reason: payloadFailureReason });
-    }
-
-    return makeSourceOutcome('ECMWF', {
-      forecast: {
-        avgTemp: (maxC + minC) / 2,
-        minTemp: minC,
-        maxTemp: maxC,
-        source: 'ECMWF',
-        confidence: 0.90
+      const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
+      const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
+      const payloadFailureReason = getECMWFPayloadFailureReason(minC, maxC);
+      if (payloadFailureReason) {
+        return makeSourceOutcome('ECMWF', { status: 'fail', reason: payloadFailureReason, provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
       }
-    });
-  } catch (e) {
-    return makeSourceOutcome('ECMWF', { status: 'fail', reason: sanitizeSourceReason(e) });
-  }
+
+      return makeSourceOutcome('ECMWF', {
+        provider: 'Open-Meteo ECMWF',
+        providerKey: 'openmeteo_ecmwf',
+        forecast: {
+          avgTemp: (maxC + minC) / 2,
+          minTemp: minC,
+          maxTemp: maxC,
+          source: 'ECMWF',
+          confidence: 0.90
+        }
+      });
+    } catch (e) {
+      return makeSourceOutcome('ECMWF', { status: 'fail', reason: sanitizeSourceReason(e), provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
+    }
+  });
 }
 
 async function fetchEnsembleForecast(city, date) {
   if (!city) return null;
   const coords = resolveCityCoords(city);
-  if (!coords.found) return null;
+  if (!coords.found) {
+    return {
+      available: false,
+      city,
+      resolvedCityKey: coords.cityKey,
+      coordSource: null,
+      date,
+      ...buildCoordsMissingDiagnostics(coords)
+    };
+  }
 
   const { lat, lon } = coords;
 
   // Fetch all sources in parallel
   const outcomes = await Promise.all([
-    fetchECMWF(lat, lon, city, date),
-    fetchOpenMeteo(lat, lon, date),
-    fetchNOAA(city, date),
-    fetchXweather(city, date, lat, lon),
-    fetchWttrIn(city, date)
+    fetchECMWF(lat, lon, city, date, coords.cityKey),
+    fetchOpenMeteo(lat, lon, date, coords.cityKey),
+    fetchNOAA(city, date, coords.cityKey),
+    fetchXweather(city, date, lat, lon, coords.cityKey),
+    fetchWttrIn(city, date, coords.cityKey)
   ]);
 
-  const [ecmwf, openMeteo, noaa, xweather, wttr] = outcomes;
   const sources = outcomes
     .filter(outcome => outcome.status === 'ok' && outcome.forecast)
     .map(outcome => ({
@@ -1221,16 +1328,40 @@ async function fetchEnsembleForecast(city, date) {
       confidence: outcome.forecast.confidence
     }));
 
-  if (sources.length === 0) {
-    return null;
-  }
-
   const diagnostics = buildSourceDiagnostics(outcomes);
 
   // Report source contributions for debugging
   if (process.env.ENSEMBLE_DEBUG === 'true') console.error('=== ENSEMBLE SOURCE REPORT ===');
   if (process.env.ENSEMBLE_DEBUG === 'true') console.error('City:', city, 'Resolved:', coords.cityKey, 'Date:', date, 'CoordSource:', coords.coordSource);
   if (process.env.ENSEMBLE_DEBUG === 'true') console.error('Statuses:', diagnostics.sourceStatus);
+
+  for (const outcome of outcomes.filter(outcome => outcome.status !== 'ok')) {
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${outcome.name}: ${outcome.status} (${outcome.reason || 'no_data'})`);
+  }
+
+  if (sources.length === 0) {
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error('===========================');
+    return {
+      available: false,
+      city,
+      resolvedCityKey: coords.cityKey,
+      coordSource: coords.coordSource,
+      date,
+      rawSources: [],
+      sources: [],
+      sourceStatus: diagnostics.sourceStatus,
+      sourceValues: diagnostics.sourceValues,
+      sourceReasons: diagnostics.sourceReasons,
+      providerStatusDetails: diagnostics.providerStatusDetails,
+      ensembleSourceCount: 0,
+      ensembleDegraded: true,
+      ensembleFailureReasons: diagnostics.ensembleFailureReasons,
+      activeWeights: {},
+      activeSourceWeights: {},
+      baseSourceWeights: Object.fromEntries(Object.entries(ENSEMBLE_BASE_WEIGHTS).map(([name, weight]) => [sourceFieldKey(name), weight])),
+      modelSpread: null
+    };
+  }
 
   // Calculate weighted ensemble
   const totalWeight = sources.reduce((sum, s) => sum + s.weight, 0);
@@ -1251,10 +1382,6 @@ async function fetchEnsembleForecast(city, date) {
     temps.push(source.forecast.avgTemp);
     if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${source.name}: ✓ avgTemp=${source.forecast.avgTemp?.toFixed(1)}°C weight=${activeSourceWeights[sourceFieldKey(source.name)]}`);
   }
-
-  for (const outcome of outcomes.filter(outcome => outcome.status !== 'ok')) {
-    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${outcome.name}: ${outcome.status} (${outcome.reason || 'no_data'})`);
-  }
   if (process.env.ENSEMBLE_DEBUG === 'true') console.error('===========================');
 
   // Adjust confidence based on model agreement
@@ -1263,6 +1390,7 @@ async function fetchEnsembleForecast(city, date) {
   const finalConfidence = weightedConfidence * agreementFactor;
 
   return {
+    available: true,
     city,
     resolvedCityKey: coords.cityKey,
     coordSource: coords.coordSource,
@@ -1276,6 +1404,7 @@ async function fetchEnsembleForecast(city, date) {
     sourceStatus: diagnostics.sourceStatus,
     sourceValues: diagnostics.sourceValues,
     sourceReasons: diagnostics.sourceReasons,
+    providerStatusDetails: diagnostics.providerStatusDetails,
     ensembleSourceCount: sources.length,
     ensembleDegraded: sources.length < 2 || diagnostics.ensembleFailureReasons.length > 0,
     ensembleFailureReasons: diagnostics.ensembleFailureReasons,
@@ -1525,6 +1654,7 @@ async function scan() {
   const scanDeadline = Date.now() + 240000; // stop processing 60s before 300s SIGKILL
   const forecastResolvedCitiesSet = new Set();
   const forecastMissingCitiesSet = new Set();
+  const providerStatusSummary = {};
   let marketDataMissingCount = 0;
   
   for (const market of markets) {
@@ -1537,13 +1667,28 @@ async function scan() {
     
     const coordResolution = resolveCityCoords(market.city);
     const [ensemble, marketData] = await Promise.all([
-      coordResolution.found ? fetchEnsembleForecast(market.city, market.date) : Promise.resolve(null),
+      fetchEnsembleForecast(market.city, market.date),
       getMarketData(market.id)
     ]);
+    if (ensemble?.providerStatusDetails) mergeProviderStatusSummary(providerStatusSummary, ensemble.providerStatusDetails);
     
-    if (!ensemble) {
+    if (!ensemble || ensemble.available !== true) {
       if (market.city) forecastMissingCitiesSet.add(market.city.toLowerCase());
-      skipped.push({ market: market.question, reason: coordResolution.found ? 'No forecast available' : `Missing city coords: ${coordResolution.requestedKey}` });
+      skipped.push({
+        market: market.question,
+        city: market.city,
+        date: market.date,
+        reason: coordResolution.found ? 'No forecast available' : `Missing city coords: ${coordResolution.requestedKey}`,
+        resolvedCityKey: ensemble?.resolvedCityKey || coordResolution.cityKey,
+        coordSource: ensemble?.coordSource || null,
+        sourceStatus: ensemble?.sourceStatus || {},
+        sourceValues: ensemble?.sourceValues || {},
+        sourceReasons: ensemble?.sourceReasons || {},
+        providerStatusDetails: ensemble?.providerStatusDetails || buildCoordsMissingDiagnostics(coordResolution).providerStatusDetails,
+        ensembleSourceCount: ensemble?.ensembleSourceCount || 0,
+        ensembleDegraded: ensemble?.ensembleDegraded !== false,
+        ensembleFailureReasons: ensemble?.ensembleFailureReasons || ['coords:missing_coords']
+      });
       continue;
     }
     
@@ -1640,6 +1785,7 @@ async function scan() {
       sourceStatus: forecast.sourceStatus || {},
       sourceValues: forecast.sourceValues || {},
       sourceReasons: forecast.sourceReasons || {},
+      providerStatusDetails: forecast.providerStatusDetails || {},
       ensembleSourceCount: forecast.ensembleSourceCount || (forecast.sources?.length || 1),
       ensembleDegraded: Boolean(forecast.ensembleDegraded),
       ensembleFailureReasons: forecast.ensembleFailureReasons || [],
@@ -1686,11 +1832,12 @@ async function scan() {
     const citiesAttempted = [...new Set(markets.map(m => m.city).filter(Boolean))];
     const forecastResolvedCities = [...forecastResolvedCitiesSet];
     const forecastMissingCities = [...forecastMissingCitiesSet];
-    const citiesNotInCoords = citiesAttempted.filter(c => !CITY_COORDS[c.toLowerCase()]);
+    const citiesNotInCoords = citiesAttempted.filter(c => !resolveCityCoords(c).found);
     let forecastProviderStatus = computeForecastProviderStatus(markets.length, noForecastCount, forecastResolvedCities.length);
     const forecastProviderError = (forecastProviderStatus === 'all_failed' || forecastProviderStatus === 'degraded')
       ? `${noForecastCount} of ${markets.length} candidate markets skipped: forecast unavailable`
       : null;
+    const xweatherContributionCount = Number(providerStatusSummary?.xweather?.contributions || 0);
     const reconciliationSnapshot = {
       timestamp: new Date().toISOString(),
       officialPageMarketCount: Number(temperaturePageValidationReport?.officialPageMarketCount || 0),
@@ -1724,9 +1871,14 @@ async function scan() {
       forecastFailureSummary: {
         noForecastCount,
         noMarketDataCount: marketDataMissingCount,
-        timeoutCount: skipped.filter(s => s.reason === 'Scan timeout approaching').length
+        timeoutCount: skipped.filter(s => s.reason === 'Scan timeout approaching').length,
+        providerStatusSummary,
+        xweatherContributionCount,
+        coordsMissingCount: Number(providerStatusSummary?.coords?.statuses?.missing || 0)
       },
       forecastProviderStatus,
+      providerStatusSummary,
+      xweatherContributionCount,
       forecastProviderError,
       citiesAttempted,
       forecastResolvedCities,
@@ -1890,9 +2042,12 @@ module.exports = {
   ENSEMBLE_BASE_WEIGHTS,
   normalizeCityKey,
   resolveCityCoords,
+  sanitizeSourceReason,
   pickWttrForecastDay,
   makeSourceOutcome,
   buildSourceDiagnostics,
+  mergeProviderStatusSummary,
+  buildCoordsMissingDiagnostics,
   getECMWFPayloadFailureReason,
   __test: { computeForecastProviderStatus }
 };
