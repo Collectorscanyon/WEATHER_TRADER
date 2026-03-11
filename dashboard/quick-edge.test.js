@@ -6,6 +6,8 @@ const {
   normalizeCityKey,
   resolveCityCoords,
   sanitizeSourceReason,
+  aggregateHourlyTempsForTargetDate,
+  buildMarketAlignedForecast,
   pickWttrForecastDay,
   makeSourceOutcome,
   buildSourceDiagnostics,
@@ -48,6 +50,56 @@ test('resolveCityCoords maps active city aliases to station coords', () => {
   assert.equal(singapore.found, true);
   assert.equal(singapore.cityKey, 'singapore');
   assert.equal(singapore.coordSource, 'station:SIN');
+});
+
+test('aggregateHourlyTempsForTargetDate matches the requested market day only', () => {
+  const aggregate = aggregateHourlyTempsForTargetDate(
+    [
+      '2026-03-11T22:00',
+      '2026-03-11T23:00',
+      '2026-03-12T00:00',
+      '2026-03-12T14:00',
+      '2026-03-12T23:00',
+      '2026-03-13T00:00'
+    ],
+    [7, 6, 5, 12, 9, 4],
+    '2026-03-12'
+  );
+
+  assert.equal(aggregate.found, true);
+  assert.equal(aggregate.sampleCount, 3);
+  assert.equal(aggregate.minTemp, 5);
+  assert.equal(aggregate.maxTemp, 12);
+  assert.equal(aggregate.meanTemp, (5 + 12 + 9) / 3);
+  assert.deepEqual(aggregateHourlyTempsForTargetDate(['2026-03-11T01:00'], [3], '2026-03-12'), {
+    found: false,
+    reason: 'target_date_not_found'
+  });
+});
+
+test('buildMarketAlignedForecast uses the daily high as the market temperature and preserves Fahrenheit when provided', () => {
+  const forecast = buildMarketAlignedForecast({
+    minTempC: 4,
+    maxTempC: 11,
+    source: 'NOAA NWS',
+    confidence: 0.88,
+    matchedDate: '2026-03-12',
+    timeBasis: 'hourly_local_day',
+    sampleCount: 24,
+    rawTempUnit: 'F',
+    minTempRaw: 39.2,
+    maxTempRaw: 51.8
+  });
+
+  assert.equal(forecast.avgTemp, 11);
+  assert.equal(forecast.marketTemp, 11);
+  assert.equal(forecast.meanTemp, 7.5);
+  assert.equal(forecast.tempF, 51.8);
+  assert.equal(forecast.minTempF, 39.2);
+  assert.equal(forecast.maxTempF, 51.8);
+  assert.equal(forecast.matchedDate, '2026-03-12');
+  assert.equal(forecast.timeBasis, 'hourly_local_day');
+  assert.equal(forecast.sampleCount, 24);
 });
 
 test('pickWttrForecastDay selects the requested target date instead of the first day', () => {

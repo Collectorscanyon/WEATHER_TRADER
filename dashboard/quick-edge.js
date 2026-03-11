@@ -163,9 +163,15 @@ function makeSourceOutcome(name, { status = 'ok', reason = null, forecast = null
     providerKey: providerKey || sourceFieldKey(name),
     cacheHit,
     forecast,
-    tempC: roundTemp(forecast?.avgTemp),
+    tempC: roundTemp(forecast?.marketTemp ?? forecast?.avgTemp),
     minTempC: roundTemp(forecast?.minTemp),
-    maxTempC: roundTemp(forecast?.maxTemp)
+    maxTempC: roundTemp(forecast?.maxTemp),
+    tempF: roundTemp(forecast?.tempF),
+    minTempF: roundTemp(forecast?.minTempF),
+    maxTempF: roundTemp(forecast?.maxTempF),
+    matchedDate: forecast?.matchedDate || null,
+    timeBasis: forecast?.timeBasis || null,
+    sampleCount: Number.isFinite(forecast?.sampleCount) ? forecast.sampleCount : null
   };
 }
 
@@ -208,6 +214,12 @@ function buildSourceDiagnostics(outcomes = []) {
     if (outcome.tempC != null) value.tempC = outcome.tempC;
     if (outcome.minTempC != null) value.minTempC = outcome.minTempC;
     if (outcome.maxTempC != null) value.maxTempC = outcome.maxTempC;
+    if (outcome.tempF != null) value.tempF = outcome.tempF;
+    if (outcome.minTempF != null) value.minTempF = outcome.minTempF;
+    if (outcome.maxTempF != null) value.maxTempF = outcome.maxTempF;
+    if (outcome.matchedDate) value.matchedDate = outcome.matchedDate;
+    if (outcome.timeBasis) value.timeBasis = outcome.timeBasis;
+    if (outcome.sampleCount != null) value.sampleCount = outcome.sampleCount;
     if (outcome.cacheHit) value.cacheHit = true;
     sourceValues[key] = value;
     providerStatusDetails[outcome.providerKey || key] = {
@@ -221,6 +233,12 @@ function buildSourceDiagnostics(outcomes = []) {
     if (outcome.tempC != null) providerStatusDetails[outcome.providerKey || key].tempC = outcome.tempC;
     if (outcome.minTempC != null) providerStatusDetails[outcome.providerKey || key].minTempC = outcome.minTempC;
     if (outcome.maxTempC != null) providerStatusDetails[outcome.providerKey || key].maxTempC = outcome.maxTempC;
+    if (outcome.tempF != null) providerStatusDetails[outcome.providerKey || key].tempF = outcome.tempF;
+    if (outcome.minTempF != null) providerStatusDetails[outcome.providerKey || key].minTempF = outcome.minTempF;
+    if (outcome.maxTempF != null) providerStatusDetails[outcome.providerKey || key].maxTempF = outcome.maxTempF;
+    if (outcome.matchedDate) providerStatusDetails[outcome.providerKey || key].matchedDate = outcome.matchedDate;
+    if (outcome.timeBasis) providerStatusDetails[outcome.providerKey || key].timeBasis = outcome.timeBasis;
+    if (outcome.sampleCount != null) providerStatusDetails[outcome.providerKey || key].sampleCount = outcome.sampleCount;
     if (outcome.status !== 'ok') {
       ensembleFailureReasons.push(`${key}:${outcome.reason || outcome.status}`);
     }
@@ -690,6 +708,60 @@ function isUSCity(city) {
   return coords.found && coords.country === 'US';
 }
 
+function cToF(c) {
+  return (Number(c) * 9 / 5) + 32;
+}
+
+function aggregateHourlyTempsForTargetDate(hourlyTimes = [], hourlyTemps = [], targetDate) {
+  if (!Array.isArray(hourlyTimes) || !Array.isArray(hourlyTemps) || hourlyTimes.length === 0 || hourlyTemps.length === 0) {
+    return { found: false, reason: 'missing_hourly_temperatures' };
+  }
+
+  const matchingTemps = [];
+  let matchingHourCount = 0;
+  for (let i = 0; i < Math.min(hourlyTimes.length, hourlyTemps.length); i++) {
+    const localDate = String(hourlyTimes[i] || '').slice(0, 10);
+    if (localDate !== targetDate) continue;
+    matchingHourCount += 1;
+    const temp = Number(hourlyTemps[i]);
+    if (Number.isFinite(temp)) matchingTemps.push(temp);
+  }
+
+  if (matchingHourCount === 0) return { found: false, reason: 'target_date_not_found' };
+  if (matchingTemps.length === 0) return { found: false, reason: 'missing_hourly_temperatures' };
+
+  const minTemp = Math.min(...matchingTemps);
+  const maxTemp = Math.max(...matchingTemps);
+  return {
+    found: true,
+    sampleCount: matchingTemps.length,
+    minTemp,
+    maxTemp,
+    meanTemp: matchingTemps.reduce((sum, value) => sum + value, 0) / matchingTemps.length
+  };
+}
+
+function buildMarketAlignedForecast({ minTempC, maxTempC, source, confidence, matchedDate, timeBasis, sampleCount = null, rawTempUnit = 'C', minTempRaw = null, maxTempRaw = null } = {}) {
+  const meanTempC = (Number(minTempC) + Number(maxTempC)) / 2;
+  const minTempF = rawTempUnit === 'F' && Number.isFinite(minTempRaw) ? Number(minTempRaw) : cToF(minTempC);
+  const maxTempF = rawTempUnit === 'F' && Number.isFinite(maxTempRaw) ? Number(maxTempRaw) : cToF(maxTempC);
+  return {
+    avgTemp: maxTempC,
+    marketTemp: maxTempC,
+    meanTemp: meanTempC,
+    minTemp: minTempC,
+    maxTemp: maxTempC,
+    tempF: maxTempF,
+    minTempF,
+    maxTempF,
+    source,
+    confidence,
+    matchedDate,
+    timeBasis,
+    sampleCount
+  };
+}
+
 async function fetchOpenMeteo(lat, lon, date, resolvedCityKey = 'unknown') {
   return withForecastCache('openmeteo', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
     try {
@@ -697,31 +769,29 @@ async function fetchOpenMeteo(lat, lon, date, resolvedCityKey = 'unknown') {
         params: {
           latitude: lat,
           longitude: lon,
-          daily: 'temperature_2m_max,temperature_2m_min',
+          hourly: 'temperature_2m',
           forecast_days: 16,
           timezone: 'auto'
         },
         timeout: 10000
       });
 
-      const dateIndex = res.data.daily.time.findIndex(t => t === date);
-      if (dateIndex === -1) return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: 'target_date_not_found', providerKey: 'openmeteo' });
-
-      const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
-      const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-      if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-        return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: 'missing_daily_temperatures', providerKey: 'openmeteo' });
+      const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
+      if (!aggregate.found) {
+        return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: aggregate.reason, providerKey: 'openmeteo' });
       }
 
       return makeSourceOutcome('Open-Meteo', {
         providerKey: 'openmeteo',
-        forecast: {
-          avgTemp: (maxC + minC) / 2,
-          minTemp: minC,
-          maxTemp: maxC,
+        forecast: buildMarketAlignedForecast({
+          minTempC: aggregate.minTemp,
+          maxTempC: aggregate.maxTemp,
           source: 'Open-Meteo',
-          confidence: 0.75
-        }
+          confidence: 0.75,
+          matchedDate: date,
+          timeBasis: 'hourly_local_day',
+          sampleCount: aggregate.sampleCount
+        })
       });
     } catch (e) {
       return makeSourceOutcome('Open-Meteo', { status: 'fail', reason: sanitizeSourceReason(e), providerKey: 'openmeteo' });
@@ -748,13 +818,14 @@ async function fetchWttrIn(city, date, resolvedCityKey = 'unknown') {
 
       return makeSourceOutcome('wttr.in', {
         providerKey: 'wttr',
-        forecast: {
-          avgTemp: (maxC + minC) / 2,
-          minTemp: minC,
-          maxTemp: maxC,
+        forecast: buildMarketAlignedForecast({
+          minTempC: minC,
+          maxTempC: maxC,
           source: 'wttr.in',
-          confidence: 0.65
-        }
+          confidence: 0.65,
+          matchedDate: date,
+          timeBasis: 'daily_local_day'
+        })
       });
     } catch (e) {
       return makeSourceOutcome('wttr.in', { status: 'fail', reason: sanitizeSourceReason(e), providerKey: 'wttr' });
@@ -1106,7 +1177,6 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
     const { lat, lon } = coords;
     let nwsFailureReason = 'noaa_unavailable';
 
-    // Preferred: direct NWS API (free, no key; requires User-Agent)
     try {
       const ua = process.env.NOAA_USER_AGENT || 'WeatherClaw/1.0 (michaelperry1121@gmail.com)';
       const points = await axios.get(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, {
@@ -1117,9 +1187,9 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
         }
       });
 
-      const forecastUrl = points?.data?.properties?.forecast;
-      if (forecastUrl) {
-        const fc = await axios.get(forecastUrl, {
+      const forecastHourlyUrl = points?.data?.properties?.forecastHourly;
+      if (forecastHourlyUrl) {
+        const fc = await axios.get(forecastHourlyUrl, {
           timeout: 10000,
           headers: {
             'User-Agent': ua,
@@ -1128,50 +1198,51 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
         });
 
         const periods = fc?.data?.properties?.periods || [];
-        const dayPeriods = periods.filter(p => {
-          const d = String(p?.startTime || '').slice(0, 10);
-          return d === date;
-        });
-
-        if (dayPeriods.length) {
-          const tempsC = dayPeriods
-            .map(p => {
-              const t = Number(p?.temperature);
-              const unit = String(p?.temperatureUnit || 'F').toUpperCase();
-              if (!Number.isFinite(t)) return null;
-              return unit === 'C' ? t : fToC(t);
-            })
+        const matchingPeriods = periods.filter(p => String(p?.startTime || '').slice(0, 10) === date);
+        if (matchingPeriods.length) {
+          const tempsF = matchingPeriods
+            .map(p => Number(p?.temperature))
             .filter(v => Number.isFinite(v));
 
-          if (tempsC.length) {
-            const maxC = Math.max(...tempsC);
-            const minC = Math.min(...tempsC);
+          if (tempsF.length) {
+            const maxTempF = Math.max(...tempsF);
+            const minTempF = Math.min(...tempsF);
+            const maxTempC = fToC(maxTempF);
+            const minTempC = fToC(minTempF);
             return makeSourceOutcome('NOAA', {
               provider: 'NOAA NWS',
               providerKey: 'noaa',
-              forecast: {
-                avgTemp: (maxC + minC) / 2,
-                minTemp: minC,
-                maxTemp: maxC,
+              forecast: buildMarketAlignedForecast({
+                minTempC,
+                maxTempC,
                 source: 'NOAA NWS',
-                confidence: 0.88
-              }
+                confidence: 0.88,
+                matchedDate: date,
+                timeBasis: 'hourly_local_day',
+                sampleCount: tempsF.length,
+                rawTempUnit: 'F',
+                minTempRaw: minTempF,
+                maxTempRaw: maxTempF
+              })
             });
           }
+          nwsFailureReason = 'missing_hourly_temperatures';
+        } else {
+          nwsFailureReason = 'target_date_not_found';
         }
-        nwsFailureReason = 'target_date_not_found';
+      } else {
+        nwsFailureReason = 'noaa_hourly_unavailable';
       }
     } catch (e) {
       nwsFailureReason = sanitizeSourceReason(e, 'noaa_unavailable');
     }
 
-    // Fallback: Open-Meteo GFS proxy for NOAA-like signal
     try {
       const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
-          daily: 'temperature_2m_max,temperature_2m_min',
+          hourly: 'temperature_2m',
           forecast_days: 16,
           models: 'gfs_seamless',
           timezone: 'auto'
@@ -1179,25 +1250,21 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
         timeout: 10000
       });
 
-      const dateIndex = res.data.daily.time.findIndex(t => t === date);
-      if (dateIndex === -1) return makeSourceOutcome('NOAA', { status: 'fail', reason: 'target_date_not_found', providerKey: 'noaa' });
-
-      const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
-      const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-      if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-        return makeSourceOutcome('NOAA', { status: 'fail', reason: 'missing_daily_temperatures', providerKey: 'noaa' });
-      }
+      const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
+      if (!aggregate.found) return makeSourceOutcome('NOAA', { status: 'fail', reason: aggregate.reason, providerKey: 'noaa' });
 
       return makeSourceOutcome('NOAA', {
         provider: 'NOAA (GFS)',
         providerKey: 'noaa',
-        forecast: {
-          avgTemp: (maxC + minC) / 2,
-          minTemp: minC,
-          maxTemp: maxC,
+        forecast: buildMarketAlignedForecast({
+          minTempC: aggregate.minTemp,
+          maxTempC: aggregate.maxTemp,
           source: 'NOAA (GFS)',
-          confidence: 0.82
-        }
+          confidence: 0.82,
+          matchedDate: date,
+          timeBasis: 'hourly_local_day_gfs',
+          sampleCount: aggregate.sampleCount
+        })
       });
     } catch (e) {
       return makeSourceOutcome('NOAA', { status: 'fail', reason: sanitizeSourceReason(e, nwsFailureReason), providerKey: 'noaa' });
@@ -1237,13 +1304,14 @@ async function fetchXweather(city, date, lat, lon, resolvedCityKey = 'unknown') 
 
       return makeSourceOutcome('Xweather', {
         providerKey: 'xweather',
-        forecast: {
-          avgTemp: (maxC + minC) / 2,
-          minTemp: minC,
-          maxTemp: maxC,
+        forecast: buildMarketAlignedForecast({
+          minTempC: minC,
+          maxTempC: maxC,
           source: 'Xweather',
-          confidence: 0.83
-        }
+          confidence: 0.83,
+          matchedDate: date,
+          timeBasis: 'daily_local_day'
+        })
       });
     } catch (e) {
       return makeSourceOutcome('Xweather', { status: 'fail', reason: sanitizeSourceReason(e), providerKey: 'xweather' });
@@ -1254,12 +1322,11 @@ async function fetchXweather(city, date, lat, lon, resolvedCityKey = 'unknown') 
 async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
   return withForecastCache('openmeteo_ecmwf', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
     try {
-      // Try Open-Meteo with ECMWF model
       const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
-          daily: 'temperature_2m_max,temperature_2m_min',
+          hourly: 'temperature_2m',
           forecast_days: 16,
           models: 'ecmwf_ifs04',
           timezone: 'auto'
@@ -1267,12 +1334,12 @@ async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
         timeout: 10000
       });
 
-      const dateIndex = res.data.daily.time.findIndex(t => t === date);
-      if (dateIndex === -1) return makeSourceOutcome('ECMWF', { status: 'fail', reason: 'target_date_not_found', provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
+      const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
+      if (!aggregate.found) {
+        return makeSourceOutcome('ECMWF', { status: 'fail', reason: aggregate.reason, provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
+      }
 
-      const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
-      const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-      const payloadFailureReason = getECMWFPayloadFailureReason(minC, maxC);
+      const payloadFailureReason = getECMWFPayloadFailureReason(aggregate.minTemp, aggregate.maxTemp);
       if (payloadFailureReason) {
         return makeSourceOutcome('ECMWF', { status: 'fail', reason: payloadFailureReason, provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
       }
@@ -1280,13 +1347,15 @@ async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
       return makeSourceOutcome('ECMWF', {
         provider: 'Open-Meteo ECMWF',
         providerKey: 'openmeteo_ecmwf',
-        forecast: {
-          avgTemp: (maxC + minC) / 2,
-          minTemp: minC,
-          maxTemp: maxC,
+        forecast: buildMarketAlignedForecast({
+          minTempC: aggregate.minTemp,
+          maxTempC: aggregate.maxTemp,
           source: 'ECMWF',
-          confidence: 0.90
-        }
+          confidence: 0.90,
+          matchedDate: date,
+          timeBasis: 'hourly_local_day',
+          sampleCount: aggregate.sampleCount
+        })
       });
     } catch (e) {
       return makeSourceOutcome('ECMWF', { status: 'fail', reason: sanitizeSourceReason(e), provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
@@ -2043,6 +2112,8 @@ module.exports = {
   normalizeCityKey,
   resolveCityCoords,
   sanitizeSourceReason,
+  aggregateHourlyTempsForTargetDate,
+  buildMarketAlignedForecast,
   pickWttrForecastDay,
   makeSourceOutcome,
   buildSourceDiagnostics,
