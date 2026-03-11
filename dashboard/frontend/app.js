@@ -143,6 +143,47 @@ function initCharts(){
 }
 
 function setText(id,v){const e=document.getElementById(id); if(e)e.textContent=v;}
+function escapeHtml(value){
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function formatPercent(value){
+  const n = Number(value);
+  return Number.isFinite(n) ? `${Math.round(n * 10) / 10}%` : '—';
+}
+function normalizeManualOutcome(edge, fallbackOutcome='yes'){
+  const direction = String(edge?.direction || '').toUpperCase();
+  if (direction.includes('NO')) return 'no';
+  if (direction.includes('YES')) return 'yes';
+  return fallbackOutcome;
+}
+function hydrateManualTrade(edge, fallback={}){
+  if (!edge && !fallback) return;
+  const marketId = edge?.id ?? fallback.id ?? '';
+  const marketTitle = edge?.market || edge?.question || fallback.market || '';
+  const amountRaw = edge?.recommendedSize ?? fallback.size ?? document.getElementById('manual-amount')?.value ?? 5;
+  const outcome = normalizeManualOutcome(edge, fallback.outcome || 'yes');
+  const marketIdEl = document.getElementById('manual-market-id');
+  if (marketIdEl) {
+    marketIdEl.value = marketId;
+    marketIdEl.dataset.autofilled = 'true';
+  }
+  const titleEl = document.getElementById('manual-market-title');
+  if (titleEl) titleEl.value = marketTitle;
+  const outcomeEl = document.getElementById('manual-outcome');
+  if (outcomeEl) outcomeEl.value = outcome;
+  const amountEl = document.getElementById('manual-amount');
+  if (amountEl) amountEl.value = Math.min(10, Number(amountRaw || 5));
+  setText('manual-direction', edge?.direction || '—');
+  setText('manual-confidence', formatPercent(edge?.overallConfidence ?? edge?.confidence));
+  setText('manual-market-prob', formatPercent(edge?.marketProbPercent ?? edge?.marketProb));
+  setText('manual-forecast-prob', formatPercent(edge?.forecastProbPercent ?? edge?.forecastProb));
+  marketIdEl?.scrollIntoView({behavior:'smooth', block:'center'});
+}
 function isUntrustedEmptyBankrPayload(payload){
   return (payload?.status === 'completed')
     && ((payload?.positions?.length || 0) === 0)
@@ -451,16 +492,23 @@ function renderOpportunities(rows){
     const selectedEdge = Number.isInteger(idx) && idx >= 0
       ? (group === 'watchlist' ? watchlistEdges[idx] : actionableEdges[idx])
       : null;
-    if (selectedEdge) renderEnsembleWeights(selectedEdge);
+    if (selectedEdge) {
+      renderEnsembleWeights(selectedEdge);
+      hydrateManualTrade(selectedEdge, {
+        id: card.dataset.id,
+        market: card.dataset.market,
+        outcome: card.dataset.outcome,
+        size: card.dataset.size
+      });
+      return;
+    }
 
-    if (card.dataset.actionable !== 'true') return;
-    const mktIdEl = document.getElementById('manual-market-id');
-    mktIdEl.value=card.dataset.id||'';
-    mktIdEl.dataset.autofilled = 'true';
-    document.getElementById('manual-market-title').value=card.dataset.market||'';
-    document.getElementById('manual-outcome').value=card.dataset.outcome||'yes';
-    document.getElementById('manual-amount').value=Math.min(10, Number(card.dataset.size||5));
-    mktIdEl?.scrollIntoView({behavior:'smooth', block:'center'});
+    hydrateManualTrade(null, {
+      id: card.dataset.id,
+      market: card.dataset.market,
+      outcome: card.dataset.outcome,
+      size: card.dataset.size
+    });
   });
 }
 
@@ -481,32 +529,35 @@ function updateScanList(scan){
   window.lastScanData = scan; // Store for UI split
   window.lastReconciliationHistory = scan?.reconciliationHistory || scan?.summary?.reconciliationHistory || window.lastReconciliationHistory || [];
   const { allEdges, actionableEdges } = getScanBuckets(scan);
+  const hasPrefillableEdges = allEdges.length > 0;
   lastOpportunities = actionableEdges;
   hasActionableEdges = actionableEdges.length > 0;
   setScanLoading(false);
 
-  // Manage autofill notice and hint text based on actionable edge availability
+  // Manage autofill notice and hint text based on visible opportunity availability
   const autofillNotice = document.getElementById('autofill-notice');
   const autofillHint = document.getElementById('opp-autofill-hint');
-  if (autofillNotice) autofillNotice.classList.toggle('hidden', hasActionableEdges);
+  if (autofillNotice) autofillNotice.classList.toggle('hidden', hasPrefillableEdges);
   if (autofillHint) {
-    autofillHint.textContent = hasActionableEdges
-      ? '(tap card to autofill manual trade)'
-      : '(no actionable edges — autofill disabled)';
-    autofillHint.classList.toggle('text-slate-500', !hasActionableEdges);
-    autofillHint.classList.toggle('text-slate-400', hasActionableEdges);
+    autofillHint.textContent = hasPrefillableEdges
+      ? '(tap card to prefill manual trade)'
+      : '(no opportunities — prefill disabled)';
+    autofillHint.classList.toggle('text-slate-500', !hasPrefillableEdges);
+    autofillHint.classList.toggle('text-slate-400', hasPrefillableEdges);
   }
 
-  // If no actionable edges, clear stale autofill values from the manual trade form
-  if (!hasActionableEdges) {
+  // If no visible opportunities remain, clear stale autofill values from the manual trade form
+  if (!hasPrefillableEdges) {
     const mktId = document.getElementById('manual-market-id');
     const mktTitle = document.getElementById('manual-market-title');
-    // Only clear if the values look like they were autofilled (not manually typed)
-    // We clear when both id and title are set (typical autofill pattern)
     if (mktId && mktTitle && mktId.dataset.autofilled === 'true') {
       mktId.value = '';
       mktTitle.value = '';
       delete mktId.dataset.autofilled;
+      setText('manual-direction', '—');
+      setText('manual-confidence', '—');
+      setText('manual-market-prob', '—');
+      setText('manual-forecast-prob', '—');
     }
   }
 
@@ -556,6 +607,40 @@ function renderEnsembleWeights(edge){
     el.innerHTML = 'No edge selected yet.';
     return;
   }
+
+  const sourceStatus = edge.sourceStatus || {};
+  const sourceValues = edge.sourceValues || {};
+  const sourceReasons = edge.sourceReasons || {};
+  const activeWeights = edge.activeWeights || edge.activeSourceWeights || {};
+  const providerLabels = { ecmwf: 'ECMWF', openmeteo: 'Open-Meteo', noaa: 'NOAA', xweather: 'Xweather', wttr: 'wttr.in' };
+  const providerKeys = [...new Set([
+    'ecmwf', 'openmeteo', 'noaa', 'xweather', 'wttr',
+    ...Object.keys(sourceStatus),
+    ...Object.keys(sourceValues),
+    ...Object.keys(sourceReasons),
+    ...Object.keys(activeWeights)
+  ])].filter(key => sourceStatus[key] || sourceValues[key] || sourceReasons[key] || activeWeights[key] != null);
+
+  if (providerKeys.length) {
+    el.innerHTML = providerKeys.map((key) => {
+      const status = sourceStatus[key] || sourceValues[key]?.status || (activeWeights[key] != null ? 'ok' : 'unknown');
+      const reason = sourceReasons[key] || sourceValues[key]?.reason || null;
+      const provider = sourceValues[key]?.provider || null;
+      const tempC = sourceValues[key]?.tempC;
+      const minTempC = sourceValues[key]?.minTempC;
+      const maxTempC = sourceValues[key]?.maxTempC;
+      const weight = activeWeights[key];
+      const tempSnippet = tempC != null
+        ? ` · temp=${Number(tempC).toFixed(1)}°C${minTempC != null && maxTempC != null ? ` (${Number(minTempC).toFixed(1)}→${Number(maxTempC).toFixed(1)})` : ''}`
+        : '';
+      const reasonSnippet = reason ? ` · reason=${escapeHtml(reason)}` : '';
+      const providerSnippet = provider ? ` · provider=${escapeHtml(provider)}` : '';
+      const weightSnippet = weight != null ? ` · w=${Number(weight).toFixed(3)}` : '';
+      return `<div class="mb-1"><span class="text-slate-200">${providerLabels[key] || escapeHtml(key)}</span>: <span class="${status==='ok'?'text-emerald-300':(status==='na'?'text-slate-400':'text-amber-300')}">${escapeHtml(status)}</span>${weightSnippet}${tempSnippet}${providerSnippet}${reasonSnippet}</div>`;
+    }).join('');
+    return;
+  }
+
   const weights = edge.ensembleWeights || {};
   const detailed = edge.ensembleSourcesDetailed || [];
   if (!Object.keys(weights).length && !detailed.length) {
@@ -564,7 +649,7 @@ function renderEnsembleWeights(edge){
   }
   const rows = (detailed.length ? detailed : Object.entries(weights).map(([name, normalizedWeight]) => ({ name, normalizedWeight, temp: null, confidence: null })))
     .sort((a,b)=>Number(b.normalizedWeight||0)-Number(a.normalizedWeight||0));
-  el.innerHTML = rows.map(r => `<div class="mb-1"><span class="text-slate-200">${r.name}</span>: w=${Number(r.normalizedWeight||0).toFixed(3)}${r.temp!=null ? ` · temp=${Number(r.temp).toFixed(1)}°C` : ''}${r.confidence!=null ? ` · conf=${Math.round(Number(r.confidence||0)*100)}%` : ''}</div>`).join('');
+  el.innerHTML = rows.map(r => `<div class="mb-1"><span class="text-slate-200">${escapeHtml(r.name)}</span>: w=${Number(r.normalizedWeight||0).toFixed(3)}${r.temp!=null ? ` · temp=${Number(r.temp).toFixed(1)}°C` : ''}${r.confidence!=null ? ` · conf=${Math.round(Number(r.confidence||0)*100)}%` : ''}</div>`).join('');
 }
 
 initCharts();

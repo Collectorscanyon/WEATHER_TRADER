@@ -72,6 +72,12 @@ test('buildSourceDiagnostics emits structured provider status labels and reasons
     wttr: { status: 'fail', reason: 'target_date_not_found' }
   });
 
+  assert.deepEqual(diagnostics.sourceReasons, {
+    noaa: 'non_us_city',
+    xweather: 'missing_credentials',
+    wttr: 'target_date_not_found'
+  });
+
   assert.deepEqual(diagnostics.ensembleFailureReasons, [
     'noaa:non_us_city',
     'xweather:missing_credentials',
