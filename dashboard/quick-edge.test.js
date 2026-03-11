@@ -7,7 +7,8 @@ const {
   resolveCityCoords,
   pickWttrForecastDay,
   makeSourceOutcome,
-  buildSourceDiagnostics
+  buildSourceDiagnostics,
+  getECMWFPayloadFailureReason
 } = require('./quick-edge');
 
 test('normalizeCityKey strips accents and normalizes separators', () => {
@@ -42,6 +43,13 @@ test('pickWttrForecastDay selects the requested target date instead of the first
   assert.equal(pickWttrForecastDay(weather, '2026-03-12'), null);
 });
 
+test('getECMWFPayloadFailureReason hard-fails bogus zero payloads but keeps real non-zero days', () => {
+  assert.equal(getECMWFPayloadFailureReason(0, 0), 'invalid_zero_payload');
+  assert.equal(getECMWFPayloadFailureReason(Number.NaN, 10), 'missing_daily_temperatures');
+  assert.equal(getECMWFPayloadFailureReason(-1.2, 3.4), null);
+  assert.equal(getECMWFPayloadFailureReason(0, 6.2), null);
+});
+
 test('buildSourceDiagnostics emits structured provider status labels and reasons', () => {
   const diagnostics = buildSourceDiagnostics([
     makeSourceOutcome('ECMWF', { forecast: { avgTemp: 12.4, minTemp: 10.2, maxTemp: 14.6 } }),
@@ -62,6 +70,12 @@ test('buildSourceDiagnostics emits structured provider status labels and reasons
     noaa: { status: 'na', reason: 'non_us_city' },
     xweather: { status: 'misconfigured', reason: 'missing_credentials' },
     wttr: { status: 'fail', reason: 'target_date_not_found' }
+  });
+
+  assert.deepEqual(diagnostics.sourceReasons, {
+    noaa: 'non_us_city',
+    xweather: 'missing_credentials',
+    wttr: 'target_date_not_found'
   });
 
   assert.deepEqual(diagnostics.ensembleFailureReasons, [

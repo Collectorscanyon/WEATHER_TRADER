@@ -138,6 +138,12 @@ function makeSourceOutcome(name, { status = 'ok', reason = null, forecast = null
   };
 }
 
+function getECMWFPayloadFailureReason(minTempC, maxTempC) {
+  if (!Number.isFinite(minTempC) || !Number.isFinite(maxTempC)) return 'missing_daily_temperatures';
+  if (minTempC === 0 && maxTempC === 0) return 'invalid_zero_payload';
+  return null;
+}
+
 function pickWttrForecastDay(weatherEntries = [], targetDate) {
   if (!Array.isArray(weatherEntries)) return null;
   return weatherEntries.find(day => String(day?.date || '') === String(targetDate)) || null;
@@ -157,11 +163,13 @@ function sourceFieldKey(name) {
 function buildSourceDiagnostics(outcomes = []) {
   const sourceStatus = {};
   const sourceValues = {};
+  const sourceReasons = {};
   const ensembleFailureReasons = [];
 
   for (const outcome of outcomes) {
     const key = sourceFieldKey(outcome.name);
     sourceStatus[key] = outcome.status;
+    if (outcome.reason) sourceReasons[key] = outcome.reason;
     const value = { status: outcome.status };
     if (outcome.provider && outcome.provider !== outcome.name) value.provider = outcome.provider;
     if (outcome.reason) value.reason = outcome.reason;
@@ -177,6 +185,7 @@ function buildSourceDiagnostics(outcomes = []) {
   return {
     sourceStatus,
     sourceValues,
+    sourceReasons,
     ensembleFailureReasons: [...new Set(ensembleFailureReasons)]
   };
 }
@@ -1167,9 +1176,9 @@ async function fetchECMWF(lat, lon, city, date) {
 
     const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
     const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-
-    if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-      return makeSourceOutcome('ECMWF', { status: 'fail', reason: 'missing_daily_temperatures' });
+    const payloadFailureReason = getECMWFPayloadFailureReason(minC, maxC);
+    if (payloadFailureReason) {
+      return makeSourceOutcome('ECMWF', { status: 'fail', reason: payloadFailureReason });
     }
 
     return makeSourceOutcome('ECMWF', {
@@ -1266,6 +1275,7 @@ async function fetchEnsembleForecast(city, date) {
     rawSources: sources,
     sourceStatus: diagnostics.sourceStatus,
     sourceValues: diagnostics.sourceValues,
+    sourceReasons: diagnostics.sourceReasons,
     ensembleSourceCount: sources.length,
     ensembleDegraded: sources.length < 2 || diagnostics.ensembleFailureReasons.length > 0,
     ensembleFailureReasons: diagnostics.ensembleFailureReasons,
@@ -1629,6 +1639,7 @@ async function scan() {
       })),
       sourceStatus: forecast.sourceStatus || {},
       sourceValues: forecast.sourceValues || {},
+      sourceReasons: forecast.sourceReasons || {},
       ensembleSourceCount: forecast.ensembleSourceCount || (forecast.sources?.length || 1),
       ensembleDegraded: Boolean(forecast.ensembleDegraded),
       ensembleFailureReasons: forecast.ensembleFailureReasons || [],
@@ -1882,6 +1893,7 @@ module.exports = {
   pickWttrForecastDay,
   makeSourceOutcome,
   buildSourceDiagnostics,
+  getECMWFPayloadFailureReason,
   __test: { computeForecastProviderStatus }
 };
 

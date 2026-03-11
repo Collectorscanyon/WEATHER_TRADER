@@ -218,7 +218,7 @@ test('frontend scan rendering keeps actionable opportunities and disables autofi
   assert.match(scanList.innerHTML, /Watchlist \/ Excluded Climate Markets/);
   assert.match(scanList.innerHTML, /data-actionable="true"/);
   assert.doesNotMatch(scanList.innerHTML, /data-id="w1"[^>]*data-actionable="true"/);
-  assert.equal(autofillHint.textContent, '(tap card to autofill manual trade)');
+  assert.equal(autofillHint.textContent, '(tap card to prefill manual trade)');
   assert.equal(typeof autofillNotice.classList.toggle, 'function');
 });
 
@@ -421,9 +421,9 @@ test('gamma fallback cards are not actionable and cannot autofill', () => {
   const scanList = document.getElementById('scan-list');
   // Fallback section must not contain data-actionable="true"
   assert.doesNotMatch(scanList.innerHTML, /data-actionable="true"/);
-  // No autofill hint should be active
+  // No prefill hint should be active
   const autofillHint = document.getElementById('opp-autofill-hint');
-  assert.equal(autofillHint.textContent, '(no actionable edges — autofill disabled)');
+  assert.equal(autofillHint.textContent, '(no opportunities — prefill disabled)');
 });
 
 test('classifyTradeResult returns warn tone for dryRun orders', () => {
@@ -693,10 +693,10 @@ test('clicking a watchlist card updates ensemble panel with selected edge data',
   class FakeWebSocket { constructor(){ this.readyState = 1; } addEventListener() {} send() {} }
   FakeWebSocket.OPEN = 1;
   const sampleScan = {
-    edges: [{ id: 'a1', market: 'City A', direction: 'BUY YES', edge: 40, overallConfidence: 80, ensembleSourcesDetailed: [{ name: 'NOAA', normalizedWeight: 0.7, temp: 21, confidence: 0.8 }] }],
+    edges: [{ id: 'a1', market: 'City A', direction: 'BUY YES', recommendedSize: 5, marketProb: 40, forecastProb: 61, overallConfidence: 80, ensembleSourcesDetailed: [{ name: 'NOAA', normalizedWeight: 0.7, temp: 21, confidence: 0.8 }] }],
     allEdges: [
-      { id: 'a1', market: 'City A', direction: 'BUY YES', edge: 40, overallConfidence: 80, ensembleSourcesDetailed: [{ name: 'NOAA', normalizedWeight: 0.7, temp: 21, confidence: 0.8 }] },
-      { id: 'w1', market: 'Watch', direction: 'BUY NO', edge: 12, overallConfidence: 55, ensembleSourcesDetailed: [{ name: 'ECMWF', normalizedWeight: 0.9, temp: 10, confidence: 0.6 }] }
+      { id: 'a1', market: 'City A', direction: 'BUY YES', recommendedSize: 5, marketProb: 40, forecastProb: 61, overallConfidence: 80, ensembleSourcesDetailed: [{ name: 'NOAA', normalizedWeight: 0.7, temp: 21, confidence: 0.8 }] },
+      { id: 'w1', market: 'Watch', direction: 'BUY NO', recommendedSize: 4, marketProb: 27, forecastProb: 43, overallConfidence: 55, sourceStatus: { ecmwf: 'fail', noaa: 'ok' }, sourceValues: { ecmwf: { status: 'fail', reason: 'invalid_zero_payload' }, noaa: { status: 'ok', provider: 'NOAA NWS', tempC: 10.4, minTempC: 8.1, maxTempC: 12.7 } }, sourceReasons: { ecmwf: 'invalid_zero_payload' }, activeWeights: { noaa: 0.9 }, ensembleSourcesDetailed: [{ name: 'ECMWF', normalizedWeight: 0.9, temp: 10, confidence: 0.6 }] }
     ],
     reconciliationHistory: []
   };
@@ -726,7 +726,18 @@ test('clicking a watchlist card updates ensemble panel with selected edge data',
   cards[1].onclick();
   const panel = document.getElementById('ensemble-weights');
   assert.match(panel.innerHTML, /ECMWF/);
+  assert.match(panel.innerHTML, /invalid_zero_payload/);
+  assert.doesNotMatch(panel.innerHTML, /temp=0\.0°C/);
+  assert.match(panel.innerHTML, /NOAA/);
   assert.match(panel.innerHTML, /w=0\.900/);
+  assert.equal(document.getElementById('manual-market-id').value, 'w1');
+  assert.equal(document.getElementById('manual-market-title').value, 'Watch');
+  assert.equal(document.getElementById('manual-outcome').value, 'no');
+  assert.equal(document.getElementById('manual-amount').value, 4);
+  assert.equal(document.getElementById('manual-direction').textContent, 'BUY NO');
+  assert.equal(document.getElementById('manual-confidence').textContent, '55%');
+  assert.equal(document.getElementById('manual-market-prob').textContent, '27%');
+  assert.equal(document.getElementById('manual-forecast-prob').textContent, '43%');
 });
 
 test('normalizeCandidateMarketId rejects junk tokens and accepts valid IDs', () => {
