@@ -217,6 +217,22 @@ function getBankrPositionsUiState(payload) {
   return { showPositions: false, closeEnabled: false, message: null };
 }
 
+function shortPositionId(id=''){
+  const raw = String(id || '');
+  if (!raw) return '';
+  if (raw.length <= 18) return raw;
+  return `${raw.slice(0,8)}…${raw.slice(-6)}`;
+}
+
+function isUnresolvedPosition(p = {}){
+  const title = String(p.marketTitle || p.market || '').trim();
+  const side = String(p.side || p.action || p.direction || '').toUpperCase();
+  const source = String(p.source || '').toLowerCase();
+  return (!title || /^open position\s+0x[a-f0-9]{16,}$/i.test(title) || /^position\s+0x[a-f0-9]{16,}$/i.test(title))
+    && (side === '' || side === 'UNKNOWN')
+    && (source.includes('stale-cache') || source.includes('bankr-cache') || source.includes('bankr'));
+}
+
 function renderPositionCards(positions){
   const wrap=document.getElementById('positions-cards');
   if(!wrap) { console.error('positions-cards element not found'); return; }
@@ -227,12 +243,17 @@ function renderPositionCards(positions){
   try {
   wrap.innerHTML = rows.map((p)=>{
     const mid = p.marketId||p.conditionId||'';
-    const titleRaw = (p.marketTitle||p.market||mid||'');
-    const title = titleRaw.replace(/"/g,'&quot;');
+    const unresolved = isUnresolvedPosition(p);
+    const fallbackTitle = unresolved ? `Open Position ${shortPositionId(mid)}` : (p.marketTitle||p.market||mid||'');
+    const titleRaw = fallbackTitle || mid || '';
+    const title = escapeHtml(titleRaw);
+    const fullMid = escapeHtml(mid);
     const pnlPct = (p.pnlPercent!=null)?Number(p.pnlPercent).toFixed(1):null;
     const pnlUsd = (p.pnlUsd!=null)?Number(p.pnlUsd).toFixed(2):null;
     const side = p.side || p.action || p.direction || '-';
     const date = p.dateBucket || p.date || (p.endDate?String(p.endDate).slice(0,10):'');
+    const source = String(p.source || '');
+    const sourceLabel = source ? escapeHtml(source.replace(/-/g, ' ')) : null;
 
     // size may be null/unknown if Bankr doesn't compute notional; display shares-based estimate when possible
     const size = (p.sizeUSD==null ? null : Number(p.sizeUSD));
@@ -241,13 +262,17 @@ function renderPositionCards(positions){
     const current = (p.currentPrice!=null ? Number(p.currentPrice) : null);
     const estNotional = (size==null || size===0) && shares!=null && entry!=null ? (shares*entry) : null;
 
-    return `<article class="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2" data-mid="${mid}" data-title="${title}" data-side="${side}">
+    return `<article class="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2" data-mid="${fullMid}" data-title="${title}" data-side="${escapeHtml(side)}">
       <div class="flex items-start justify-between gap-2">
-        <div class="font-semibold text-sm leading-5">${title}</div>
+        <div>
+          <div class="font-semibold text-sm leading-5">${title}</div>
+          ${unresolved ? `<div class="text-[11px] text-amber-300 mt-1">unresolved position id · ${fullMid}</div>` : ''}
+          ${sourceLabel ? `<div class="text-[11px] text-slate-500 mt-1">source: ${sourceLabel}</div>` : ''}
+        </div>
         <span class="text-[11px] px-2 py-1 rounded bg-slate-700 whitespace-nowrap">${date || '-'}</span>
       </div>
       <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-        <div><span class="text-slate-400">Side:</span> ${side}</div>
+        <div><span class="text-slate-400">Side:</span> ${escapeHtml(side)}</div>
         <div><span class="text-slate-400">Shares:</span> ${shares!=null?shares.toFixed(2):'-'}</div>
         <div><span class="text-slate-400">Entry:</span> ${entry!=null ? (entry*100).toFixed(2)+'%' : '-'}</div>
         <div><span class="text-slate-400">Current:</span> ${current!=null ? (current*100).toFixed(2)+'%' : '-'}</div>
@@ -255,10 +280,10 @@ function renderPositionCards(positions){
         <div><span class="text-slate-400">PnL:</span> ${pnlUsd!=null?('$'+pnlUsd):'-'} (${pnlPct!=null?(pnlPct+'%'):'-'})</div>
       </div>
       <div class="flex items-center justify-between gap-2 pt-1">
-        <label class="flex items-center gap-2 text-xs"><input type="checkbox" class="pos-select" data-mid="${mid}" data-title="${title}" data-side="${side}"/> Select</label>
+        <label class="flex items-center gap-2 text-xs"><input type="checkbox" class="pos-select" data-mid="${fullMid}" data-title="${title}" data-side="${escapeHtml(side)}"/> Select</label>
         <div class="flex items-center gap-2 text-xs">
           <span class="text-slate-400">Close %</span>
-          <input class="pos-percent bg-slate-800 border border-slate-700 rounded px-2 py-1 w-20" type="number" min="1" max="100" value="100" data-mid="${mid}" />
+          <input class="pos-percent bg-slate-800 border border-slate-700 rounded px-2 py-1 w-20" type="number" min="1" max="100" value="100" data-mid="${fullMid}" />
         </div>
       </div>
     </article>`;

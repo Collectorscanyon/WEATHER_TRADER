@@ -1610,20 +1610,63 @@ function normalizeCandidateMarketId(value) {
   return null;
 }
 
+function toFiniteNumberOrNull(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeBankrPosition(position = {}, source = 'bankr') {
+  const rawId = position.marketId ?? position.market_id ?? position.conditionId ?? position.condition_id ?? position.id ?? null;
+  const normalizedId = normalizeCandidateMarketId(rawId);
+  const fallbackId = normalizedId || String(rawId || '').trim();
+  const title = String(position.marketTitle ?? position.market_title ?? position.title ?? position.market ?? position.question ?? '').trim();
+  return {
+    marketId: fallbackId,
+    marketTitle: title || `Open Position ${fallbackId || 'unknown'}`,
+    side: position.side || position.outcome || position.action || position.direction || 'UNKNOWN',
+    action: position.action || position.side || position.outcome || position.direction || 'UNKNOWN',
+    sizeUSD: toFiniteNumberOrNull(position.sizeUSD ?? position.size_usd ?? position.size ?? position.amount),
+    shares: toFiniteNumberOrNull(position.shares),
+    entryPrice: toFiniteNumberOrNull(position.entryPrice ?? position.entry_price ?? position.avgEntryPrice ?? position.avg_entry_price),
+    currentPrice: toFiniteNumberOrNull(position.currentPrice ?? position.current_price ?? position.curPrice),
+    pnlPercent: toFiniteNumberOrNull(position.pnlPercent ?? position.pnl_percent ?? position.returnPercent),
+    pnlUsd: toFiniteNumberOrNull(position.pnlUsd ?? position.pnl_usd ?? position.pnl),
+    status: 'open',
+    dateBucket: position.dateBucket || position.date || null,
+    timestamp: position.timestamp || position.updatedAt || position.updated_at || null,
+    source
+  };
+}
+
 function extractMarketIds(text = '') {
   const t = String(text || '');
   const acceptedIds = new Set();
   const rejectedIds = [];
+  const richPositionsById = new Map();
   let reliable = false;
 
   const consider = (candidate) => {
     const normalized = normalizeCandidateMarketId(candidate);
     if (normalized) {
       acceptedIds.add(normalized);
-      return true;
+      return normalized;
     }
     if (String(candidate || '').trim()) rejectedIds.push(String(candidate).trim());
-    return false;
+    return null;
+  };
+
+  const capturePositionArray = (arr, source = 'bankr') => {
+    if (!Array.isArray(arr)) return;
+    reliable = true;
+    for (const position of arr) {
+      if (!position || typeof position !== 'object') continue;
+      const normalizedId = consider(position.marketId ?? position.market_id ?? position.conditionId ?? position.condition_id ?? position.id);
+      if (!normalizedId) continue;
+      const normalized = normalizeBankrPosition(position, source);
+      normalized.marketId = normalizedId;
+      richPositionsById.set(normalizedId, normalized);
+    }
   };
 
   const jsonMatch = t.match(/\{[\s\S]*\}/);
@@ -1635,6 +1678,9 @@ function extractMarketIds(text = '') {
         arr.forEach(consider);
         reliable = true;
       }
+      capturePositionArray(parsed?.positions, 'bankr');
+      capturePositionArray(parsed?.open_positions, 'bankr');
+      capturePositionArray(parsed?.data, 'bankr');
     } catch {}
   }
 
@@ -1671,6 +1717,7 @@ function extractMarketIds(text = '') {
 
   return {
     ids: Array.from(acceptedIds),
+    richPositions: Array.from(richPositionsById.values()),
     reliable,
     rejectedIds,
     rejectedIdsCount: rejectedIds.length,
@@ -1807,9 +1854,10 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     const prompt = [
       'List ALL of my currently OPEN positions on Polymarket.',
       'Include every open position regardless of category.',
-      'Return EXACTLY JSON on a single line:',
-      '{"open_market_ids":["<id>","<id>"]}',
-      'If none are open, return: {"open_market_ids":[]}',
+      'Return EXACTLY JSON on a single line with BOTH readable position objects and ids:',
+      '{"positions":[{"market_id":"<id>","market_title":"<title>","side":"YES|NO","shares":0,"entry_price":0,"current_price":0,"pnl_percent":0,"pnl_usd":0}],"open_market_ids":["<id>","<id>"]}',
+      'If a numeric field is unknown, use null.',
+      'If none are open, return: {"positions":[],"open_market_ids":[]}',
       'Do not include any other text.'
     ].join(' ');
 
@@ -1874,7 +1922,8 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
       ids: parsed.ids,
       fetchedAt,
       reliable: !!parsed.reliable,
-      raw: String(result.response || '').slice(0, 500)
+      raw: String(result.response || '').slice(0, 500),
+      richPositions: parsed.richPositions || null
     };
     saveBankrOpenCache();
     const rawSnippet = String(result.response || '').slice(0, 300).replace(/[\n\r]+/g, ' ');
@@ -1884,7 +1933,7 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
     bankrPositionsState = { ...bankrPositionsState, status, terminal: true, reliable: !!parsed.reliable, authoritative: true, failureClass: null, statusDetail: 'prompt_success', error: null, warning: null, source: 'bankr', fetchedAt, lastSuccessAt: fetchedAt, verificationSummary: result.verificationSummary || `prompt: ${parsed.ids.length} position(s)`, parseDiagnostics: { rawResponsePreview: parsed.rawResponsePreview, idsExtractedCount: parsed.idsExtractedCount, rejectedIdsCount: parsed.rejectedIdsCount }, budgetBlocked: false };
     saveBankrPositionsState();
 
-    return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr' };
+    return { success: true, ids: parsed.ids, reliable: !!parsed.reliable, source: 'bankr', richPositions: parsed.richPositions || null };
   })();
 
   // Always set the singleton to prevent duplicate jobs
@@ -2934,6 +2983,8 @@ module.exports = {
     },
     runStartupDecisionLedgerReconcile: () => reconcileDecisionLedgerOnStartup(),
     normalizeCandidateMarketId,
+    normalizeBankrPosition,
+    extractMarketIds,
     getCalibrationDiagnostics,
     loadJsonWithFallback,
     setCalibrationArtifactsForTest: (next = {}) => {

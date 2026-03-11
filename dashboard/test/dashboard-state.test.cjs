@@ -39,6 +39,33 @@ test('runQuickEdgeWithSpawn clears scanInFlight after child process error', asyn
   assert.equal(__test.getScanInFlight(), false);
 });
 
+test('extractMarketIds parses structured Bankr position JSON and keeps readable metadata', () => {
+  const parsed = __test.extractMarketIds(JSON.stringify({
+    positions: [
+      {
+        market_id: '0xc6a50a6482d79a87c55db29bef567ebad5403704f8def88c93150eeec0def45b',
+        market_title: 'Will the highest temperature in New York City be 60°F or higher on March 12?',
+        side: 'NO',
+        shares: 12.5,
+        entry_price: 0.41,
+        current_price: 0.55,
+        pnl_percent: 34.1,
+        pnl_usd: 1.72
+      }
+    ],
+    open_market_ids: ['0xc6a50a6482d79a87c55db29bef567ebad5403704f8def88c93150eeec0def45b']
+  }));
+
+  assert.equal(parsed.reliable, true);
+  assert.equal(parsed.ids.length, 1);
+  assert.equal(parsed.ids[0], '0xc6a50a6482d79a87c55db29bef567ebad5403704f8def88c93150eeec0def45b');
+  assert.equal(parsed.richPositions.length, 1);
+  assert.equal(parsed.richPositions[0].marketTitle, 'Will the highest temperature in New York City be 60°F or higher on March 12?');
+  assert.equal(parsed.richPositions[0].side, 'NO');
+  assert.equal(parsed.richPositions[0].shares, 12.5);
+  assert.equal(parsed.richPositions[0].entryPrice, 0.41);
+});
+
 test('bankr payload normalizes timeout and stale cache as terminal degraded states', () => {
   __test.setBankrTestState(
     {
@@ -658,6 +685,21 @@ test('getBankrPositionsUiState warns for completed with rejected IDs and zero po
   assert.equal(state.showPositions, false);
   assert.equal(state.closeEnabled, false);
   assert.match(state.message, /empty result not trusted/i);
+});
+
+test('renderPositionCards shortens unresolved stale-cache ids and labels the source', () => {
+  const { sandbox, document } = makeFrontendSandbox({ edges: [], allEdges: [], reconciliationHistory: [] });
+  const positions = [{
+    marketId: '0xc6a50a6482d79a87c55db29bef567ebad5403704f8def88c93150eeec0def45b',
+    marketTitle: 'Open Position 0xc6a50a6482d79a87c55db29bef567ebad5403704f8def88c93150eeec0def45b',
+    side: 'UNKNOWN',
+    source: 'stale-cache'
+  }];
+  vm.runInContext(`renderPositionCards(${JSON.stringify(positions)})`, sandbox);
+  const html = document.getElementById('positions-cards').innerHTML;
+  assert.match(html, /Open Position 0xc6a50a…def45b/);
+  assert.match(html, /unresolved position id/i);
+  assert.match(html, /source: stale cache/i);
 });
 
 test('clicking a watchlist card updates ensemble panel with selected edge data', () => {
