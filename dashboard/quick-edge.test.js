@@ -5,6 +5,7 @@ const {
   ENSEMBLE_BASE_WEIGHTS,
   normalizeCityKey,
   resolveCityCoords,
+  sanitizeSourceReason,
   pickWttrForecastDay,
   makeSourceOutcome,
   buildSourceDiagnostics,
@@ -32,6 +33,21 @@ test('resolveCityCoords maps active city aliases to station coords', () => {
   assert.equal(newYork.found, true);
   assert.equal(newYork.cityKey, 'nyc');
   assert.equal(newYork.coordSource, 'station:JFK');
+
+  const hongKong = resolveCityCoords('Hong Kong');
+  assert.equal(hongKong.found, true);
+  assert.equal(hongKong.cityKey, 'hong kong');
+  assert.equal(hongKong.coordSource, 'station:HKG');
+
+  const shanghai = resolveCityCoords('Shanghai');
+  assert.equal(shanghai.found, true);
+  assert.equal(shanghai.cityKey, 'shanghai');
+  assert.equal(shanghai.coordSource, 'station:PVG');
+
+  const singapore = resolveCityCoords('Singapore');
+  assert.equal(singapore.found, true);
+  assert.equal(singapore.cityKey, 'singapore');
+  assert.equal(singapore.coordSource, 'station:SIN');
 });
 
 test('pickWttrForecastDay selects the requested target date instead of the first day', () => {
@@ -48,6 +64,12 @@ test('getECMWFPayloadFailureReason hard-fails bogus zero payloads but keeps real
   assert.equal(getECMWFPayloadFailureReason(Number.NaN, 10), 'missing_daily_temperatures');
   assert.equal(getECMWFPayloadFailureReason(-1.2, 3.4), null);
   assert.equal(getECMWFPayloadFailureReason(0, 6.2), null);
+});
+
+test('sanitizeSourceReason classifies 429 as rate_limited and timeouts explicitly', () => {
+  assert.equal(sanitizeSourceReason({ response: { status: 429 } }), 'rate_limited');
+  assert.equal(sanitizeSourceReason({ code: 'ECONNABORTED' }), 'timeout');
+  assert.equal(sanitizeSourceReason({ response: { status: 503 } }), 'http_503');
 });
 
 test('buildSourceDiagnostics emits structured provider status labels and reasons', () => {
