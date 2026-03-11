@@ -138,6 +138,12 @@ function makeSourceOutcome(name, { status = 'ok', reason = null, forecast = null
   };
 }
 
+function getECMWFPayloadFailureReason(minTempC, maxTempC) {
+  if (!Number.isFinite(minTempC) || !Number.isFinite(maxTempC)) return 'missing_daily_temperatures';
+  if (minTempC === 0 && maxTempC === 0) return 'invalid_zero_payload';
+  return null;
+}
+
 function pickWttrForecastDay(weatherEntries = [], targetDate) {
   if (!Array.isArray(weatherEntries)) return null;
   return weatherEntries.find(day => String(day?.date || '') === String(targetDate)) || null;
@@ -1167,9 +1173,9 @@ async function fetchECMWF(lat, lon, city, date) {
 
     const maxC = Number(res.data.daily.temperature_2m_max[dateIndex]);
     const minC = Number(res.data.daily.temperature_2m_min[dateIndex]);
-
-    if (!Number.isFinite(maxC) || !Number.isFinite(minC)) {
-      return makeSourceOutcome('ECMWF', { status: 'fail', reason: 'missing_daily_temperatures' });
+    const payloadFailureReason = getECMWFPayloadFailureReason(minC, maxC);
+    if (payloadFailureReason) {
+      return makeSourceOutcome('ECMWF', { status: 'fail', reason: payloadFailureReason });
     }
 
     return makeSourceOutcome('ECMWF', {
@@ -1882,6 +1888,7 @@ module.exports = {
   pickWttrForecastDay,
   makeSourceOutcome,
   buildSourceDiagnostics,
+  getECMWFPayloadFailureReason,
   __test: { computeForecastProviderStatus }
 };
 
