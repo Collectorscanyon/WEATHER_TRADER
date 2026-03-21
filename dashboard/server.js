@@ -1078,6 +1078,32 @@ const server = http.createServer((req, res) => {
     }));
   }
 
+  // Bankr debug endpoint (temporary)
+  if (pathname === '/api/bankr-debug') {
+    const apiKey = getBankrApiKey();
+    const result = {
+      hasKey: !!apiKey,
+      keyPrefix: apiKey ? apiKey.slice(0, 7) + '...' : null,
+      keyLength: apiKey ? apiKey.length : 0,
+      envBANKR: !!process.env.BANKR_API_KEY,
+      envBANKRBOT: !!process.env.BANKRBOT_API_KEY,
+      envBANKR_prefix: process.env.BANKR_API_KEY ? process.env.BANKR_API_KEY.slice(0, 7) + '...' : null,
+      envBANKRBOT_prefix: process.env.BANKRBOT_API_KEY ? process.env.BANKRBOT_API_KEY.slice(0, 7) + '...' : null,
+    };
+    // Test the key against Bankr API
+    try {
+      const baseUrl = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '');
+      const testRes = await axios.post(`${baseUrl}/agent/prompt`, { prompt: 'ping' }, {
+        headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        timeout: 15000
+      });
+      result.bankrTest = { status: testRes.status, success: testRes.data?.success, jobId: testRes.data?.jobId };
+    } catch (e) {
+      result.bankrTest = { error: e.message, status: e?.response?.status, data: e?.response?.data };
+    }
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+  }
+
   // Governance status endpoint
   if (pathname === '/api/governance') {
     const decisions = decisionLedger?.decisions || {};
