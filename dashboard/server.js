@@ -689,7 +689,7 @@ async function getBankrRealBalance(progressCb = () => {}) {
   // Fast path: direct balance endpoint if available
   try {
     spendBankrDirectCall();
-    const res = await axios.get(`${baseUrl}/agent/balance`, { headers: { 'x-api-key': apiKey }, timeout: 12000 });
+    const res = await axios.get(`${baseUrl}/agent/balance`, { headers: { 'Authorization': `Bearer ${apiKey}` }, timeout: 12000 });
     const data = res.data;
     const direct = Number(data?.balance ?? data?.usdc ?? data?.wallet?.usdc ?? NaN);
     if (Number.isFinite(direct)) {
@@ -1383,7 +1383,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
 
     progressCb({ phase: 'submit', message: 'Submitting job to Bankr...' });
     const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
-      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 30000
     });
 
     if (!submit.data?.success || !submit.data?.jobId) {
@@ -1426,7 +1426,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
       progressCb({ phase: 'polling', jobId, attempt: i + 1, message: `Polling Bankr job (${i + 1}/${maxPolls})...` });
 
       const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-        headers: { 'X-API-Key': apiKey }, timeout: 15000
+        headers: { 'Authorization': `Bearer ${apiKey}` }, timeout: 15000
       });
 
       const status = poll.data?.status;
@@ -1501,7 +1501,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
       progressCb({ phase: 'submit', attempt, message: `Submitting Bankr verification query (attempt ${attempt}/${attempts})...` });
       addRationale(`[Bankr] Submitting prompt (attempt ${attempt}/${attempts}, scope=${scope}) at ${submitAt}`);
       const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
-        headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, timeout: 30000
+        headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 30000
       });
       if (!submit.data?.success || !submit.data?.jobId) {
         addRationale(`[Bankr] Submit failed (attempt ${attempt}): no jobId in response`);
@@ -1518,7 +1518,7 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
           let poll;
           try {
             poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-              headers: { 'X-API-Key': apiKey }, timeout: 20000
+              headers: { 'Authorization': `Bearer ${apiKey}` }, timeout: 20000
             });
           } catch (pollErr) {
             addRationale(`[Bankr] Poll ${i + 1}/${maxPolls} error for jobId=${jobId}: ${pollErr.message}`);
@@ -1742,7 +1742,7 @@ async function getBankrDirectPositions(progressCb = () => {}) {
     try {
       progressCb({ phase: 'direct-api', message: `Trying direct API: ${ep.split('/').pop()}...` });
       spendBankrDirectCall();
-      const res = await axios.get(ep, { headers: { 'x-api-key': apiKey, 'X-API-Key': apiKey }, timeout: 15000 });
+      const res = await axios.get(ep, { headers: { 'Authorization': `Bearer ${apiKey}` }, timeout: 15000 });
       const data = res.data;
       if (!data) continue;
 
@@ -2268,7 +2268,7 @@ async function reconcilePendingJobsOnStartup() {
     const decisionId = pendingMeta.decisionId || null;
     try {
       const poll = await axios.get(`${baseUrl}/agent/job/${jobId}`, {
-        headers: { 'X-API-Key': apiKey }, timeout: 15000
+        headers: { 'Authorization': `Bearer ${apiKey}` }, timeout: 15000
       });
       const status = String(poll.data?.status || '').toLowerCase();
       if (status === 'completed' || status === 'failed' || status === 'cancelled') {
