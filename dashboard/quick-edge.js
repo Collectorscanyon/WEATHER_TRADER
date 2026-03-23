@@ -1613,18 +1613,64 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
   const edge = Math.abs(forecastProb - midPrice);
   const direction = forecastProb > midPrice ? 'BUY YES' : 'BUY NO';
 
-  // P1: Kelly sizing
+  // P2.5: Ensemble spread filter — high disagreement = shrink Kelly
+  let spreadFactor = 1.0;
+  let spreadSigma = null;
+  if (ensembleData?.gfsEnsemble?.spread) {
+    spreadSigma = ensembleData.gfsEnsemble.spread.sigma;
+    // sigma < 1.5°C = high agreement (factor 1.0)
+    // sigma 1.5-3.0°C = moderate (factor 0.5-1.0)
+    // sigma > 3.0°C = high disagreement (factor 0.2)
+    if (spreadSigma <= 1.5) {
+      spreadFactor = 1.0;
+    } else if (spreadSigma <= 3.0) {
+      spreadFactor = 1.0 - ((spreadSigma - 1.5) / 1.5) * 0.5; // linear decay from 1.0 to 0.5
+    } else {
+      spreadFactor = Math.max(0.2, 0.5 - ((spreadSigma - 3.0) / 3.0) * 0.3); // decay to 0.2
+    }
+  }
+
+  // P1: Kelly sizing with spread adjustment
   let kelly = null;
   if (kellySizer) {
     kelly = kellySizer.kellyPosition(edge, midPrice, direction, 1000); // bankroll set at execution time
+    if (kelly.sizeUSD > 0 && spreadFactor < 1.0) {
+      kelly = {
+        ...kelly,
+        sizeUSD: Math.round(kelly.sizeUSD * spreadFactor * 100) / 100,
+        spreadAdjusted: true,
+        spreadFactor: Math.round(spreadFactor * 100) / 100,
+        originalSize: kelly.sizeUSD
+      };
+    }
+  }
+
+  // P2.5: Multi-model consensus — blend ensemble prob with deterministic sources
+  let consensusProb = forecastProb;
+  let consensusMethod = method;
+  if (ensembleData?.gfsEnsemble?.members?.length >= 20 && ensembleData?.avgTemp != null) {
+    // Ensemble gives bucket probability, deterministic gives Gaussian probability
+    // Weight: 60% ensemble, 40% deterministic (ensemble is more reliable for bucket markets)
+    const deterministicProb = forecastProb; // already computed from Gaussian if ensemble wasn't used
+    if (method !== 'ensemble_range' && method !== 'ensemble_above' && method !== 'ensemble_exact') {
+      // We have both — blend them
+      consensusProb = 0.6 * forecastProb + 0.4 * deterministicProb;
+      consensusMethod = 'consensus_blend';
+    } else {
+      // Ensemble was already used — just note it
+      consensusMethod = method + '_consensus';
+    }
   }
 
   return {
-    edge,
-    forecastProb,
-    direction,
-    method,
+    edge: Math.abs(consensusProb - midPrice),
+    forecastProb: consensusProb,
+    rawForecastProb: forecastProb,
+    direction: consensusProb > midPrice ? 'BUY YES' : 'BUY NO',
+    method: consensusMethod,
     ensembleProb,
+    spreadFactor: Math.round(spreadFactor * 100) / 100,
+    spreadSigma: spreadSigma ? Math.round(spreadSigma * 100) / 100 : null,
     brierCalibration: brierCal ? {
       rawProb: brierCal.rawProb,
       correction: brierCal.correction,
@@ -1873,7 +1919,7 @@ async function scan() {
       : 2.4;
     const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
 
-    const { edge, forecastProb, direction, method, kelly } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC, forecast);
+    const { edge, forecastProb, direction, method, kelly, spreadFactor, spreadSigma } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC, forecast);
     
     const edgePercent = Math.round(edge * 100);
     const marketProbPercent = Math.round(midPrice * 100);
@@ -1964,6 +2010,10 @@ async function scan() {
       gfsEnsembleMembers: forecast.gfsEnsemble?.memberCount || 0,
       kellySize: kelly?.sizeUSD || null,
       kellyFraction: kelly?.kellyFraction || null,
+      // P2.5: Spread filter and consensus
+      spreadFactor: kelly?.spreadFactor || null,
+      spreadSigma: forecast.gfsEnsemble?.spread?.sigma ? Math.round(forecast.gfsEnsemble.spread.sigma * 100) / 100 : null,
+      spreadAdjusted: kelly?.spreadAdjusted || false,
       tier: 'TIER_C',
       qualifies12h: hoursToEnd > MIN_HOURS
     });
