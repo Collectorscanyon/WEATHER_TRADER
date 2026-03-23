@@ -1469,25 +1469,8 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
     return { success: false, error: `Canonical path lock active (CANONICAL_EXECUTOR=${CANONICAL_EXECUTOR})` };
   }
 
-  // P0 SAFETY: Autonomous trading kill switch (allow exits through)
+  // P2.5: Paper trading mode — simulate trade, don't send real order (runs FIRST, before kill switch)
   const isExit = (ctx.decisionType || '').toLowerCase() === 'exit' || (ctx.source || '').includes('exit');
-  if (!AUTONOMOUS_TRADING_ENABLED && !isExit) {
-    checkpointDecision(decisionCtx, 'ORDER_NOT_SENT', {
-      reason: 'Autonomous trading frozen (set AUTONOMOUS_TRADING_ENABLED=true to enable)'
-    });
-    return { success: false, error: 'Autonomous trading frozen — set AUTONOMOUS_TRADING_ENABLED=true in .env' };
-  }
-
-  // P2: Daily loss circuit breaker (allow exits through)
-  if (!isExit) {
-    const cb = checkDailyCircuitBreaker();
-    if (!cb.allowed) {
-      checkpointDecision(decisionCtx, 'ORDER_BLOCKED', { reason: cb.reason });
-      return { success: false, error: cb.reason };
-    }
-  }
-
-  // P2.5: Paper trading mode — simulate trade, don't send real order
   if (PAPER_TRADING_MODE && !isExit) {
     checkpointDecision(decisionCtx, 'PAPER_TRADE', {
       reason: 'Paper trading mode — trade simulated, not sent',
@@ -1510,6 +1493,23 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
       message: `📝 Paper trade: ${decisionCtx.side} $${amount} on ${decisionCtx.marketId}`,
       decisionId: decisionCtx.decisionId
     };
+  }
+
+  // P0 SAFETY: Autonomous trading kill switch (allow exits through)
+  if (!AUTONOMOUS_TRADING_ENABLED && !isExit) {
+    checkpointDecision(decisionCtx, 'ORDER_NOT_SENT', {
+      reason: 'Autonomous trading frozen (set AUTONOMOUS_TRADING_ENABLED=true to enable)'
+    });
+    return { success: false, error: 'Autonomous trading frozen — set AUTONOMOUS_TRADING_ENABLED=true in .env' };
+  }
+
+  // P2: Daily loss circuit breaker (allow exits through)
+  if (!isExit) {
+    const cb = checkDailyCircuitBreaker();
+    if (!cb.allowed) {
+      checkpointDecision(decisionCtx, 'ORDER_BLOCKED', { reason: cb.reason });
+      return { success: false, error: cb.reason };
+    }
   }
 
   if (!liveExecutionAllowed()) {
@@ -3116,6 +3116,12 @@ function startBackgroundLoops() {
     }
   }, 30000);
   setInterval(() => autoTradingEnabled && maybeAutoTrade(), AUTO_SCAN_MS);
+  // P2.5: Auto-enable trading loop in paper mode
+  if (PAPER_TRADING_MODE && !autoTradingEnabled) {
+    autoTradingEnabled = true;
+    console.log('📝 Paper mode: auto-trading loop enabled automatically');
+    addRationale('Paper mode: auto-trading loop started automatically');
+  }
   setInterval(() => {
     if (!autoTradingEnabled && !scanInFlight) {
       runQuickEdge().catch(e => addRationale(`Background scan refresh error: ${e.message}`));
