@@ -362,7 +362,11 @@ function updateGovernanceStatus(data) {
     }
   }
   if (autoBadge) {
-    if (!data.autonomousTradingEnabled) {
+    if (data.circuitBreakerTripped) {
+      autoBadge.textContent = '🔴 CIRCUIT BREAKER';
+      autoBadge.className = 'px-2 py-0.5 rounded text-xs bg-red-600/20 text-red-400 border border-red-600/30';
+      autoBadge.title = data.circuitBreakerReason || 'Daily loss limit hit';
+    } else if (!data.autonomousTradingEnabled) {
       autoBadge.textContent = '🔒 SAFE MODE';
       autoBadge.className = 'px-2 py-0.5 rounded text-xs bg-blue-600/20 text-blue-400 border border-blue-600/30';
     } else {

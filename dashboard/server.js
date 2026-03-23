@@ -13,6 +13,48 @@ if (!AUTONOMOUS_TRADING_ENABLED) {
   console.error('🚨 AUTONOMOUS TRADING FROZEN — set AUTONOMOUS_TRADING_ENABLED=true in .env to enable live trades');
 }
 
+// P2: Daily loss circuit breaker
+const DAILY_LOSS_LIMIT_USD = Number(process.env.DAILY_LOSS_LIMIT_USD || 300);
+const DAILY_LOSS_LIMIT_PCT = Number(process.env.DAILY_LOSS_LIMIT_PCT || 3); // % of bankroll
+let dailyCircuitBreaker = {
+  tripped: false,
+  trippedAt: null,
+  reason: null,
+  todayPnl: 0,
+  todayTrades: 0
+};
+
+function checkDailyCircuitBreaker(bankrollUsd = 1000) {
+  if (dailyCircuitBreaker.tripped) {
+    return { allowed: false, reason: dailyCircuitBreaker.reason };
+  }
+  const lossLimitByPct = bankrollUsd * (DAILY_LOSS_LIMIT_PCT / 100);
+  const effectiveLimit = Math.min(DAILY_LOSS_LIMIT_USD, lossLimitByPct);
+  if (dailyCircuitBreaker.todayPnl <= -effectiveLimit) {
+    dailyCircuitBreaker.tripped = true;
+    dailyCircuitBreaker.trippedAt = new Date().toISOString();
+    dailyCircuitBreaker.reason = `Daily loss limit hit: $${dailyCircuitBreaker.todayPnl.toFixed(2)} (limit: -$${effectiveLimit.toFixed(2)})`;
+    console.error(`🔴 CIRCUIT BREAKER: ${dailyCircuitBreaker.reason}`);
+    return { allowed: false, reason: dailyCircuitBreaker.reason };
+  }
+  return { allowed: true, reason: 'ok', todayPnl: dailyCircuitBreaker.todayPnl, limit: effectiveLimit };
+}
+
+function recordDailyPnl(pnlUsd) {
+  dailyCircuitBreaker.todayPnl += pnlUsd;
+  dailyCircuitBreaker.todayTrades += 1;
+}
+
+// Reset circuit breaker at midnight
+function resetDailyCircuitBreaker() {
+  const today = new Date().toISOString().split('T')[0];
+  if (dailyCircuitBreaker.trippedAt && !dailyCircuitBreaker.trippedAt.startsWith(today)) {
+    dailyCircuitBreaker = { tripped: false, trippedAt: null, reason: null, todayPnl: 0, todayTrades: 0 };
+    console.log('🟢 Daily circuit breaker reset for new day');
+  }
+}
+setInterval(resetDailyCircuitBreaker, 60 * 60 * 1000); // check every hour
+
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = __dirname; // /app directory
@@ -1123,6 +1165,10 @@ const server = http.createServer((req, res) => {
       dryRunMode: DRY_RUN_MODE,
       liveTradingEnabled: LIVE_TRADING_ENABLED,
       autonomousTradingEnabled: AUTONOMOUS_TRADING_ENABLED,
+      circuitBreakerTripped: dailyCircuitBreaker.tripped,
+      circuitBreakerReason: dailyCircuitBreaker.reason,
+      todayPnl: dailyCircuitBreaker.todayPnl,
+      todayTrades: dailyCircuitBreaker.todayTrades,
       executionEnabled: EXECUTION_ENABLED,
       bankrBudget: bankrBudget,
       recentDecisions,
@@ -1384,6 +1430,15 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
       reason: 'Autonomous trading frozen (set AUTONOMOUS_TRADING_ENABLED=true to enable)'
     });
     return { success: false, error: 'Autonomous trading frozen — set AUTONOMOUS_TRADING_ENABLED=true in .env' };
+  }
+
+  // P2: Daily loss circuit breaker (allow exits through)
+  if (!isExit) {
+    const cb = checkDailyCircuitBreaker();
+    if (!cb.allowed) {
+      checkpointDecision(decisionCtx, 'ORDER_BLOCKED', { reason: cb.reason });
+      return { success: false, error: cb.reason };
+    }
   }
 
   if (!liveExecutionAllowed()) {

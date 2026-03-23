@@ -39,11 +39,13 @@ try {
 let ensembleForecaster = null;
 let kellySizer = null;
 let settlementMapper = null;
+let brierTracker = null;
 try {
   ensembleForecaster = require('./src/ensemble-forecaster');
   kellySizer = require('./src/kelly-sizer');
   settlementMapper = require('./src/settlement-mapper');
-  console.log('✅ GFS ensemble forecaster, Kelly sizer, and settlement mapper loaded');
+  brierTracker = require('./src/brier-tracker');
+  console.log('✅ GFS ensemble, Kelly sizer, settlement mapper, and Brier tracker loaded');
 } catch (e) {
   console.warn('⚠️ P1 modules missing:', e.message);
 }
@@ -1601,6 +1603,13 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
     }
   }
 
+  // P2: Brier score self-calibration
+  let brierCal = null;
+  if (brierTracker && market.city) {
+    brierCal = brierTracker.calibrateProbability(market.city, forecastProb);
+    forecastProb = brierCal.calibratedProb;
+  }
+
   const edge = Math.abs(forecastProb - midPrice);
   const direction = forecastProb > midPrice ? 'BUY YES' : 'BUY NO';
 
@@ -1616,6 +1625,13 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
     direction,
     method,
     ensembleProb,
+    brierCalibration: brierCal ? {
+      rawProb: brierCal.rawProb,
+      correction: brierCal.correction,
+      confidence: brierCal.calibrationConfidence,
+      samples: brierCal.calibrationSamples,
+      brier: brierCal.brier
+    } : null,
     kelly: kelly ? {
       sizeUSD: kelly.sizeUSD,
       kellyFraction: kelly.kellyFraction,
