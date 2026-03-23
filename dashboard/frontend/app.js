@@ -350,6 +350,7 @@ function updateGovernanceStatus(data) {
   const mode = document.getElementById('gov-mode');
   const dryrun = document.getElementById('gov-dryrun-badge');
   const count = document.getElementById('gov-decision-count');
+  const autoBadge = document.getElementById('gov-auto-badge');
   if (mode) mode.textContent = data.canonicalExecutor || 'dashboard';
   if (dryrun) {
     if (data.dryRunMode) {
@@ -358,6 +359,15 @@ function updateGovernanceStatus(data) {
     } else {
       dryrun.textContent = 'LIVE';
       dryrun.className = 'px-2 py-0.5 rounded text-xs bg-red-600/20 text-red-400 border border-red-600/30';
+    }
+  }
+  if (autoBadge) {
+    if (!data.autonomousTradingEnabled) {
+      autoBadge.textContent = '🔒 SAFE MODE';
+      autoBadge.className = 'px-2 py-0.5 rounded text-xs bg-blue-600/20 text-blue-400 border border-blue-600/30';
+    } else {
+      autoBadge.textContent = '🤖 AUTO';
+      autoBadge.className = 'px-2 py-0.5 rounded text-xs bg-orange-600/20 text-orange-400 border border-orange-600/30';
     }
   }
   if (count) count.textContent = 'Decisions: ' + (data.decisionCount || 0);

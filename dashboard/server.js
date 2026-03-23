@@ -7,6 +7,12 @@ const axios = require('axios');
 const crypto = require('crypto');
 require('dotenv').config({ path: path.join(__dirname, '.env'), override: true, quiet: true });
 
+// ── P0 SAFETY: Autonomous Trading Kill Switch ──
+const AUTONOMOUS_TRADING_ENABLED = String(process.env.AUTONOMOUS_TRADING_ENABLED || 'false') === 'true';
+if (!AUTONOMOUS_TRADING_ENABLED) {
+  console.error('🚨 AUTONOMOUS TRADING FROZEN — set AUTONOMOUS_TRADING_ENABLED=true in .env to enable live trades');
+}
+
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = __dirname; // /app directory
@@ -144,7 +150,7 @@ function validTrainingData(v) { return !!(v && typeof v === 'object' && Array.is
 let mlModel = loadJsonWithFallback(ML_MODEL_FILE, ROOT_ML_MODEL_FILE, { trainedWeights: { cityBiases: {} }, modelVersion: '1.0.0' }, validMlModel);
 // Try state dir first, then fall back to root (dashboard folder)
 let trainingData = loadJsonWithFallback(path.join(STATE_DIR, 'training-data.json'), ROOT_TRAINING_DATA_FILE, { records: [] }, validTrainingData);
-console.log(`ML Model loaded: ${Object.keys(mlModel.trainedWeights?.cityBiases || {}).length} cities`);
+console.log(`Heuristic calibrator loaded: ${Object.keys(mlModel.trainedWeights?.cityBiases || {}).length} cities`);
 console.log(`Training data: ${trainingData.records?.length || 0} records`);
 
 function atomicWriteJson(file, payload) {
@@ -877,7 +883,7 @@ async function executeExitViaBankr(position, reason, progressCb = () => {}) {
     direction: `BUY ${reverse}`
   };
 
-  return executeViaBankr(promptEdge, Number(position.sizeUSD || 1), progressCb);
+  return executeViaBankr(promptEdge, Number(position.sizeUSD || 1), progressCb, { decisionType: 'exit', source: reason });
 }
 
 async function checkExits() {
@@ -1116,6 +1122,7 @@ const server = http.createServer((req, res) => {
       enforceCanonicalPath: ENFORCE_CANONICAL_PATH,
       dryRunMode: DRY_RUN_MODE,
       liveTradingEnabled: LIVE_TRADING_ENABLED,
+      autonomousTradingEnabled: AUTONOMOUS_TRADING_ENABLED,
       executionEnabled: EXECUTION_ENABLED,
       bankrBudget: bankrBudget,
       recentDecisions,
@@ -1370,6 +1377,15 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
     return { success: false, error: `Canonical path lock active (CANONICAL_EXECUTOR=${CANONICAL_EXECUTOR})` };
   }
 
+  // P0 SAFETY: Autonomous trading kill switch (allow exits through)
+  const isExit = (ctx.decisionType || '').toLowerCase() === 'exit' || (ctx.source || '').includes('exit');
+  if (!AUTONOMOUS_TRADING_ENABLED && !isExit) {
+    checkpointDecision(decisionCtx, 'ORDER_NOT_SENT', {
+      reason: 'Autonomous trading frozen (set AUTONOMOUS_TRADING_ENABLED=true to enable)'
+    });
+    return { success: false, error: 'Autonomous trading frozen — set AUTONOMOUS_TRADING_ENABLED=true in .env' };
+  }
+
   if (!liveExecutionAllowed()) {
     checkpointDecision(decisionCtx, 'ORDER_NOT_SENT', {
       reason: 'Dry-run safety harness active (set LIVE_TRADING_ENABLED=true and DRY_RUN=false to send orders)'
@@ -1393,6 +1409,23 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
     if (!apiKey) {
       checkpointDecision(decisionCtx, 'ORDER_FAILED', { reason: 'Invalid/missing Bankr API key in environment' });
       return { success: false, error: 'Invalid/missing Bankr API key in environment' };
+    }
+
+    // P0 SAFETY: Require fresh position data before trading
+    if (!isExit) {
+      const posAge = bankrOpenCache?.fetchedAt ? (Date.now() - new Date(bankrOpenCache.fetchedAt).getTime()) : Infinity;
+      const MAX_POS_AGE = 10 * 60 * 1000; // 10 minutes
+      if (posAge > MAX_POS_AGE) {
+        const ageMin = Math.round(posAge / 60000);
+        const msg = `Position data stale (${ageMin}min old, max ${MAX_POS_AGE / 60000}min) — refresh positions before trading`;
+        checkpointDecision(decisionCtx, 'ORDER_BLOCKED', { reason: msg });
+        return { success: false, error: msg };
+      }
+      if (bankrPositionsState?.status === 'failed' || bankrPositionsState?.status === 'timeout') {
+        const msg = `Position sync unhealthy (status: ${bankrPositionsState.status}) — resolve before trading`;
+        checkpointDecision(decisionCtx, 'ORDER_BLOCKED', { reason: msg });
+        return { success: false, error: msg };
+      }
     }
 
     if (!spendBankrPromptBudget('trade')) {

@@ -26,12 +26,13 @@ const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const FORECAST_CACHE_TTL_MS = Math.max(0, Number(process.env.FORECAST_CACHE_TTL_MS || 600000));
 const forecastCache = new Map();
 
-// Load ML forecaster if available
+// Load heuristic calibrator if available (NOT a trained ML model)
 let mlForecaster = null;
 try {
   mlForecaster = require('./src/ml-forecaster');
+  console.log('⚠️ Heuristic calibrator loaded — this is NOT a trained ML model. Using raw ensemble weights.');
 } catch (e) {
-  // ML module not available, will use raw ensemble
+  console.warn('⚠️ Heuristic calibrator module missing — falling back to raw ensemble. No calibration applied.');
 }
 
 const ENSEMBLE_BASE_WEIGHTS = Object.freeze({
