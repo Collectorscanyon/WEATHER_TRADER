@@ -1091,17 +1091,18 @@ const server = http.createServer((req, res) => {
       envBANKRBOT_prefix: process.env.BANKRBOT_API_KEY ? process.env.BANKRBOT_API_KEY.slice(0, 7) + '...' : null,
     };
     // Test the key against Bankr API
-    try {
-      const baseUrl = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '');
-      const testRes = await axios.post(`${baseUrl}/agent/prompt`, { prompt: 'ping' }, {
-        headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        timeout: 15000
-      });
+    const baseUrl = (process.env.BANKRBOT_API_URL || 'https://api.bankr.bot').replace(/\/+$/, '');
+    axios.post(`${baseUrl}/agent/prompt`, { prompt: 'ping' }, {
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      timeout: 15000
+    }).then(testRes => {
       result.bankrTest = { status: testRes.status, success: testRes.data?.success, jobId: testRes.data?.jobId };
-    } catch (e) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+    }).catch(e => {
       result.bankrTest = { error: e.message, status: e?.response?.status, data: e?.response?.data };
-    }
-    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+    });
+    return;
   }
 
   // Governance status endpoint
