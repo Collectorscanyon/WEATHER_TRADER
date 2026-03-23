@@ -35,6 +35,19 @@ try {
   console.warn('⚠️ Heuristic calibrator module missing — falling back to raw ensemble. No calibration applied.');
 }
 
+// P1: Real GFS ensemble forecaster + Kelly sizer + settlement mapper
+let ensembleForecaster = null;
+let kellySizer = null;
+let settlementMapper = null;
+try {
+  ensembleForecaster = require('./src/ensemble-forecaster');
+  kellySizer = require('./src/kelly-sizer');
+  settlementMapper = require('./src/settlement-mapper');
+  console.log('✅ GFS ensemble forecaster, Kelly sizer, and settlement mapper loaded');
+} catch (e) {
+  console.warn('⚠️ P1 modules missing:', e.message);
+}
+
 const ENSEMBLE_BASE_WEIGHTS = Object.freeze({
   ECMWF: 0.30,
   'Open-Meteo': 0.40,
@@ -1380,7 +1393,7 @@ async function fetchEnsembleForecast(city, date) {
 
   const { lat, lon } = coords;
 
-  // Fetch all sources in parallel
+  // Fetch all sources in parallel (including GFS 31-member ensemble)
   const outcomes = await Promise.all([
     fetchECMWF(lat, lon, city, date, coords.cityKey),
     fetchOpenMeteo(lat, lon, date, coords.cityKey),
@@ -1388,6 +1401,22 @@ async function fetchEnsembleForecast(city, date) {
     fetchXweather(city, date, lat, lon, coords.cityKey),
     fetchWttrIn(city, date, coords.cityKey)
   ]);
+
+  // P1: Fetch GFS 31-member ensemble for bucket probability
+  let gfsEnsemble = null;
+  if (ensembleForecaster) {
+    try {
+      gfsEnsemble = await ensembleForecaster.fetchGFSEnsemble(lat, lon, date, { timeout: 12000 });
+      if (gfsEnsemble?.success) {
+        const spread = ensembleForecaster.ensembleSpread(gfsEnsemble.members);
+        if (process.env.ENSEMBLE_DEBUG === 'true') {
+          console.error(`  GFS Ensemble: ${gfsEnsemble.memberCount} members, mean=${spread.mean?.toFixed(1)}°C, σ=${spread.sigma?.toFixed(2)}°C, spread=${spread.spread?.toFixed(1)}°C`);
+        }
+      }
+    } catch (e) {
+      if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  GFS Ensemble failed: ${e.message}`);
+    }
+  }
 
   const sources = outcomes
     .filter(outcome => outcome.status === 'ok' && outcome.forecast)
@@ -1481,7 +1510,13 @@ async function fetchEnsembleForecast(city, date) {
     activeWeights: activeSourceWeights,
     activeSourceWeights,
     baseSourceWeights: Object.fromEntries(Object.entries(ENSEMBLE_BASE_WEIGHTS).map(([name, weight]) => [sourceFieldKey(name), weight])),
-    modelSpread: tempRange.toFixed(1) // How much models disagree
+    modelSpread: tempRange.toFixed(1), // How much models disagree
+    // P1: GFS 31-member ensemble data for bucket probability
+    gfsEnsemble: gfsEnsemble?.success ? {
+      memberCount: gfsEnsemble.memberCount,
+      members: gfsEnsemble.members,
+      spread: ensembleForecaster?.ensembleSpread(gfsEnsemble.members)
+    } : null
   };
 }
 
@@ -1532,30 +1567,61 @@ function normalCdf(x, mean, sigma) {
   return 0.5 * (1 + erf((x - mean) / (sigma * Math.sqrt(2))));
 }
 
-function calcEdge(forecast, market, midPrice, sigmaC = 2.0) {
+function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null) {
   let forecastProb = 0.5;
+  let method = 'gaussian_fallback';
+  let ensembleProb = null;
 
-  if (market.type === 'range') {
-    const [min, max] = market.threshold.split('-').map(x => parseInt(x, 10));
-    const minC = (min - 32) * 5 / 9;
-    const maxC = (max - 32) * 5 / 9;
-    forecastProb = Math.max(0, Math.min(1, normalCdf(maxC, forecast, sigmaC) - normalCdf(minC, forecast, sigmaC)));
-  } else if (market.type === 'above_f') {
-    const targetC = (market.threshold - 32) * 5 / 9;
-    forecastProb = 1 - normalCdf(targetC, forecast, sigmaC);
-  } else if (market.type === 'above') {
-    forecastProb = 1 - normalCdf(market.threshold, forecast, sigmaC);
-  } else {
-    const low = market.threshold - 0.75;
-    const high = market.threshold + 0.75;
-    forecastProb = Math.max(0, Math.min(1, normalCdf(high, forecast, sigmaC) - normalCdf(low, forecast, sigmaC)));
+  // P1: Use real GFS ensemble if available
+  if (ensembleData?.gfsEnsemble?.members?.length >= 20 && ensembleForecaster) {
+    const ensResult = ensembleForecaster.calcEnsembleProbability(ensembleData.gfsEnsemble, market);
+    if (ensResult.memberCount >= 20) {
+      forecastProb = ensResult.prob;
+      method = ensResult.method;
+      ensembleProb = ensResult;
+    }
+  }
+
+  // Fallback: Gaussian CDF (original method)
+  if (method === 'gaussian_fallback') {
+    if (market.type === 'range') {
+      const [min, max] = String(market.threshold).split('-').map(x => parseInt(x, 10));
+      const minC = (min - 32) * 5 / 9;
+      const maxC = (max - 32) * 5 / 9;
+      forecastProb = Math.max(0, Math.min(1, normalCdf(maxC, forecast, sigmaC) - normalCdf(minC, forecast, sigmaC)));
+    } else if (market.type === 'above_f') {
+      const targetC = (market.threshold - 32) * 5 / 9;
+      forecastProb = 1 - normalCdf(targetC, forecast, sigmaC);
+    } else if (market.type === 'above') {
+      forecastProb = 1 - normalCdf(market.threshold, forecast, sigmaC);
+    } else {
+      const low = market.threshold - 0.75;
+      const high = market.threshold + 0.75;
+      forecastProb = Math.max(0, Math.min(1, normalCdf(high, forecast, sigmaC) - normalCdf(low, forecast, sigmaC)));
+    }
   }
 
   const edge = Math.abs(forecastProb - midPrice);
+  const direction = forecastProb > midPrice ? 'BUY YES' : 'BUY NO';
+
+  // P1: Kelly sizing
+  let kelly = null;
+  if (kellySizer) {
+    kelly = kellySizer.kellyPosition(edge, midPrice, direction, 1000); // bankroll set at execution time
+  }
+
   return {
     edge,
     forecastProb,
-    direction: forecastProb > midPrice ? 'BUY YES' : 'BUY NO'
+    direction,
+    method,
+    ensembleProb,
+    kelly: kelly ? {
+      sizeUSD: kelly.sizeUSD,
+      kellyFraction: kelly.kellyFraction,
+      capped: kelly.capped,
+      reason: kelly.reason
+    } : null
   };
 }
 
@@ -1791,7 +1857,7 @@ async function scan() {
       : 2.4;
     const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
 
-    const { edge, forecastProb, direction } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC);
+    const { edge, forecastProb, direction, method, kelly } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC, forecast);
     
     const edgePercent = Math.round(edge * 100);
     const marketProbPercent = Math.round(midPrice * 100);
@@ -1802,7 +1868,10 @@ async function scan() {
     const preCalConfidence = baseConfidence - spreadPenalty + sourceBonus;
     const cal = getCalibrationAdjustment(calibration, market.city, direction);
     const overallConfidence = Math.max(1, Math.min(99, preCalConfidence + cal.delta));
-    const recommendedSize = edgePercent >= 30 ? 10 : edgePercent >= 25 ? 7 : edgePercent >= 20 ? 5 : 3;
+    // P1: Use Kelly sizing when available, fallback to edge-band sizing
+    const recommendedSize = kelly && kelly.sizeUSD > 0
+      ? Math.max(1, Math.round(kelly.sizeUSD))
+      : (edgePercent >= 30 ? 10 : edgePercent >= 25 ? 7 : edgePercent >= 20 ? 5 : 3);
     
     const goodPrice = spread <= 0.20 && slippageEstimatePercent <= 5 && Math.max(volumeUsd, liquidityUsd) >= 500;
     const liquidityPenalty = Math.max(0, (500 - Math.max(volumeUsd, liquidityUsd)) / 500) * 10;
@@ -1860,6 +1929,7 @@ async function scan() {
       ensembleDegraded: Boolean(forecast.ensembleDegraded),
       ensembleFailureReasons: forecast.ensembleFailureReasons || [],
       coordSource: forecast.coordSource || null,
+      settlementStation: settlementMapper?.resolveSettlement(market.city)?.station || null,
       resolvedCityKey: forecast.resolvedCityKey || normalizeCityKey(market.city),
       activeWeights: forecast.activeWeights || forecast.activeSourceWeights || {},
       activeSourceWeights: forecast.activeSourceWeights || forecast.activeWeights || {},
@@ -1873,6 +1943,11 @@ async function scan() {
       goodPrice,
       evScore,
       sigmaC: Math.round(sigmaC * 100) / 100,
+      // P1: Ensemble probability method and Kelly sizing
+      probabilityMethod: method,
+      gfsEnsembleMembers: forecast.gfsEnsemble?.memberCount || 0,
+      kellySize: kelly?.sizeUSD || null,
+      kellyFraction: kelly?.kellyFraction || null,
       tier: 'TIER_C',
       qualifies12h: hoursToEnd > MIN_HOURS
     });
