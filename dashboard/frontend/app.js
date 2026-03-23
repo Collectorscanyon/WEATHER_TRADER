@@ -374,6 +374,16 @@ function updateGovernanceStatus(data) {
       autoBadge.className = 'px-2 py-0.5 rounded text-xs bg-orange-600/20 text-orange-400 border border-orange-600/30';
     }
   }
+  // Paper trading badge
+  const paperBadge = document.getElementById('gov-paper-badge');
+  if (paperBadge) {
+    if (data.paperTradingMode) {
+      paperBadge.textContent = '📝 PAPER';
+      paperBadge.className = 'px-2 py-0.5 rounded text-xs bg-purple-600/20 text-purple-400 border border-purple-600/30';
+    } else {
+      paperBadge.textContent = '';
+    }
+  }
   if (count) count.textContent = 'Decisions: ' + (data.decisionCount || 0);
 }
 

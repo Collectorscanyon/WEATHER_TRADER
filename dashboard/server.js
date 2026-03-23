@@ -55,6 +55,20 @@ function resetDailyCircuitBreaker() {
 }
 setInterval(resetDailyCircuitBreaker, 60 * 60 * 1000); // check every hour
 
+// P2.5: Paper trading mode
+const PAPER_TRADING_MODE = String(process.env.PAPER_TRADING_MODE || 'true') === 'true';
+if (PAPER_TRADING_MODE) {
+  console.log('📝 PAPER TRADING MODE — all trades simulated, no real orders sent');
+}
+
+// Load backtester
+let backtester = null;
+try {
+  backtester = require('./src/backtester');
+} catch (e) {
+  console.warn('⚠️ Backtester module not available:', e.message);
+}
+
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = __dirname; // /app directory
@@ -1169,11 +1183,43 @@ const server = http.createServer((req, res) => {
       circuitBreakerReason: dailyCircuitBreaker.reason,
       todayPnl: dailyCircuitBreaker.todayPnl,
       todayTrades: dailyCircuitBreaker.todayTrades,
+      paperTradingMode: PAPER_TRADING_MODE,
       executionEnabled: EXECUTION_ENABLED,
       bankrBudget: bankrBudget,
       recentDecisions,
       decisionCount: Object.keys(decisions).length
     }));
+  }
+
+  // Backtest endpoint
+  if (pathname === '/api/backtest') {
+    if (!backtester) {
+      return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Backtester not available' }));
+    }
+    try {
+      // Repair training data first
+      const repair = backtester.repairTrainingData();
+      // Run backtest
+      const result = backtester.runBacktest();
+      result.repair = repair;
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+    } catch (e) {
+      return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
+    }
+  }
+
+  // Brier scores endpoint
+  if (pathname === '/api/brier') {
+    try {
+      const brierFile = path.join(STATE_DIR, 'brier-scores.json');
+      if (fs.existsSync(brierFile)) {
+        const data = JSON.parse(fs.readFileSync(brierFile, 'utf8'));
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+      }
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ cities: {}, global: { count: 0 } }));
+    } catch (e) {
+      return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
+    }
   }
 
   res.writeHead(404).end('Not found');
@@ -1439,6 +1485,31 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
       checkpointDecision(decisionCtx, 'ORDER_BLOCKED', { reason: cb.reason });
       return { success: false, error: cb.reason };
     }
+  }
+
+  // P2.5: Paper trading mode — simulate trade, don't send real order
+  if (PAPER_TRADING_MODE && !isExit) {
+    checkpointDecision(decisionCtx, 'PAPER_TRADE', {
+      reason: 'Paper trading mode — trade simulated, not sent',
+      marketId: decisionCtx.marketId,
+      side: decisionCtx.side,
+      amount
+    });
+    appendEvent('TRADE_PAPER', {
+      runId: decisionCtx.runId,
+      decisionId: decisionCtx.decisionId,
+      marketId: decisionCtx.marketId,
+      side: decisionCtx.side,
+      amount,
+      edge: edge?.edge,
+      forecastProb: edge?.forecastProb
+    });
+    return {
+      success: true,
+      paperTrade: true,
+      message: `📝 Paper trade: ${decisionCtx.side} $${amount} on ${decisionCtx.marketId}`,
+      decisionId: decisionCtx.decisionId
+    };
   }
 
   if (!liveExecutionAllowed()) {
