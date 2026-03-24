@@ -1472,18 +1472,28 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
   // P2.5: Paper trading mode — simulate trade, don't send real order (runs FIRST, before kill switch)
   const isExit = (ctx.decisionType || '').toLowerCase() === 'exit' || (ctx.source || '').includes('exit');
   if (PAPER_TRADING_MODE && !isExit) {
+    // Grab edge data from multiple possible locations
+    const edgeData = edge || {};
+    const scanEdge = edgeData.edge ?? edgeData.edgePercent ?? null;
+    const scanForecastProb = edgeData.forecastProb ?? edgeData.forecastProbPercent ?? null;
+    const scanMarketProb = edgeData.marketProb ?? edgeData.marketProbPercent ?? null;
+    
+    // Debug: log edge keys so we can see what's available
+    addRationale(`📝 Paper trade: ${decisionCtx.side} $${amount} on ${decisionCtx.marketId} | edge=${scanEdge} forecastProb=${scanForecastProb} marketProb=${scanMarketProb} city=${edgeData.city} keys=${Object.keys(edgeData).slice(0, 15).join(',')}`);
+    
     checkpointDecision(decisionCtx, 'PAPER_TRADE', {
       reason: 'Paper trading mode — trade simulated, not sent',
       marketId: decisionCtx.marketId,
       side: decisionCtx.side,
       amount,
-      city: edge?.city || ctx.city || null,
+      city: edgeData.city || ctx.city || null,
       timestamp: nowIso(),
-      edge: edge?.edge || null,
-      forecastProb: edge?.forecastProb || null,
-      marketProb: edge?.marketProb || null,
-      confidence: edge?.overallConfidence || edge?.confidence || null,
-      marketTitle: edge?.market || edge?.title || null
+      edge: scanEdge != null ? Number(scanEdge) : null,
+      forecastProb: scanForecastProb != null ? Number(scanForecastProb) : null,
+      marketProb: scanMarketProb != null ? Number(scanMarketProb) : null,
+      confidence: edgeData.overallConfidence || edgeData.confidence || null,
+      marketTitle: edgeData.market || edgeData.title || edgeData.question || null,
+      direction: edgeData.direction || decisionCtx.side || null
     });
     appendEvent('TRADE_PAPER', {
       runId: decisionCtx.runId,
