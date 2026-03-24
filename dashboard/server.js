@@ -1471,7 +1471,8 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
 
   // P2.5: Paper trading mode — simulate trade, don't send real order (runs FIRST, before kill switch)
   const isExit = (ctx.decisionType || '').toLowerCase() === 'exit' || (ctx.source || '').includes('exit');
-  if (PAPER_TRADING_MODE && !isExit) {
+  const isManual = (ctx.source || '') === 'manual';
+  if (PAPER_TRADING_MODE && !isExit && !isManual) {
     // Grab edge data from multiple possible locations
     const edgeData = edge || {};
     const scanEdge = edgeData.edge ?? edgeData.edgePercent ?? null;
