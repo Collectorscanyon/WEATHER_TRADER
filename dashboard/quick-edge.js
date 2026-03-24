@@ -640,14 +640,14 @@ function classifyMarket(question) {
     let threshold = 0;
     const rangeMatch = question.match(/(\d+)-(\d+)[°\s]/);
     const singleMatch = question.match(/(\d+)[°\s]/);
-    const aboveMatch = question.match(/(\d+)\+|[>](\d+)/);
+    const aboveMatch = question.match(/(\d+)\+|[>](\d+)|(\d+)\s*(?:°[fc])?\s*or\s*higher|(\d+)\s*(?:°[fc])?\s*or\s*above|above\s*(\d+)/i);
 
     if (rangeMatch) {
       type = 'range';
       threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
     } else if (aboveMatch) {
-      type = question.includes('°f') ? 'above_f' : 'above';
-      threshold = parseInt(aboveMatch[1] || aboveMatch[2], 10);
+      type = question.includes('°f') || question.includes('fahrenheit') ? 'above_f' : 'above';
+      threshold = parseInt(aboveMatch[1] || aboveMatch[2] || aboveMatch[3] || aboveMatch[4] || aboveMatch[5], 10);
     } else if (singleMatch) {
       threshold = parseInt(singleMatch[1], 10);
     }
@@ -949,14 +949,14 @@ function parseThresholdAndType(question = '') {
   let threshold = 0;
   const rangeMatch = q.match(/(\d+)-(\d+)[°\s]/);
   const singleMatch = q.match(/(\d+)[°\s]/);
-  const aboveMatch = q.match(/(\d+)\+|[>](\d+)/);
+  const aboveMatch = q.match(/(\d+)\+|[>](\d+)|(\d+)\s*(?:°[fc])?\s*or\s*higher|(\d+)\s*(?:°[fc])?\s*or\s*above|above\s*(\d+)/i);
 
   if (rangeMatch) {
     type = 'range';
     threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
   } else if (aboveMatch) {
-    type = q.includes('°f') || q.includes('f ') ? 'above_f' : 'above';
-    threshold = parseInt(aboveMatch[1] || aboveMatch[2], 10);
+    type = q.includes('°f') || q.includes('f ') || q.includes('fahrenheit') ? 'above_f' : 'above';
+    threshold = parseInt(aboveMatch[1] || aboveMatch[2] || aboveMatch[3] || aboveMatch[4] || aboveMatch[5], 10);
   } else if (singleMatch) {
     threshold = parseInt(singleMatch[1], 10);
   }
@@ -1608,6 +1608,22 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
   if (brierTracker && market.city) {
     brierCal = brierTracker.calibrateProbability(market.city, forecastProb);
     forecastProb = brierCal.calibratedProb;
+  }
+
+  // Guard: reject extreme market prices (traps)
+  if (midPrice > 0.92 || midPrice < 0.08) {
+    return {
+      edge: 0,
+      forecastProb,
+      rawForecastProb: forecastProb,
+      direction: 'SKIP',
+      method: 'rejected_extreme_price',
+      ensembleProb: null,
+      spreadFactor: 1,
+      spreadSigma: null,
+      brierCalibration: brierCal ? { rawProb: brierCal.rawProb, correction: brierCal.correction, confidence: brierCal.calibrationConfidence, samples: brierCal.calibrationSamples, brier: brierCal.brier } : null,
+      kelly: null
+    };
   }
 
   const edge = Math.abs(forecastProb - midPrice);
