@@ -1476,7 +1476,14 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
       reason: 'Paper trading mode — trade simulated, not sent',
       marketId: decisionCtx.marketId,
       side: decisionCtx.side,
-      amount
+      amount,
+      city: edge?.city || ctx.city || null,
+      timestamp: nowIso(),
+      edge: edge?.edge || null,
+      forecastProb: edge?.forecastProb || null,
+      marketProb: edge?.marketProb || null,
+      confidence: edge?.overallConfidence || edge?.confidence || null,
+      marketTitle: edge?.market || edge?.title || null
     });
     appendEvent('TRADE_PAPER', {
       runId: decisionCtx.runId,

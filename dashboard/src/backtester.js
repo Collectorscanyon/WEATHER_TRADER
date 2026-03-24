@@ -106,9 +106,10 @@ function runBacktest(opts = {}) {
     }
   }
 
-  // Process decision ledger entries
+  // Process decision ledger entries (including paper trades)
   for (const decision of decisions) {
-    if (decision.status !== 'CONFIRMED' && decision.status !== 'COMMITTED') continue;
+    const isResolved = ['CONFIRMED', 'COMMITTED', 'PAPER_TRADE', 'STATE_COMMITTED'].includes(decision.status);
+    if (!isResolved) continue;
     if (trades.find(t => t.marketId === decision.marketId && t.direction === decision.side)) continue; // skip dupes
 
     const city = (decision.city || 'unknown').toLowerCase();
