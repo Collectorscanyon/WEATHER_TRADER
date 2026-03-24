@@ -2192,47 +2192,30 @@ async function reconcileExposureWithBankr() {
   const localMissingOnBankr = localOpen.filter(id => !bankrSet.has(id));
   const bankrMissingLocal = bankrOpen.filter(id => !localSet.has(id));
 
-  // Reconcile stale local records when Bankr is authoritative and says position is no longer open.
-  if (localMissingOnBankr.length) {
-    const updated = loadPositions();
-    const activeStates = new Set(['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified']);
-    let changed = 0;
-    for (const id of localMissingOnBankr) {
-      const candidates = (updated.positions || [])
-        .filter(p => String(p.marketId) === String(id) && activeStates.has(String(p.status || '').toLowerCase()))
-        .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
-      const pos = candidates[0];
-      if (!pos) continue;
-      const ageMs = Date.now() - new Date(pos.timestamp || Date.now()).getTime();
-      const safeToClose = ['exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified'].includes(String(pos.status || '').toLowerCase()) || ageMs > (4 * 60 * 60 * 1000);
-      if (!safeToClose) continue;
-      pos.status = 'closed_reconciled';
-      pos.closedAt = new Date().toISOString();
-      pos.verificationStatus = 'reconciled';
-      pos.verificationNote = 'Closed by reconciliation: not present in Bankr open-position list';
-      changed++;
-    }
-    if (changed > 0) {
-      savePositions(updated);
-      broadcast('positions', updated);
-      addRationale(`Reconciliation auto-closed ${changed} stale local position(s).`);
-    }
-  }
-
   // Mismatch locks should decay; don't permanently block trading.
   const previous = reconciliationState?.mismatches || {};
   const nowIso = new Date().toISOString();
   const ttlMs = 6 * 60 * 60 * 1000;
-  const mismatches = {};
 
+  // Only flag mismatches that matter
+  // (avoids locking on non-weather markets like politics/crypto that exist in Bankr but not in our system)
+  const mismatches = {};
   for (const id of localMissingOnBankr) {
-    mismatches[id] = { type: 'local_open_not_on_bankr', ts: nowIso };
-  }
-  for (const id of bankrMissingLocal) {
     const prevTs = previous[id]?.ts ? new Date(previous[id].ts).getTime() : null;
     const ageMs = prevTs ? (Date.now() - prevTs) : null;
     if (!ageMs || ageMs < ttlMs) {
-      mismatches[id] = { type: 'bankr_open_not_local', ts: previous[id]?.ts || nowIso };
+      mismatches[id] = { type: 'local_open_not_bankr', ts: previous[id]?.ts || nowIso };
+    }
+  }
+  // Only flag bankr-open-not-local if we have local positions
+  // This prevents non-weather Bankr positions from locking weather trading
+  if (localOpen.length > 0) {
+    for (const id of bankrMissingLocal) {
+      const prevTs = previous[id]?.ts ? new Date(previous[id].ts).getTime() : null;
+      const ageMs = prevTs ? (Date.now() - prevTs) : null;
+      if (!ageMs || ageMs < ttlMs) {
+        mismatches[id] = { type: 'bankr_open_not_local', ts: previous[id]?.ts || nowIso };
+      }
     }
   }
 
