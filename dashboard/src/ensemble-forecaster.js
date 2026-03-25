@@ -20,13 +20,12 @@ async function fetchGFSEnsemble(lat, lon, targetDate, opts = {}) {
   const timeout = opts.timeout || 12000;
   
   try {
-    const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+    const res = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
       params: {
         latitude: lat,
         longitude: lon,
         hourly: 'temperature_2m',
-        models: 'ncep_gefs025',
-        forecast_days: Math.min(16, opts.forecastDays || 7),
+        forecast_days: Math.min(7, opts.forecastDays || 7),
         timezone: 'auto'
       },
       timeout
