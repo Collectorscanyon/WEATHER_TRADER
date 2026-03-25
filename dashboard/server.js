@@ -63,10 +63,12 @@ if (PAPER_TRADING_MODE) {
 
 // Load backtester
 let backtester = null;
+let brierTracker = null;
 try {
   backtester = require('./src/backtester');
+  brierTracker = require('./src/brier-tracker');
 } catch (e) {
-  console.warn('⚠️ Backtester module not available:', e.message);
+  console.warn('⚠️ Backtester/Brier modules not available:', e.message);
 }
 
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
@@ -1497,6 +1499,10 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
     
     addRationale(`📝 Paper: ${decisionCtx.side} $${amount} on ${decisionCtx.marketId} (${scanCity}) | edge=${scanEdge} fProb=${scanForecastProb} mProb=${scanMarketProb} conf=${scanConfidence}`);
     
+    // Entry price = market probability (what you'd pay YES or NO)
+    const entryPrice = scanMarketProb != null ? Number(scanMarketProb) / 100 : null;
+    const entrySide = decisionCtx.side; // BUY YES or BUY NO
+    
     checkpointDecision(decisionCtx, 'PAPER_TRADE', {
       reason: 'Paper trading mode — trade simulated, not sent',
       marketId: decisionCtx.marketId,
@@ -1507,9 +1513,13 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
       edge: scanEdge != null ? Number(scanEdge) : null,
       forecastProb: scanForecastProb != null ? Number(scanForecastProb) : null,
       marketProb: scanMarketProb != null ? Number(scanMarketProb) : null,
+      entryPrice,
       confidence: scanConfidence || null,
       marketTitle: edgeData.market || edgeData.title || edgeData.question || null,
-      direction: edgeData.direction || decisionCtx.side || null
+      direction: edgeData.direction || decisionCtx.side || null,
+      resolved: false,
+      outcome: null,
+      pnl: null
     });
     appendEvent('TRADE_PAPER', {
       runId: decisionCtx.runId,
@@ -2255,6 +2265,89 @@ async function reconcileExposureWithBankr() {
     addRationale(`⚠️ Reconciliation mismatch detected on ${Object.keys(mismatches).length} market(s). Auto-entry locked for mismatched IDs.`);
   } else {
     appendEvent('RECON_OK', { openLocal: localOpen.length, openBankr: bankrOpen.length, source: synced.source || 'bankr' });
+  }
+}
+
+// P2.5: Resolve paper trades by checking market outcomes
+async function resolvePaperTrades() {
+  if (!decisionLedger?.decisions) return;
+  
+  const decisions = decisionLedger.decisions || {};
+  const unresolved = Object.values(decisions).filter(d => 
+    d.status === 'PAPER_TRADE' && !d.resolved && d.marketId
+  );
+  
+  if (unresolved.length === 0) return;
+  
+  addRationale(`Checking ${unresolved.length} paper trade(s) for resolution...`);
+  let resolved = 0;
+  
+  for (const trade of unresolved) {
+    try {
+      // Check if market has resolved via Gamma API
+      const res = await axios.get(`https://gamma-api.polymarket.com/markets/${trade.marketId}`, { timeout: 8000 });
+      const market = res.data;
+      
+      if (!market || market.closed === false) continue; // not resolved yet
+      
+      // Market is closed — determine outcome
+      // Polymarket stores outcome as 'Yes' or 'No' in resolved prices
+      const yesPrice = Number(market.outcomePrices?.[0] ?? market.bestYesAsk ?? NaN);
+      const noPrice = Number(market.outcomePrices?.[1] ?? market.bestNoAsk ?? NaN);
+      
+      let outcome = null; // 1 = YES won, 0 = NO won
+      if (yesPrice >= 0.95) outcome = 1;
+      else if (noPrice >= 0.95) outcome = 0;
+      else if (yesPrice <= 0.05) outcome = 0;
+      else if (noPrice <= 0.05) outcome = 1;
+      
+      if (outcome === null) continue; // can't determine outcome
+      
+      // Calculate P&L
+      const entryPrice = trade.entryPrice || trade.marketProb ? Number(trade.marketProb) / 100 : 0.5;
+      const side = trade.side || trade.direction || '';
+      let pnl = 0;
+      
+      if (side.includes('YES')) {
+        // Bought YES at entryPrice, outcome is YES(1) or NO(0)
+        pnl = outcome === 1 ? (1 - entryPrice) * Number(trade.amount || 5) : -entryPrice * Number(trade.amount || 5);
+      } else {
+        // Bought NO at (1-entryPrice), outcome is YES(1) or NO(0)
+        const noEntryPrice = 1 - entryPrice;
+        pnl = outcome === 0 ? (1 - noEntryPrice) * Number(trade.amount || 5) : -noEntryPrice * Number(trade.amount || 5);
+      }
+      
+      // Update decision ledger
+      const decisionId = Object.keys(decisions).find(k => 
+        decisions[k].marketId === trade.marketId && decisions[k].status === 'PAPER_TRADE'
+      );
+      if (decisionId) {
+        decisions[decisionId].resolved = true;
+        decisions[decisionId].outcome = outcome === 1 ? 'WIN' : 'LOSS';
+        decisions[decisionId].pnl = Math.round(pnl * 100) / 100;
+        decisions[decisionId].resolvedAt = nowIso();
+        decisions[decisionId].outcomeDetail = outcome === 1 ? 'YES' : 'NO';
+      }
+      
+      // Record in Brier tracker
+      if (brierTracker && trade.forecastProb != null) {
+        const forecastProb01 = Number(trade.forecastProb) / 100;
+        brierTracker.recordOutcome(trade.city || 'unknown', forecastProb01, outcome, {
+          marketId: trade.marketId,
+          direction: side
+        });
+      }
+      
+      resolved++;
+      addRationale(`📊 Paper trade resolved: ${trade.city || trade.marketId} ${side} → ${outcome === 1 ? 'WIN' : 'LOSS'} (P&L: $${pnl.toFixed(2)})`);
+    } catch (e) {
+      // Market not found or API error — skip
+    }
+  }
+  
+  if (resolved > 0) {
+    saveDecisionLedger();
+    addRationale(`📊 Resolved ${resolved} paper trade(s)`);
   }
 }
 
@@ -3146,6 +3239,8 @@ function startBackgroundLoops() {
   setInterval(() => refreshTicker(), 120000);
   setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
   setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
+  // P2.5: Resolve paper trades every 30 minutes
+  setInterval(() => resolvePaperTrades().catch(e => addRationale(`Paper resolve error: ${e.message}`)), 30 * 60 * 1000);
 }
 
 async function startServer() {
