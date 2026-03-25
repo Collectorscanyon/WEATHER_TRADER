@@ -1473,26 +1473,41 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
   const isExit = (ctx.decisionType || '').toLowerCase() === 'exit' || (ctx.source || '').includes('exit');
   const isManual = (ctx.source || '') === 'manual';
   if (PAPER_TRADING_MODE && !isExit && !isManual) {
-    // Grab edge data from multiple possible locations
+    // Grab edge data from the edge object OR look it up from the last scan
     const edgeData = edge || {};
-    const scanEdge = edgeData.edge ?? edgeData.edgePercent ?? null;
-    const scanForecastProb = edgeData.forecastProb ?? edgeData.forecastProbPercent ?? null;
-    const scanMarketProb = edgeData.marketProb ?? edgeData.marketProbPercent ?? null;
+    let scanEdge = edgeData.edge ?? edgeData.edgePercent ?? null;
+    let scanForecastProb = edgeData.forecastProb ?? edgeData.forecastProbPercent ?? null;
+    let scanMarketProb = edgeData.marketProb ?? edgeData.marketProbPercent ?? null;
+    let scanCity = edgeData.city || null;
+    let scanConfidence = edgeData.overallConfidence || edgeData.confidence || null;
     
-    // Debug: log edge keys so we can see what's available
-    addRationale(`📝 Paper trade: ${decisionCtx.side} $${amount} on ${decisionCtx.marketId} | edge=${scanEdge} forecastProb=${scanForecastProb} marketProb=${scanMarketProb} city=${edgeData.city} keys=${Object.keys(edgeData).slice(0, 15).join(',')}`);
+    // Fallback: look up from last scan results if edge object is missing data
+    if (scanEdge == null && decisionCtx.marketId) {
+      const scanMatch = (lastScan.allEdges || lastScan.edges || []).find(e => 
+        String(e.id) === String(decisionCtx.marketId) && String(e.direction) === String(decisionCtx.side)
+      );
+      if (scanMatch) {
+        scanEdge = scanMatch.edge ?? scanMatch.edgePercent ?? null;
+        scanForecastProb = scanMatch.forecastProb ?? scanMatch.forecastProbPercent ?? null;
+        scanMarketProb = scanMatch.marketProb ?? scanMatch.marketProbPercent ?? null;
+        scanCity = scanMatch.city || scanCity;
+        scanConfidence = scanMatch.overallConfidence || scanMatch.confidence || scanConfidence;
+      }
+    }
+    
+    addRationale(`📝 Paper: ${decisionCtx.side} $${amount} on ${decisionCtx.marketId} (${scanCity}) | edge=${scanEdge} fProb=${scanForecastProb} mProb=${scanMarketProb} conf=${scanConfidence}`);
     
     checkpointDecision(decisionCtx, 'PAPER_TRADE', {
       reason: 'Paper trading mode — trade simulated, not sent',
       marketId: decisionCtx.marketId,
       side: decisionCtx.side,
       amount,
-      city: edgeData.city || ctx.city || null,
+      city: scanCity || ctx.city || null,
       timestamp: nowIso(),
       edge: scanEdge != null ? Number(scanEdge) : null,
       forecastProb: scanForecastProb != null ? Number(scanForecastProb) : null,
       marketProb: scanMarketProb != null ? Number(scanMarketProb) : null,
-      confidence: edgeData.overallConfidence || edgeData.confidence || null,
+      confidence: scanConfidence || null,
       marketTitle: edgeData.market || edgeData.title || edgeData.question || null,
       direction: edgeData.direction || decisionCtx.side || null
     });
