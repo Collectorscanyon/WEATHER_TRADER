@@ -3248,47 +3248,10 @@ wss.on('connection', ws => {
           debugOutput += '\n';
         }
         
-        // Live ensemble test for multiple cities
-        const testCities = [
-          { name: 'NYC', lat: 40.64, lon: -73.78, threshold: 66 },
-          { name: 'Miami', lat: 25.80, lon: -80.29, threshold: 82 },
-          { name: 'Atlanta', lat: 33.64, lon: -84.43, threshold: 58 }
-        ];
-        
-        for (const city of testCities) {
-          try {
-            const testRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
-              params: { latitude: city.lat, longitude: city.lon, hourly: 'temperature_2m', forecast_days: 2, timezone: 'auto' },
-              timeout: 10000
-            });
-            const th = testRes?.data?.hourly;
-            if (th?.time) {
-              // Find tomorrow
-              const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-              const indices = [];
-              for (let i = 0; i < th.time.length; i++) {
-                if (th.time[i].startsWith(tomorrow)) indices.push(i);
-              }
-              if (indices.length > 0) {
-                const memberMaxes = [];
-                for (let m = 0; m <= 30; m++) {
-                  const key = m === 0 ? 'temperature_2m' : `temperature_2m_member${String(m).padStart(2,'0')}`;
-                  if (!th[key]) continue;
-                  const temps = indices.map(i => th[key][i]).filter(Number.isFinite);
-                  if (temps.length) memberMaxes.push(Math.max(...temps));
-                }
-                const maxesF = memberMaxes.map(c => Math.round((c * 9/5 + 32) * 10) / 10);
-                const above = maxesF.filter(f => f >= city.threshold).length;
-                debugOutput += `**${city.name} LIVE (${tomorrow}, ≥${city.threshold}°F)**\n`;
-                debugOutput += `  ${maxesF.length} members | ≥${city.threshold}°F: ${above}/${maxesF.length} = ${Math.round(above/maxesF.length*100)}%\n`;
-                debugOutput += `  Mean: ${Math.round(maxesF.reduce((a,b)=>a+b,0)/maxesF.length*10)/10}°F | Range: ${Math.min(...maxesF)}-${Math.max(...maxesF)}°F\n`;
-                debugOutput += `  First 10: ${maxesF.sort((a,b)=>a-b).slice(0,10).join(', ')}°F\n\n`;
-              }
-            }
-          } catch (e) {
-            debugOutput += `**${city.name} FAILED:** ${e.message}\n\n`;
-          }
-        }
+        // Note: Live ensemble data shown above from last scan cache.
+        // Check Render logs for ✅ GFS lines showing member counts per city.
+        debugOutput += '**ℹ️ Ensemble data from last scan (cached). Check Render logs for ✅ GFS lines.**\n';
+        debugOutput += '**If all show GFS: 0, the ensemble API may be rate-limited (429). Wait 5-10 min.**\n';
         
         ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: debugOutput } }));
         return;

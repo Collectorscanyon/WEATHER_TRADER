@@ -1431,8 +1431,9 @@ async function fetchEnsembleForecast(city, date) {
       }
     } catch (e) {
       console.error(`  ❌ GFS ${city} exception: ${e.message}`);
-      // DIRECT FALLBACK: fetch ensemble directly if module fails
+      // DIRECT FALLBACK: fetch ensemble directly if module fails (with rate limit protection)
       try {
+        await new Promise(r => setTimeout(r, 2000)); // wait 2s before fallback
         const fallbackRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
           params: { latitude: lat, longitude: lon, hourly: 'temperature_2m', forecast_days: 7, timezone: 'auto' },
           timeout: 12000

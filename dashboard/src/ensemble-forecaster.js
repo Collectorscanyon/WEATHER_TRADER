@@ -16,10 +16,33 @@ const ENSEMBLE_MEMBER_COUNT = 31; // 30 perturbed + 1 control
  * Fetch GFS ensemble temperatures for a location and date.
  * Returns array of { member, maxTempC, minTempC } for each ensemble member.
  */
+
+// Simple in-memory cache for ensemble data (15 min TTL)
+const ensembleCache = new Map();
+const ENSEMBLE_CACHE_TTL = 15 * 60 * 1000;
+
+// Rate limit tracking
+let lastEnsembleCall = 0;
+const MIN_ENSEMBLE_INTERVAL = 2000; // 2 seconds between calls
+
 async function fetchGFSEnsemble(lat, lon, targetDate, opts = {}) {
   const timeout = opts.timeout || 12000;
+  const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)}:${targetDate}`;
+  
+  // Check cache
+  const cached = ensembleCache.get(cacheKey);
+  if (cached && (Date.now() - cached.time) < ENSEMBLE_CACHE_TTL) {
+    return cached.data;
+  }
+  
+  // Rate limit: wait between calls
+  const sinceLast = Date.now() - lastEnsembleCall;
+  if (sinceLast < MIN_ENSEMBLE_INTERVAL) {
+    await new Promise(r => setTimeout(r, MIN_ENSEMBLE_INTERVAL - sinceLast));
+  }
   
   try {
+    lastEnsembleCall = Date.now();
     const res = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
       params: {
         latitude: lat,
@@ -77,14 +100,24 @@ async function fetchGFSEnsemble(lat, lon, targetDate, opts = {}) {
 
     if (members.length === 0) return { success: false, reason: 'no_valid_members' };
 
-    return {
+    const result = {
       success: true,
       memberCount: members.length,
       members,
       targetDate: targetDay,
       controlMean: members[0]?.meanTempC ?? null
     };
+    
+    // Cache successful result
+    ensembleCache.set(cacheKey, { time: Date.now(), data: result });
+    
+    return result;
   } catch (e) {
+    // Handle rate limiting
+    if (e?.response?.status === 429) {
+      console.error(`  ⚠️ GFS rate limited for ${cacheKey} — using cache if available`);
+      if (cached) return cached.data; // return stale cache on rate limit
+    }
     return { success: false, reason: e.message };
   }
 }
