@@ -3,25 +3,37 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WeatherClaw Elite Dashboard</title>
+  <title>WeatherClaw Elite Terminal</title>
   <meta name="theme-color" content="#0f172a" />
   <link rel="manifest" href="/manifest.json" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     @keyframes tickerScroll { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
+    @keyframes pulse-glow { 0%,100% { box-shadow: 0 0 8px rgba(34,211,238,0.3); } 50% { box-shadow: 0 0 20px rgba(34,211,238,0.6); } }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     .ticker-wrap { overflow: hidden; width: 100%; }
     .ticker-track { display: inline-flex; gap: 2rem; white-space: nowrap; width: max-content; min-width: 200%; will-change: transform; animation: tickerScroll 22s linear infinite; }
     .ticker-item { display: inline-block; }
+    .glow-scan { animation: pulse-glow 1.5s ease-in-out infinite; }
+    .fade-in { animation: fadeIn 0.3s ease-out; }
+    .chat-stream { animation: fadeIn 0.15s ease-out; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #1e293b; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    .heatmap-cell { transition: all 0.2s; cursor: pointer; }
+    .heatmap-cell:hover { transform: scale(1.05); z-index: 10; }
   </style>
 </head>
 <body class="h-full bg-slate-950 text-slate-100">
-  <div class="max-w-7xl mx-auto p-3 sm:p-4 space-y-4">
+  <div class="max-w-[1600px] mx-auto p-3 sm:p-4 space-y-4">
+
+    <!-- ═══ HEADER ═══ -->
     <header class="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div>
-        <h1 class="text-xl sm:text-2xl font-bold">🌦️ WeatherClaw Elite</h1>
+        <h1 class="text-xl sm:text-2xl font-bold tracking-tight">🌦️ WeatherClaw <span class="text-cyan-400">Elite</span></h1>
         <p id="last-update" class="text-xs text-slate-400">Waiting for data…</p>
-        <div id="governance-status" class="text-xs flex flex-wrap gap-2">
+        <div id="governance-status" class="text-xs flex flex-wrap gap-2 mt-1">
           <span class="px-2 py-0.5 rounded bg-slate-700 text-slate-300">⚙️ <span id="gov-mode">--</span></span>
           <span class="px-2 py-0.5 rounded text-xs" id="gov-dryrun-badge"></span>
           <span class="px-2 py-0.5 rounded text-xs" id="gov-auto-badge"></span>
@@ -30,139 +42,178 @@
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <button id="run-scan" class="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-sm font-semibold inline-flex items-center gap-2">
+        <button id="run-scan" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-sm font-semibold inline-flex items-center gap-2 transition-all">
           <span id="scan-spinner" class="hidden w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
-          <span id="scan-label">Scan</span>
+          <span id="scan-label">⚡ Scan</span>
         </button>
-        <label class="px-3 py-2 rounded-lg bg-slate-800 text-sm flex items-center gap-2"><input id="auto-trading-toggle" type="checkbox"/> Auto</label>
+        <label class="px-3 py-2 rounded-lg bg-slate-800 text-sm flex items-center gap-2 cursor-pointer"><input id="auto-trading-toggle" type="checkbox" class="accent-cyan-500"/> Auto</label>
         <select id="opp-sort" class="px-3 py-2 rounded-lg bg-slate-800 text-sm border border-slate-700">
-          <option value="rank">Rank (badges)</option>
+          <option value="rank">Rank</option>
           <option value="edge">Top Edge</option>
           <option value="conf">Top Confidence</option>
-          <option value="soonest">Ending Soonest</option>
-          <option value="latest">Ending Latest</option>
+          <option value="soonest">Ending Soon</option>
           <option value="liq">Top Liquidity</option>
-          <option value="spread">Tightest Spread</option>
         </select>
       </div>
     </header>
 
     <div id="alerts" class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200 hidden"></div>
-
     <div id="bankr-health-banner" class="hidden rounded-xl border p-3 text-sm" role="status" aria-live="polite"></div>
 
-    <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-      <div class="lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-4">
-        <h2 class="font-semibold mb-2">Edge / Confidence / Qualifiers</h2>
-        <canvas id="edgeChart" height="120"></canvas>
+    <!-- ═══ TOP ROW: Charts + Risk + Heatmap ═══ -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <!-- Edge Chart -->
+      <div class="lg:col-span-5 rounded-2xl bg-slate-900 border border-slate-800 p-4">
+        <h2 class="font-semibold mb-2 text-sm">📈 Edge / Confidence / Qualifiers</h2>
+        <canvas id="edgeChart" height="140"></canvas>
       </div>
-      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-4 overflow-hidden">
-        <h2 class="font-semibold mb-2">Live Ticker</h2>
-        <div id="ticker" class="ticker-wrap text-sm text-slate-300"><span class="ticker-track">Loading city temps… • Loading city temps…</span></div>
-      </div>
-    </section>
-
-    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4" id="scan-opportunities">
-      <h2 class="font-semibold mb-2">Edge Opportunities <span id="opp-autofill-hint" class="text-xs text-slate-400">(tap card to prefill manual trade)</span></h2>
-      <div id="scan-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-        <div class="text-slate-400 text-sm">Run a scan to populate opportunities…</div>
-      </div>
-    </section>
-
-    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <h2 class="font-semibold">Open Positions</h2>
-        <div class="flex flex-wrap items-center gap-2">
-          <label class="text-xs text-slate-300 flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700">
-            <input id="pos-filter-weather" type="checkbox" checked /> Weather only
-          </label>
-          <button id="load-bankr-positions" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm">Load Current Positions</button>
-          <button id="close-selected" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm">Close Selected</button>
+      <!-- Risk Sidebar -->
+      <div class="lg:col-span-3 rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
+        <h2 class="font-semibold mb-2 text-sm">🛡️ Risk Monitor</h2>
+        <div class="space-y-2 text-xs">
+          <div class="flex justify-between"><span class="text-slate-400">Daily P&L</span><span id="risk-daily-pnl" class="font-mono">--</span></div>
+          <div class="w-full bg-slate-800 rounded-full h-2"><div id="risk-daily-bar" class="h-2 rounded-full bg-emerald-500 transition-all" style="width: 0%"></div></div>
+          <div class="flex justify-between"><span class="text-slate-400">Loss Limit</span><span id="risk-loss-limit" class="font-mono text-red-400">--</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Today Trades</span><span id="risk-today-trades" class="font-mono">--</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Circuit Breaker</span><span id="risk-circuit" class="font-mono">--</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Open Positions</span><span id="risk-open-pos" class="font-mono">--</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Bankr Balance</span><span id="risk-balance" class="font-mono text-cyan-400">--</span></div>
+        </div>
+        <div class="border-t border-slate-700 pt-2">
+          <h3 class="text-xs font-semibold mb-1 text-slate-400">Edge Distribution</h3>
+          <canvas id="edgeDistChart" height="80"></canvas>
         </div>
       </div>
-      <p class="text-xs text-slate-400 mb-3">Loaded from Bankr (source of truth). Select positions and set % to close (default 100%).</p>
-      <div id="positions-cards" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-        <div class="text-slate-400 text-sm">No positions loaded yet.</div>
+      <!-- City Heatmap -->
+      <div class="lg:col-span-4 rounded-2xl bg-slate-900 border border-slate-800 p-4">
+        <h2 class="font-semibold mb-2 text-sm">🗺️ City Edge Heatmap</h2>
+        <div id="city-heatmap" class="grid grid-cols-5 gap-1 text-xs">
+          <div class="text-slate-500 col-span-5 text-center py-4">Run a scan to populate heatmap…</div>
+        </div>
       </div>
     </section>
 
-    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <!-- ═══ LIVE TICKER ═══ -->
+    <div class="rounded-2xl bg-slate-900 border border-slate-800 p-3 overflow-hidden">
+      <div id="ticker" class="ticker-wrap text-sm text-slate-300"><span class="ticker-track">Loading city temps… • Loading city temps…</span></div>
+    </div>
+
+    <!-- ═══ EDGE OPPORTUNITIES ═══ -->
+    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4" id="scan-opportunities">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold">🎯 Edge Opportunities</h2>
+        <span id="opp-autofill-hint" class="text-xs text-slate-400">tap card to prefill trade</span>
+      </div>
+      <div id="scan-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        <div class="text-slate-400 text-sm col-span-full text-center py-8">⚡ Run a scan to find edges…</div>
+      </div>
+    </section>
+
+    <!-- ═══ POSITIONS + TRADE PANEL ═══ -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <!-- Open Positions -->
+      <div class="lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 class="font-semibold">📊 Open Positions</h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="text-xs text-slate-300 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700">
+              <input id="pos-filter-weather" type="checkbox" checked class="accent-cyan-500"/> Weather only
+            </label>
+            <button id="load-bankr-positions" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Load</button>
+            <button id="close-selected" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs">Close Selected</button>
+          </div>
+        </div>
+        <div id="positions-cards" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="text-slate-400 text-sm">No positions loaded yet.</div>
+        </div>
+      </div>
+      <!-- Manual Trade Panel -->
       <div class="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
-        <h2 class="font-semibold mb-1">Manual Trade (Buy)</h2>
-        <div id="autofill-notice" class="hidden rounded-lg bg-slate-800 border border-slate-600 px-3 py-2 text-xs text-slate-400 mb-2">Prefill disabled — no visible opportunities in current scan.</div>
-        <div class="grid grid-cols-2 gap-2 text-sm">
-          <input id="manual-market-id" class="bg-slate-800 p-2 rounded" placeholder="Market ID"/>
+        <h2 class="font-semibold text-sm">💰 Manual Trade</h2>
+        <div id="autofill-notice" class="hidden rounded-lg bg-slate-800 border border-slate-600 px-3 py-2 text-xs text-slate-400">Tap a card to prefill.</div>
+        <div class="space-y-2 text-sm">
+          <input id="manual-market-id" class="bg-slate-800 p-2 rounded w-full" placeholder="Market ID"/>
+          <input id="manual-market-title" class="bg-slate-800 p-2 rounded w-full" placeholder="Market title"/>
           <div class="flex gap-1">
             <input id="manual-amount" class="bg-slate-800 p-2 rounded flex-1" type="number" value="5"/>
-            <button onclick="document.getElementById('manual-amount').value=1.02" class="px-2 bg-slate-700 hover:bg-slate-600 rounded text-xs">$1.02</button>
-            <button onclick="document.getElementById('manual-amount').value=3.04" class="px-2 bg-slate-700 hover:bg-slate-600 rounded text-xs">$3.04</button>
+            <button onclick="document.getElementById('manual-amount').value=1.02" class="px-2 bg-slate-700 hover:bg-slate-600 rounded text-xs">$1</button>
+            <button onclick="document.getElementById('manual-amount').value=3.04" class="px-2 bg-slate-700 hover:bg-slate-600 rounded text-xs">$3</button>
             <button onclick="document.getElementById('manual-amount').value=5" class="px-2 bg-slate-700 hover:bg-slate-600 rounded text-xs">$5</button>
           </div>
-          <input id="manual-market-title" class="bg-slate-800 p-2 rounded col-span-2" placeholder="Market title"/>
-          <select id="manual-outcome" class="bg-slate-800 p-2 rounded"><option value="yes">YES</option><option value="no">NO</option></select>
+          <select id="manual-outcome" class="bg-slate-800 p-2 rounded w-full"><option value="yes">YES</option><option value="no">NO</option></select>
           <div class="flex gap-2">
-            <button id="execute-trade" class="flex-1 bg-emerald-600 hover:bg-emerald-500 p-2 rounded">Submit Buy</button>
+            <button id="execute-trade" class="flex-1 bg-emerald-600 hover:bg-emerald-500 p-2 rounded font-semibold">Submit Buy</button>
             <button id="cancel-trade" class="px-3 bg-slate-700 hover:bg-slate-600 p-2 rounded">Cancel</button>
           </div>
-          <div class="col-span-2 rounded-lg border border-slate-700 bg-slate-900/60 p-2 text-xs text-slate-300 grid grid-cols-2 gap-2">
-            <div><span class="text-slate-500">Direction:</span> <span id="manual-direction">—</span></div>
-            <div><span class="text-slate-500">Confidence:</span> <span id="manual-confidence">—</span></div>
-            <div><span class="text-slate-500">Market Prob:</span> <span id="manual-market-prob">—</span></div>
-            <div><span class="text-slate-500">Forecast Prob:</span> <span id="manual-forecast-prob">—</span></div>
+          <div class="rounded-lg border border-slate-700 bg-slate-800/50 p-2 text-xs grid grid-cols-2 gap-1">
+            <span class="text-slate-500">Dir:</span><span id="manual-direction">—</span>
+            <span class="text-slate-500">Conf:</span><span id="manual-confidence">—</span>
+            <span class="text-slate-500">Mkt%:</span><span id="manual-market-prob">—</span>
+            <span class="text-slate-500">Fcst%:</span><span id="manual-forecast-prob">—</span>
           </div>
         </div>
-        <div class="border-t border-slate-800 pt-3">
-          <h3 class="text-sm font-semibold mb-2">Manual Exit (Sell)</h3>
-          <div class="grid grid-cols-2 gap-2 text-sm">
-            <input id="exit-market-id" class="bg-slate-800 p-2 rounded" placeholder="Market ID"/>
-            <input id="exit-amount" class="bg-slate-800 p-2 rounded" type="number" value="5"/>
-            <input id="exit-market-title" class="bg-slate-800 p-2 rounded col-span-2" placeholder="Market title"/>
-            <input id="exit-reason" class="bg-slate-800 p-2 rounded" placeholder="Reason (optional)"/>
-            <button id="execute-exit" class="bg-rose-600 hover:bg-rose-500 p-2 rounded">Submit Exit</button>
+        <div class="border-t border-slate-700 pt-3">
+          <h3 class="text-xs font-semibold mb-2 text-slate-400">Exit (Sell)</h3>
+          <div class="space-y-2 text-sm">
+            <div class="flex gap-2">
+              <input id="exit-market-id" class="bg-slate-800 p-2 rounded flex-1" placeholder="Market ID"/>
+              <input id="exit-amount" class="bg-slate-800 p-2 rounded w-16" type="number" value="5"/>
+            </div>
+            <input id="exit-market-title" class="bg-slate-800 p-2 rounded w-full" placeholder="Market title"/>
+            <input id="exit-reason" class="bg-slate-800 p-2 rounded w-full" placeholder="Reason (optional)"/>
+            <button id="execute-exit" class="w-full bg-rose-600 hover:bg-rose-500 p-2 rounded">Submit Exit</button>
           </div>
-          <p class="text-xs text-slate-400 mt-2">Tip: click an open position row to autofill this exit ticket.</p>
-        </div>
-      </div>
-      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
-        <h2 class="font-semibold mb-2">Rationale / Alerts</h2>
-        <div id="log-container" class="text-xs text-slate-300 space-y-1 max-h-56 overflow-auto"></div>
-        <div id="decision-feed" class="text-xs text-slate-300 space-y-1 max-h-32 overflow-auto mt-2 border-t border-slate-700 pt-2">
-          <div class="text-xs text-slate-500">Decision feed will appear here...</div>
         </div>
       </div>
     </section>
 
+    <!-- ═══ RATIONALE + DECISIONS ═══ -->
+    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+      <h2 class="font-semibold mb-2 text-sm">📋 Rationale / Decision Feed</h2>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div id="log-container" class="text-xs text-slate-300 space-y-1 max-h-48 overflow-auto font-mono"></div>
+        <div id="decision-feed" class="text-xs text-slate-300 space-y-1 max-h-48 overflow-auto font-mono"></div>
+      </div>
+    </section>
+
+    <!-- ═══ PAPER TRADING + BACKTEST ═══ -->
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
       <div class="flex items-center justify-between mb-3">
         <h2 class="font-semibold">📝 Paper Trading & Backtest</h2>
-        <button id="refresh-backtest" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs">Refresh</button>
+        <div class="flex gap-2">
+          <button id="refresh-backtest" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs">↻ Refresh</button>
+          <button id="export-csv" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs">📥 Export CSV</button>
+        </div>
       </div>
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-3">
-        <div class="bg-slate-800 p-2 rounded">Paper Trades: <span id="bt-pending" class="text-yellow-400">--</span></div>
-        <div class="bg-slate-800 p-2 rounded">Resolved: <span id="bt-resolved" class="text-green-400">--</span></div>
-        <div class="bg-slate-800 p-2 rounded">Win Rate: <span id="bt-winrate">--</span></div>
-        <div class="bg-slate-800 p-2 rounded">Sim P&L: <span id="bt-pnl">--</span></div>
+      <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2 text-xs mb-4">
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Paper</div><div id="bt-pending" class="text-yellow-400 font-bold text-lg">--</div></div>
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Resolved</div><div id="bt-resolved" class="text-green-400 font-bold text-lg">--</div></div>
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Win Rate</div><div id="bt-winrate" class="font-bold text-lg">--</div></div>
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Paper P&L</div><div id="bt-pnl" class="font-bold text-lg">--</div></div>
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Hist. Markets</div><div id="bt-hist-markets" class="font-bold text-lg">--</div></div>
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Hist. Win%</div><div id="bt-hist-winrate" class="font-bold text-lg">--</div></div>
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Avg Brier</div><div id="bt-brier" class="font-bold text-lg">--</div></div>
+        <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Hist. P&L</div><div id="bt-hist-pnl" class="font-bold text-lg">--</div></div>
       </div>
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-3">
-        <div class="bg-slate-800 p-2 rounded">Hist. Markets: <span id="bt-hist-markets">--</span></div>
-        <div class="bg-slate-800 p-2 rounded">Hist. Win Rate: <span id="bt-hist-winrate">--</span></div>
-        <div class="bg-slate-800 p-2 rounded">Avg Brier: <span id="bt-brier">--</span></div>
-        <div class="bg-slate-800 p-2 rounded">Hist. P&L: <span id="bt-hist-pnl">--</span></div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+        <div><canvas id="pnlChart" height="160"></canvas></div>
+        <div><canvas id="brierChart" height="160"></canvas></div>
       </div>
       <div class="overflow-auto max-h-64">
         <table class="w-full text-xs">
           <thead class="text-slate-400 sticky top-0 bg-slate-900">
-            <tr><th>City</th><th>Direction</th><th>Edge</th><th>Fcast%</th><th>Mkt%</th><th>Entry</th><th>Outcome</th><th>P&L</th></tr>
+            <tr><th>City</th><th>Dir</th><th>Edge</th><th>Fcast%</th><th>Mkt%</th><th>Entry</th><th>Outcome</th><th>P&L</th><th>Method</th></tr>
           </thead>
           <tbody id="bt-trades-body">
-            <tr><td colspan="8" class="text-slate-500">Loading...</td></tr>
+            <tr><td colspan="9" class="text-slate-500 text-center py-4">Loading...</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
+    <!-- ═══ CALIBRATION ═══ -->
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
-      <h2 class="font-semibold mb-3">Calibration Diagnostics</h2>
+      <h2 class="font-semibold mb-3 text-sm">🔬 Calibration Diagnostics</h2>
       <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-3">
         <div class="bg-slate-800 p-2 rounded">Impact: <span id="cal-impact">0</span></div>
         <div class="bg-slate-800 p-2 rounded">MAE Δ: <span id="cal-mae">0</span></div>
@@ -182,6 +233,38 @@
       </div>
     </section>
   </div>
+
+  <!-- ═══ MINIMAX CHAT TERMINAL (floating) ═══ -->
+  <div id="chat-toggle" class="fixed bottom-6 right-6 w-14 h-14 rounded-full bg-gradient-to-br from-cyan-500 to-purple-600 flex items-center justify-center cursor-pointer shadow-lg hover:shadow-cyan-500/30 transition-all z-50 text-2xl" title="Minimax M2.7 Terminal">💬</div>
+  
+  <div id="chat-panel" class="hidden fixed bottom-24 right-6 w-96 h-[500px] rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl flex flex-col z-50 overflow-hidden">
+    <div class="flex items-center justify-between p-3 border-b border-slate-700 bg-slate-800/80">
+      <div class="flex items-center gap-2">
+        <div class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></div>
+        <span class="font-semibold text-sm">Minimax M2.7 Terminal</span>
+      </div>
+      <button id="chat-close" class="text-slate-400 hover:text-white text-lg">✕</button>
+    </div>
+    <div id="chat-messages" class="flex-1 overflow-auto p-3 space-y-3 text-sm">
+      <div class="text-slate-500 text-xs text-center py-4">
+        <div class="mb-2">🤖 Minimax M2.7 Highspeed ready</div>
+        <div class="space-y-1">
+          <div class="cursor-pointer hover:text-cyan-400" onclick="sendChatPrompt('Show today\\'s top 5 edges')">📊 Show today's top 5 edges</div>
+          <div class="cursor-pointer hover:text-cyan-400" onclick="sendChatPrompt('Refine NYC edge')">🗽 Refine NYC edge</div>
+          <div class="cursor-pointer hover:text-cyan-400" onclick="sendChatPrompt('Predict 8 cities tomorrow')">🌍 Predict 8 cities tomorrow</div>
+          <div class="cursor-pointer hover:text-cyan-400" onclick="sendChatPrompt('Daily PnL summary')">💰 Daily PnL summary</div>
+          <div class="cursor-pointer hover:text-cyan-400" onclick="sendChatPrompt('Which cities have the best edge right now?')">🗺️ Best edges by city</div>
+        </div>
+      </div>
+    </div>
+    <div class="p-3 border-t border-slate-700 bg-slate-800/50">
+      <div class="flex gap-2">
+        <input id="chat-input" class="flex-1 bg-slate-700 p-2 rounded-lg text-sm outline-none focus:ring-1 focus:ring-cyan-500" placeholder="Ask Minimax anything…" />
+        <button id="chat-send" class="px-3 py-2 bg-cyan-600 hover:bg-cyan-500 rounded-lg text-sm font-semibold">↑</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
 </body>
 </html>

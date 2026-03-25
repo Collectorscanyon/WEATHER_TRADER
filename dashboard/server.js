@@ -3194,6 +3194,56 @@ wss.on('connection', ws => {
     if (cmd.type === 'manual_cancel') {
       ws.send(JSON.stringify({ type: 'manual_cancel_result', data: { success: false, error: 'Bankr job cancel is not supported by this dashboard yet.' } }));
     }
+
+    // P3: Minimax M2.7 chat terminal
+    if (cmd.type === 'minimax_chat') {
+      const prompt = cmd.data?.prompt || '';
+      if (!prompt) {
+        ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: 'Please enter a prompt.' } }));
+        return;
+      }
+      
+      const minimaxKey = process.env.MINIMAX_API_KEY;
+      if (!minimaxKey) {
+        ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: '⚠️ MINIMAX_API_KEY not set. Add it to Render env vars.' } }));
+        return;
+      }
+
+      // Build context from current scan data
+      const scanContext = (lastScan.edges || []).slice(0, 10).map(e => 
+        `${e.city}: ${e.edge}% edge, ${e.direction}, forecast ${e.forecastProb}%, market ${e.marketProb}%`
+      ).join('\n');
+      
+      const systemContext = `You are WeatherClaw's AI trading assistant powered by Minimax M2.7.
+Current scan data (top edges):
+${scanContext || 'No scan data available yet.'}
+
+Paper trades pending: ${Object.values(decisionLedger?.decisions || {}).filter(d => d.status === 'PAPER_TRADE' && !d.resolved).length}
+Daily P&L: $${dailyCircuitBreaker.todayPnl.toFixed(2)}
+Circuit breaker: ${dailyCircuitBreaker.tripped ? 'TRIPPED' : 'OK'}
+
+Answer concisely. When giving probabilities, use JSON format: {"refinedProb": 0-100, "reasoning": "...", "confidence": 0-100}`;
+
+      try {
+        const minimaxRes = await axios.post('https://api.minimax.io/v1/chat/completions', {
+          model: 'MiniMax-M2.7-highspeed',
+          messages: [
+            { role: 'system', content: systemContext },
+            { role: 'user', content: prompt }
+          ],
+          temperature: 0.3,
+          max_tokens: 800
+        }, {
+          headers: { 'Authorization': `Bearer ${minimaxKey}`, 'Content-Type': 'application/json' },
+          timeout: 30000
+        });
+
+        const response = minimaxRes?.data?.choices?.[0]?.message?.content || 'No response from Minimax.';
+        ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response } }));
+      } catch (e) {
+        ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: `⚠️ Minimax error: ${e.message}` } }));
+      }
+    }
   });
 });
 

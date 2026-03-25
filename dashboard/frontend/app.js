@@ -1030,3 +1030,346 @@ document.getElementById('cancel-trade').onclick=()=>{
 document.getElementById('execute-exit').onclick=()=>ws.send(JSON.stringify({type:'manual_exit',data:{marketId:document.getElementById('exit-market-id').value,marketTitle:document.getElementById('exit-market-title').value,amount:Number(document.getElementById('exit-amount').value||5),reason:document.getElementById('exit-reason').value||'manual exit'}}));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+
+// ═══════════════════════════════════════════════
+// WEATHERCLAW ELITE — NEW FEATURES
+// ═══════════════════════════════════════════════
+
+// ── City Heatmap ──
+function updateCityHeatmap(edges) {
+  const container = document.getElementById('city-heatmap');
+  if (!container) return;
+  
+  const cityMap = {};
+  (edges || []).forEach(e => {
+    const city = (e.city || 'unknown').toLowerCase();
+    if (!cityMap[city] || e.edge > cityMap[city].edge) {
+      cityMap[city] = e;
+    }
+  });
+  
+  const cities = Object.entries(cityMap).sort((a, b) => b[1].edge - a[1].edge);
+  
+  if (cities.length === 0) {
+    container.innerHTML = '<div class="text-slate-500 col-span-5 text-center py-4">No edges found</div>';
+    return;
+  }
+  
+  container.innerHTML = cities.map(([city, data]) => {
+    const edge = data.edge || 0;
+    const bg = edge >= 25 ? 'bg-emerald-500/30 border-emerald-500/50 text-emerald-300' :
+               edge >= 15 ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300' :
+               edge >= 8 ? 'bg-yellow-500/20 border-yellow-500/40 text-yellow-300' :
+               'bg-slate-800 border-slate-700 text-slate-400';
+    const dir = (data.direction || '').includes('YES') ? '▲' : '▼';
+    return `<div class="heatmap-cell ${bg} border rounded p-1.5 text-center" title="${city}: ${edge}% edge ${data.direction}" onclick="prefillFromHeatmap('${data.id}','${city}','${data.direction}')">
+      <div class="font-semibold truncate">${city.slice(0, 6)}</div>
+      <div class="font-mono">${edge}%${dir}</div>
+    </div>`;
+  }).join('');
+}
+
+function prefillFromHeatmap(id, city, direction) {
+  document.getElementById('manual-market-id').value = id || '';
+  document.getElementById('manual-outcome').value = (direction || '').includes('YES') ? 'yes' : 'no';
+}
+
+// ── Risk Sidebar ──
+function updateRiskSidebar(govData) {
+  if (!govData) return;
+  const pnl = govData.todayPnl || 0;
+  const pnlEl = document.getElementById('risk-daily-pnl');
+  if (pnlEl) {
+    pnlEl.textContent = '$' + pnl.toFixed(2);
+    pnlEl.className = 'font-mono ' + (pnl >= 0 ? 'text-emerald-400' : 'text-red-400');
+  }
+  const bar = document.getElementById('risk-daily-bar');
+  if (bar) {
+    const pct = Math.min(100, Math.abs(pnl) / 300 * 100);
+    bar.style.width = pct + '%';
+    bar.className = 'h-2 rounded-full transition-all ' + (pnl >= 0 ? 'bg-emerald-500' : 'bg-red-500');
+  }
+  const limit = document.getElementById('risk-loss-limit');
+  if (limit) limit.textContent = '-$300 / 3%';
+  const trades = document.getElementById('risk-today-trades');
+  if (trades) trades.textContent = govData.todayTrades || 0;
+  const circuit = document.getElementById('risk-circuit');
+  if (circuit) {
+    if (govData.circuitBreakerTripped) {
+      circuit.textContent = '🔴 TRIPPED';
+      circuit.className = 'font-mono text-red-400';
+    } else {
+      circuit.textContent = '🟢 OK';
+      circuit.className = 'font-mono text-emerald-400';
+    }
+  }
+}
+
+// ── Edge Distribution Chart ──
+let edgeDistChart = null;
+function initEdgeDistChart() {
+  const el = document.getElementById('edgeDistChart');
+  if (!el) return;
+  edgeDistChart = new Chart(el, {
+    type: 'bar',
+    data: {
+      labels: ['0-5%', '5-10%', '10-15%', '15-20%', '20%+'],
+      datasets: [{ label: 'Edges', data: [0, 0, 0, 0, 0], backgroundColor: ['#475569', '#0ea5e9', '#22d3ee', '#10b981', '#34d399'] }]
+    },
+    options: { responsive: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { color: '#94a3b8' } }, x: { ticks: { color: '#94a3b8', font: { size: 10 } } } } }
+  });
+}
+
+function updateEdgeDistChart(edges) {
+  if (!edgeDistChart) return;
+  const buckets = [0, 0, 0, 0, 0];
+  (edges || []).forEach(e => {
+    const edge = e.edge || 0;
+    if (edge < 5) buckets[0]++;
+    else if (edge < 10) buckets[1]++;
+    else if (edge < 15) buckets[2]++;
+    else if (edge < 20) buckets[3]++;
+    else buckets[4]++;
+  });
+  edgeDistChart.data.datasets[0].data = buckets;
+  edgeDistChart.update('none');
+}
+
+// ── P&L Chart ──
+let pnlChart = null;
+function initPnlChart() {
+  const el = document.getElementById('pnlChart');
+  if (!el) return;
+  pnlChart = new Chart(el, {
+    type: 'line',
+    data: { labels: [], datasets: [{ label: 'Cumulative P&L', data: [], borderColor: '#22d3ee', fill: true, backgroundColor: 'rgba(34,211,238,0.1)', tension: 0.3 }] },
+    options: { responsive: true, plugins: { legend: { display: false }, title: { display: true, text: 'Cumulative P&L', color: '#94a3b8', font: { size: 11 } } }, scales: { y: { ticks: { color: '#94a3b8', callback: v => '$' + v } }, x: { ticks: { color: '#94a3b8', font: { size: 9 } } } } }
+  });
+}
+
+function updatePnlChart(dailyPnl) {
+  if (!pnlChart || !dailyPnl?.length) return;
+  let cumulative = 0;
+  const labels = dailyPnl.map(d => d.date?.slice(5) || '');
+  const data = dailyPnl.map(d => { cumulative += d.pnl || 0; return Math.round(cumulative * 100) / 100; });
+  pnlChart.data.labels = labels;
+  pnlChart.data.datasets[0].data = data;
+  pnlChart.update('none');
+}
+
+// ── Brier Chart ──
+let brierChart = null;
+function initBrierChart() {
+  const el = document.getElementById('brierChart');
+  if (!el) return;
+  brierChart = new Chart(el, {
+    type: 'bar',
+    data: { labels: [], datasets: [{ label: 'Brier Score', data: [], backgroundColor: [] }] },
+    options: { responsive: true, indexAxis: 'y', plugins: { legend: { display: false }, title: { display: true, text: 'Brier Score by City (lower = better)', color: '#94a3b8', font: { size: 11 } } }, scales: { x: { max: 0.25, ticks: { color: '#94a3b8' } }, y: { ticks: { color: '#94a3b8', font: { size: 9 } } } } }
+  });
+}
+
+function updateBrierChart(brierData) {
+  if (!brierChart || !brierData?.cities) return;
+  const entries = Object.entries(brierData.cities).filter(([_, v]) => v.brier != null).sort((a, b) => a[1].brier - b[1].brier).slice(0, 15);
+  brierChart.data.labels = entries.map(([city]) => city);
+  brierChart.data.datasets[0].data = entries.map(([_, v]) => v.brier);
+  brierChart.data.datasets[0].backgroundColor = entries.map(([_, v]) => v.brier < 0.15 ? '#10b981' : v.brier < 0.20 ? '#eab308' : '#ef4444');
+  brierChart.update('none');
+}
+
+// ── CSV Export ──
+document.getElementById('export-csv')?.addEventListener('click', () => {
+  fetch('/api/backtest').then(r => r.json()).then(data => {
+    const trades = (data.historicalResults || []).concat(data.trades || []);
+    if (trades.length === 0) { alert('No data to export'); return; }
+    const headers = ['city', 'direction', 'edge', 'forecastProb', 'marketProb', 'entryPrice', 'outcome', 'pnl', 'brier', 'resolvedOutcome'];
+    const csv = [headers.join(','), ...trades.map(t => headers.map(h => t[h] ?? '').join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'weatherclaw-backtest-' + new Date().toISOString().split('T')[0] + '.csv';
+    a.click();
+  });
+});
+
+// ── Minimax Chat Terminal ──
+const chatToggle = document.getElementById('chat-toggle');
+const chatPanel = document.getElementById('chat-panel');
+const chatClose = document.getElementById('chat-close');
+const chatInput = document.getElementById('chat-input');
+const chatSend = document.getElementById('chat-send');
+const chatMessages = document.getElementById('chat-messages');
+
+chatToggle?.addEventListener('click', () => {
+  chatPanel?.classList.toggle('hidden');
+  if (!chatPanel?.classList.contains('hidden')) chatInput?.focus();
+});
+chatClose?.addEventListener('click', () => chatPanel?.classList.add('hidden'));
+
+function addChatMessage(role, text, isStreaming = false) {
+  const div = document.createElement('div');
+  div.className = 'chat-stream ' + (role === 'user' ? 'text-right' : 'text-left');
+  const bubble = document.createElement('div');
+  bubble.className = 'inline-block max-w-[85%] rounded-xl px-3 py-2 text-sm ' + 
+    (role === 'user' ? 'bg-cyan-600/30 text-cyan-100' : 'bg-slate-800 text-slate-200');
+  bubble.innerHTML = text.replace(/\n/g, '<br>');
+  if (isStreaming) bubble.innerHTML += '<span class="animate-pulse">▊</span>';
+  div.appendChild(bubble);
+  
+  // Add copy button for assistant messages with JSON
+  if (role === 'assistant' && text.includes('refinedProb')) {
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'ml-2 text-xs text-slate-500 hover:text-cyan-400';
+    copyBtn.textContent = '📋 Copy';
+    copyBtn.onclick = () => navigator.clipboard.writeText(text);
+    div.appendChild(copyBtn);
+  }
+  
+  chatMessages?.appendChild(div);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  return div;
+}
+
+function sendChatPrompt(prompt) {
+  if (!prompt?.trim()) return;
+  addChatMessage('user', prompt);
+  chatInput.value = '';
+  
+  // Send via WebSocket
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'minimax_chat', data: { prompt } }));
+  } else {
+    addChatMessage('assistant', '⚠️ WebSocket not connected. Refresh the dashboard.');
+  }
+}
+
+chatSend?.addEventListener('click', () => sendChatPrompt(chatInput?.value));
+chatInput?.addEventListener('keydown', e => { if (e.key === 'Enter') sendChatPrompt(chatInput?.value); });
+
+// Handle Minimax chat responses via WebSocket
+const origOnMessage = ws?.onmessage;
+
+// ── Hook into WebSocket for new features ──
+function handleNewWsMessages(msg) {
+  if (msg.type === 'minimax_chat_response') {
+    addChatMessage('assistant', msg.data?.response || 'No response');
+  }
+  if (msg.type === 'minimax_chat_stream') {
+    const el = document.getElementById('chat-streaming');
+    if (el) {
+      el.innerHTML += msg.data?.chunk || '';
+    } else {
+      addChatMessage('assistant', msg.data?.chunk || '', true);
+    }
+  }
+  if (msg.type === 'minimax_chat_done') {
+    const el = document.getElementById('chat-streaming');
+    if (el) el.removeAttribute('id');
+  }
+  if (msg.type === 'scan_results' || msg.type === 'edges') {
+    const edges = msg.data?.edges || msg.data || [];
+    updateCityHeatmap(edges);
+    updateEdgeDistChart(edges);
+  }
+  // Update risk sidebar from governance data
+  if (msg.type === 'governance_status' || msg.type === 'auto_trading_status') {
+    updateRiskSidebar(msg.data);
+  }
+}
+
+// Patch into existing WS message handler
+const _origHandler = ws?.onmessage;
+if (ws) {
+  ws.addEventListener('message', (event) => {
+    try {
+      const msg = JSON.parse(event.data);
+      handleNewWsMessages(msg);
+    } catch (e) {}
+  });
+}
+
+// ── Enhanced Backtest Display ──
+function updateBacktest(data) {
+  if (!data) return;
+  const s = data.summary || {};
+  const p = data.paperTrades || {};
+  document.getElementById('bt-pending').textContent = p.pending ?? s.pendingTrades ?? '--';
+  document.getElementById('bt-resolved').textContent = p.resolved ?? '--';
+  const wr = s.winRate || (p.wins + p.losses > 0 ? Math.round(p.wins / (p.wins + p.losses) * 100) : null);
+  document.getElementById('bt-winrate').textContent = wr ? wr + '%' : '--';
+  const pnlEl = document.getElementById('bt-pnl');
+  pnlEl.textContent = p.totalPnl != null ? '$' + p.totalPnl.toFixed(2) : '--';
+  pnlEl.className = 'font-bold text-lg ' + ((p.totalPnl || 0) >= 0 ? 'text-emerald-400' : 'text-red-400');
+  document.getElementById('bt-hist-markets').textContent = s.marketsWouldTrade ?? '--';
+  document.getElementById('bt-hist-winrate').textContent = s.winRate ? s.winRate + '%' : '--';
+  document.getElementById('bt-brier').textContent = s.avgBrier ?? '--';
+  const histPnl = document.getElementById('bt-hist-pnl');
+  histPnl.textContent = s.totalPnl != null ? '$' + s.totalPnl.toFixed(2) : '--';
+  histPnl.className = 'font-bold text-lg ' + ((s.totalPnl || 0) >= 0 ? 'text-emerald-400' : 'text-red-400');
+  
+  // Update PnL chart
+  updatePnlChart(data.dailyPnl);
+  
+  // Update Brier chart
+  updateBrierChart(data.brierScores);
+  
+  // Trades table
+  const trades = (data.historicalResults || []).concat(data.trades || []);
+  const tbody = document.getElementById('bt-trades-body');
+  if (trades.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="9" class="text-slate-500 text-center py-4">No trades yet — waiting for paper trades or resolved markets</td></tr>';
+    return;
+  }
+  tbody.innerHTML = trades.slice(-20).reverse().map(t => {
+    const outcomeClass = t.outcome === 'WIN' || t.resolvedOutcome === 'YES' ? 'text-emerald-400' : t.outcome === 'LOSS' || t.resolvedOutcome === 'NO' ? 'text-red-400' : 'text-yellow-400';
+    const outcomeText = t.outcome || (t.resolvedOutcome ? (t.resolvedOutcome === 'YES' ? 'WIN' : 'LOSS') : '⏳');
+    const pnlVal = t.pnl != null ? '$' + t.pnl.toFixed(2) : '--';
+    const method = t.probabilityMethod || (t.sampleSize ? 'historical' : '--');
+    return `<tr class="border-b border-slate-800 hover:bg-slate-800/50">
+      <td class="py-1">${(t.city || '--').slice(0, 8)}</td>
+      <td>${t.direction || '--'}</td>
+      <td class="font-mono">${t.edge ?? '--'}%</td>
+      <td class="font-mono">${t.forecastProb ?? '--'}%</td>
+      <td class="font-mono">${t.marketProb ?? '--'}%</td>
+      <td class="font-mono">${t.entryPrice != null ? '$' + t.entryPrice.toFixed(2) : (t.marketProb != null ? '$' + (t.marketProb / 100).toFixed(2) : '--')}</td>
+      <td class="${outcomeClass} font-semibold">${outcomeText}</td>
+      <td class="font-mono ${(t.pnl || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}">${pnlVal}</td>
+      <td class="text-slate-500 truncate max-w-[80px]" title="${method}">${method.slice(0, 12)}</td>
+    </tr>`;
+  }).join('');
+}
+
+function fetchBacktest() {
+  fetch('/api/backtest').then(r => r.json()).then(updateBacktest).catch(e => console.error('Backtest fetch failed:', e));
+}
+
+// ── Init Charts ──
+initEdgeDistChart();
+initPnlChart();
+initBrierChart();
+
+// ── Init Data ──
+fetchBacktest();
+setInterval(fetchBacktest, 60000);
+document.getElementById('refresh-backtest')?.addEventListener('click', fetchBacktest);
+
+// Update risk sidebar from governance polling
+const origGovUpdate = window.updateGovernanceStatus;
+window.updateGovernanceStatus = function(data) {
+  if (origGovUpdate) origGovUpdate(data);
+  updateRiskSidebar(data);
+};
+
+// Update heatmap when scan results come in
+const origUpdateScanList = window.updateScanList;
+window.updateScanList = function(data) {
+  if (origUpdateScanList) origUpdateScanList(data);
+  const edges = data?.edges || data?.allEdges || [];
+  updateCityHeatmap(edges);
+  updateEdgeDistChart(edges);
+  // Update open positions count
+  const openEl = document.getElementById('risk-open-pos');
+  if (openEl) openEl.textContent = data?.positionCount || '--';
+};
+
