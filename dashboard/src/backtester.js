@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 /**
- * Paper Trading Backtester
+ * Proper Backtester — Historical Weather + Closed Markets
  * 
- * Replays decision-ledger entries against actual resolved outcomes.
- * Computes simulated P&L, win rate, Sharpe, Brier scores, per-city performance.
+ * Simulates quick-edge logic on past Polymarket temperature markets
+ * using historical weather archive data.
  * 
- * This is what the top bots do before touching real money.
+ * This replaces the old backtester that only read decision-ledger entries.
  */
 
+const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 
-// ── Data sources ──
 function loadJson(filePath, fallback = null) {
   try {
     if (fs.existsSync(filePath)) return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -22,248 +22,260 @@ function loadJson(filePath, fallback = null) {
   return fallback;
 }
 
-function loadDecisions() {
-  const ledger = loadJson(path.join(STATE_DIR, 'decision-ledger.json'), { decisions: {} });
-  return Object.values(ledger.decisions || {});
+/**
+ * Fetch closed temperature markets from Polymarket Gamma API.
+ */
+async function fetchClosedTemperatureMarkets(daysBack = 90) {
+  const markets = [];
+  const cutoff = new Date(Date.now() - daysBack * 86400000);
+  
+  try {
+    // Fetch closed markets from Gamma
+    const res = await axios.get('https://gamma-api.polymarket.com/markets', {
+      params: {
+        closed: true,
+        limit: 200,
+        order: 'endDate',
+        ascending: false
+      },
+      timeout: 15000
+    });
+
+    const allMarkets = Array.isArray(res.data) ? res.data : (res.data?.markets || []);
+    
+    for (const m of allMarkets) {
+      const q = (m.question || m.title || '').toLowerCase();
+      // Filter for temperature markets
+      if (!q.includes('temperature') && !q.includes('°f') && !q.includes('°c') && !q.includes('high')) continue;
+      if (!q.match(/\d+/)) continue;
+      
+      const endDate = m.endDate ? new Date(m.endDate) : null;
+      if (endDate && endDate < cutoff) continue;
+      
+      // Determine outcome
+      const yesPrice = Number(m.outcomePrices?.[0] ?? m.bestYesAsk ?? NaN);
+      const noPrice = Number(m.outcomePrices?.[1] ?? m.bestNoAsk ?? NaN);
+      let resolvedOutcome = null; // 1 = YES, 0 = NO
+      if (yesPrice >= 0.95) resolvedOutcome = 1;
+      else if (noPrice >= 0.95) resolvedOutcome = 0;
+      else if (yesPrice <= 0.05) resolvedOutcome = 0;
+      else if (noPrice <= 0.05) resolvedOutcome = 1;
+      
+      if (resolvedOutcome === null) continue; // unresolved
+      
+      // Extract city and threshold
+      const city = extractCity(q);
+      const threshold = extractThreshold(q);
+      const type = classifyType(q);
+      
+      markets.push({
+        id: m.id,
+        question: m.question,
+        city,
+        threshold,
+        type,
+        endDate: m.endDate,
+        resolvedOutcome,
+        resolvedYes: resolvedOutcome === 1,
+        yesPrice,
+        noPrice,
+        volume: Number(m.volume || 0)
+      });
+    }
+  } catch (e) {
+    console.error('Failed to fetch closed markets:', e.message);
+  }
+  
+  return markets;
 }
 
-function loadTrainingData() {
-  return loadJson(path.join(STATE_DIR, 'training-data.json'), { records: [] });
+function extractCity(question) {
+  const cities = ['atlanta', 'chicago', 'miami', 'new york', 'nyc', 'dallas', 'seattle', 'london', 'paris', 'tokyo', 'seoul', 'sydney', 'toronto', 'singapore', 'hong kong', 'munich', 'buenos aires', 'sao paulo', 'ankara', 'lucknow', 'tel aviv', 'auckland', 'wellington', 'los angeles'];
+  for (const c of cities) {
+    if (question.includes(c)) return c;
+  }
+  return 'unknown';
 }
 
-function loadBrierScores() {
-  return loadJson(path.join(STATE_DIR, 'brier-scores.json'), { cities: {}, global: { totalScore: 0, count: 0 } });
+function extractThreshold(question) {
+  const rangeMatch = question.match(/(\d+)-(\d+)/);
+  if (rangeMatch) return `${rangeMatch[1]}-${rangeMatch[2]}`;
+  const numMatch = question.match(/(\d+)/);
+  return numMatch ? parseInt(numMatch[1], 10) : 0;
 }
 
-// ── Backtest engine ──
+function classifyType(question) {
+  if (question.match(/\d+-\d+/)) return 'range';
+  if (question.includes('or higher') || question.includes('or above') || question.includes('+')) return 'above_f';
+  return 'single';
+}
 
 /**
- * Run backtest on historical decisions and training data.
+ * Simulate what quick-edge would have output for a past market.
+ * Uses historical daily max temps to compute probability.
  */
-function runBacktest(opts = {}) {
-  const decisions = loadDecisions();
-  const trainingData = loadTrainingData();
-  const brierData = loadBrierScores();
-
-  const trades = [];
-  const cityStats = {};
-  const dailyPnl = {};
-
-  // Process training data records (these have actual outcomes)
-  for (const record of (trainingData.records || [])) {
-    if (!record.resolved || record.result === 'PENDING') continue;
-
-    const city = (record.city || 'unknown').toLowerCase();
-    const forecastProb = record.forecastProb ?? record.forecast?.predictedProb ?? null;
-    const marketProb = record.marketProb ?? record.marketPrice ?? 0.5;
-    const direction = record.direction || 'BUY YES';
-    const sizeUSD = Math.abs(record.sizeUSD || record.tradeSize || 5);
-    const outcome = record.result === 'WIN' ? 1 : record.result === 'LOSS' ? 0 : null;
-    const pnl = record.tradePnl || record.pnl || 0;
-    const date = record.timestamp || record.date || record.resolvedAt || null;
-
-    if (outcome === null) continue;
-
-    // Compute what the trade would have been with Kelly sizing
-    const edge = Math.abs((forecastProb || 0.5) - marketProb);
-    const brier = forecastProb != null ? (forecastProb - outcome) ** 2 : null;
-
-    const trade = {
-      city,
-      date,
-      direction,
-      sizeUSD,
-      forecastProb,
-      marketProb,
-      edge: Math.round(edge * 10000) / 10000,
-      outcome,
-      result: record.result,
-      pnl: Math.round(pnl * 100) / 100,
-      brier: brier ? Math.round(brier * 10000) / 10000 : null,
-      source: record.source || 'training-data',
-      marketId: record.marketId || null
-    };
-    trades.push(trade);
-
-    // City stats
-    if (!cityStats[city]) cityStats[city] = { wins: 0, losses: 0, totalPnl: 0, totalBrier: 0, brierCount: 0, trades: 0 };
-    cityStats[city].trades += 1;
-    cityStats[city].totalPnl += pnl;
-    if (outcome === 1) cityStats[city].wins += 1;
-    else cityStats[city].losses += 1;
-    if (brier != null) {
-      cityStats[city].totalBrier += brier;
-      cityStats[city].brierCount += 1;
-    }
-
-    // Daily P&L
-    if (date) {
-      const day = String(date).split('T')[0];
-      if (!dailyPnl[day]) dailyPnl[day] = { pnl: 0, trades: 0, wins: 0 };
-      dailyPnl[day].pnl += pnl;
-      dailyPnl[day].trades += 1;
-      if (outcome === 1) dailyPnl[day].wins += 1;
+function simulateEdgeForMarket(market, historicalData) {
+  if (!historicalData?.dailyMaxC?.length) return null;
+  
+  const endDate = new Date(market.endDate);
+  const targetMonth = endDate.getMonth() + 1;
+  const targetDay = endDate.getDate();
+  
+  // Find historical days matching same month/day (±3 days)
+  const matchingTemps = [];
+  for (let i = 0; i < historicalData.dates.length; i++) {
+    const d = new Date(historicalData.dates[i]);
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    if (m === targetMonth && Math.abs(day - targetDay) <= 3) {
+      matchingTemps.push(historicalData.dailyMaxC[i]);
     }
   }
+  
+  if (matchingTemps.length < 5) return null;
+  
+  // Compute probability based on market type
+  let forecastProb = 0.5;
+  const threshold = typeof market.threshold === 'string' 
+    ? market.threshold.split('-').map(Number) 
+    : [market.threshold];
+  
+  if (market.type === 'range') {
+    const [lowF, highF] = threshold;
+    const lowC = (lowF - 32) * 5 / 9;
+    const highC = (highF - 32) * 5 / 9;
+    const inRange = matchingTemps.filter(t => t >= lowC && t <= highC).length;
+    forecastProb = inRange / matchingTemps.length;
+  } else if (market.type === 'above_f') {
+    const thresholdC = (threshold[0] - 32) * 5 / 9;
+    const above = matchingTemps.filter(t => t > thresholdC).length;
+    forecastProb = above / matchingTemps.length;
+  } else {
+    // exact
+    const targetC = (threshold[0] - 32) * 5 / 9;
+    const exact = matchingTemps.filter(t => Math.round(t * 9 / 5 + 32) === threshold[0]).length;
+    forecastProb = exact / matchingTemps.length;
+  }
+  
+  // Simulate market price (assume it was close to historical average)
+  const marketProb = market.yesPrice ? Math.round(market.yesPrice * 100) : Math.round(forecastProb * 100);
+  const edge = Math.abs(Math.round(forecastProb * 100) - marketProb);
+  const direction = forecastProb * 100 > marketProb ? 'BUY YES' : 'BUY NO';
+  
+  return {
+    forecastProb: Math.round(forecastProb * 100),
+    marketProb,
+    edge,
+    direction,
+    sampleSize: matchingTemps.length,
+    historicalMean: Math.round(matchingTemps.reduce((a, b) => a + b, 0) / matchingTemps.length * 10) / 10
+  };
+}
 
-  // Process decision ledger entries (including paper trades)
-  for (const decision of decisions) {
-    const isResolved = ['CONFIRMED', 'COMMITTED', 'PAPER_TRADE', 'STATE_COMMITTED'].includes(decision.status);
-    if (!isResolved) continue;
-    if (trades.find(t => t.marketId === decision.marketId && t.direction === decision.side)) continue; // skip dupes
-
-    const city = (decision.city || 'unknown').toLowerCase();
-    const date = decision.timestamp || null;
-    const sizeUSD = decision.amount || 5;
-
-    trades.push({
-      city,
-      date,
-      direction: decision.side || 'BUY YES',
-      sizeUSD,
-      forecastProb: null,
-      marketProb: null,
-      edge: null,
-      outcome: null,
-      result: 'PENDING',
-      pnl: 0,
-      brier: null,
-      source: 'decision-ledger',
-      marketId: decision.marketId || null
+/**
+ * Run full backtest.
+ */
+async function runBacktest(opts = {}) {
+  const daysBack = opts.daysBack || 90;
+  const minEdge = opts.minEdge || 8;
+  
+  // Load historical cache
+  const historicalCache = loadJson(path.join(STATE_DIR, 'historical-cache.json'), {});
+  const historicalAvailable = Object.keys(historicalCache).length;
+  
+  // Load decision ledger for paper trades
+  const ledger = loadJson(path.join(STATE_DIR, 'decision-ledger.json'), { decisions: {} });
+  const paperTrades = Object.values(ledger.decisions || {}).filter(d => d.status === 'PAPER_TRADE');
+  
+  // Load training data
+  const trainingData = loadJson(path.join(STATE_DIR, 'training-data.json'), { records: [] });
+  const resolvedRecords = (trainingData.records || []).filter(r => r.resolved && r.result !== 'PENDING');
+  
+  // Fetch closed markets
+  console.log(`Fetching closed temperature markets (last ${daysBack} days)...`);
+  const closedMarkets = await fetchClosedTemperatureMarkets(daysBack);
+  console.log(`Found ${closedMarkets.length} closed temperature markets`);
+  
+  // Simulate edges for closed markets
+  const simulatedResults = [];
+  for (const market of closedMarkets) {
+    const cityData = historicalCache[market.city];
+    if (!cityData) continue;
+    
+    const simulated = simulateEdgeForMarket(market, cityData);
+    if (!simulated) continue;
+    
+    const brier = Math.pow((simulated.forecastProb / 100) - market.resolvedOutcome, 2);
+    const wouldTrade = simulated.edge >= minEdge;
+    let pnl = 0;
+    
+    if (wouldTrade) {
+      const entryPrice = simulated.direction === 'BUY YES' ? simulated.marketProb / 100 : 1 - simulated.marketProb / 100;
+      const won = (simulated.direction === 'BUY YES' && market.resolvedOutcome === 1) ||
+                  (simulated.direction === 'BUY NO' && market.resolvedOutcome === 0);
+      pnl = won ? (1 - entryPrice) * 5 : -entryPrice * 5;
+    }
+    
+    simulatedResults.push({
+      market: market.question,
+      city: market.city,
+      type: market.type,
+      threshold: market.threshold,
+      endDate: market.endDate,
+      forecastProb: simulated.forecastProb,
+      marketProb: simulated.marketProb,
+      edge: simulated.edge,
+      direction: simulated.direction,
+      resolvedOutcome: market.resolvedOutcome ? 'YES' : 'NO',
+      brier: Math.round(brier * 10000) / 10000,
+      wouldTrade,
+      pnl: Math.round(pnl * 100) / 100,
+      sampleSize: simulated.sampleSize
     });
   }
-
-  // ── Compute aggregate stats ──
-  const resolvedTrades = trades.filter(t => t.outcome !== null);
-  const totalTrades = resolvedTrades.length;
-  const wins = resolvedTrades.filter(t => t.outcome === 1).length;
-  const losses = totalTrades - wins;
-  const winRate = totalTrades > 0 ? wins / totalTrades : 0;
-  const totalPnl = resolvedTrades.reduce((s, t) => s + t.pnl, 0);
-  const avgPnl = totalTrades > 0 ? totalPnl / totalTrades : 0;
-
-  // Brier scores
-  const brierTrades = resolvedTrades.filter(t => t.brier != null);
-  const avgBrier = brierTrades.length > 0 ? brierTrades.reduce((s, t) => s + t.brier, 0) / brierTrades.length : null;
-
-  // Sharpe ratio (simplified: daily returns)
-  const dailyReturns = Object.values(dailyPnl).map(d => d.pnl).filter(p => p !== 0);
-  const sharpe = computeSharpe(dailyReturns);
-
-  // Max drawdown
-  let cumulative = 0;
-  let peak = 0;
-  let maxDrawdown = 0;
-  for (const t of resolvedTrades.sort((a, b) => (a.date || '').localeCompare(b.date || ''))) {
-    cumulative += t.pnl;
-    if (cumulative > peak) peak = cumulative;
-    const dd = peak - cumulative;
-    if (dd > maxDrawdown) maxDrawdown = dd;
-  }
-
-  // Per-city performance
-  const cityPerformance = Object.entries(cityStats).map(([city, stats]) => ({
-    city,
-    trades: stats.trades,
-    wins: stats.wins,
-    losses: stats.losses,
-    winRate: stats.trades > 0 ? Math.round(stats.wins / stats.trades * 100) : 0,
-    totalPnl: Math.round(stats.totalPnl * 100) / 100,
-    avgBrier: stats.brierCount > 0 ? Math.round(stats.totalBrier / stats.brierCount * 10000) / 10000 : null
-  })).sort((a, b) => b.totalPnl - a.totalPnl);
-
-  // Edge distribution
-  const edges = resolvedTrades.filter(t => t.edge != null).map(t => t.edge);
-  const edgeBuckets = {
-    '0-5%': edges.filter(e => e < 0.05).length,
-    '5-10%': edges.filter(e => e >= 0.05 && e < 0.10).length,
-    '10-15%': edges.filter(e => e >= 0.10 && e < 0.15).length,
-    '15-20%': edges.filter(e => e >= 0.15 && e < 0.20).length,
-    '20%+': edges.filter(e => e >= 0.20).length
-  };
-
+  
+  // Compute stats
+  const tradedResults = simulatedResults.filter(r => r.wouldTrade);
+  const wins = tradedResults.filter(r => r.pnl > 0).length;
+  const losses = tradedResults.filter(r => r.pnl < 0).length;
+  const totalPnl = tradedResults.reduce((s, r) => s + r.pnl, 0);
+  const avgBrier = simulatedResults.length > 0 
+    ? simulatedResults.reduce((s, r) => s + r.brier, 0) / simulatedResults.length 
+    : null;
+  
+  // Paper trade summary
+  const paperPending = paperTrades.filter(t => !t.resolved).length;
+  const paperResolved = paperTrades.filter(t => t.resolved).length;
+  const paperWins = paperTrades.filter(t => t.resolved && t.outcome === 'WIN').length;
+  const paperLosses = paperTrades.filter(t => t.resolved && t.outcome === 'LOSS').length;
+  
   return {
     summary: {
-      totalTrades,
+      historicalCitiesAvailable: historicalAvailable,
+      closedMarketsFound: closedMarkets.length,
+      marketsWithHistoricalData: simulatedResults.length,
+      marketsWouldTrade: tradedResults.length,
       wins,
       losses,
-      winRate: Math.round(winRate * 10000) / 100,
+      winRate: tradedResults.length > 0 ? Math.round(wins / tradedResults.length * 10000) / 100 : 0,
       totalPnl: Math.round(totalPnl * 100) / 100,
-      avgPnl: Math.round(avgPnl * 100) / 100,
       avgBrier: avgBrier ? Math.round(avgBrier * 10000) / 10000 : null,
-      sharpe: sharpe != null ? Math.round(sharpe * 100) / 100 : null,
-      maxDrawdown: Math.round(maxDrawdown * 100) / 100,
-      edgeBuckets,
-      pendingTrades: trades.filter(t => t.result === 'PENDING').length
+      minEdgeUsed: minEdge
     },
-    cityPerformance,
-    dailyPnl: Object.entries(dailyPnl).map(([day, d]) => ({
-      date: day,
-      pnl: Math.round(d.pnl * 100) / 100,
-      trades: d.trades,
-      wins: d.wins,
-      winRate: d.trades > 0 ? Math.round(d.wins / d.trades * 100) : 0
-    })).sort((a, b) => a.date.localeCompare(b.date)),
-    trades: trades.slice(-100), // last 100 for display
-    brierScores: brierData,
+    paperTrades: {
+      pending: paperPending,
+      resolved: paperResolved,
+      wins: paperWins,
+      losses: paperLosses,
+      totalPnl: Math.round(paperTrades.filter(t => t.pnl).reduce((s, t) => s + (t.pnl || 0), 0) * 100) / 100
+    },
+    historicalResults: simulatedResults.slice(-50),
     generatedAt: new Date().toISOString()
   };
 }
 
-function computeSharpe(dailyReturns) {
-  if (dailyReturns.length < 5) return null;
-  const mean = dailyReturns.reduce((a, b) => a + b, 0) / dailyReturns.length;
-  const variance = dailyReturns.reduce((s, r) => s + (r - mean) ** 2, 0) / dailyReturns.length;
-  const std = Math.sqrt(variance);
-  if (std === 0) return null;
-  // Annualized Sharpe (assuming ~252 trading days, but we use actual days)
-  return (mean / std) * Math.sqrt(Math.max(1, dailyReturns.length));
-}
-
-/**
- * Repair training-data.json: attach real forecast probs + timestamps where missing.
- */
-function repairTrainingData() {
-  const data = loadTrainingData();
-  const records = data.records || [];
-  let repaired = 0;
-
-  for (const record of records) {
-    // Fix missing forecastProb
-    if (record.forecastProb == null && record.forecast?.predictedProb != null) {
-      record.forecastProb = record.forecast.predictedProb;
-      repaired++;
-    }
-    // Fix missing timestamp
-    if (!record.timestamp && record.date) {
-      record.timestamp = record.date;
-      repaired++;
-    }
-    // Fix missing resolved flag
-    if (record.result && record.result !== 'PENDING' && !record.resolved) {
-      record.resolved = true;
-      repaired++;
-    }
-    // Fix null predictedTemp — mark as unavailable
-    if (record.forecast?.predictedTemp == null && !record._forecastUnavailable) {
-      record._forecastUnavailable = true;
-      repaired++;
-    }
-  }
-
-  if (repaired > 0) {
-    try {
-      fs.writeFileSync(path.join(STATE_DIR, 'training-data.json'), JSON.stringify({ ...data, records }, null, 2));
-    } catch (e) {
-      console.error('Failed to save repaired training data:', e.message);
-    }
-  }
-
-  return { totalRecords: records.length, repaired };
-}
-
 module.exports = {
   runBacktest,
-  repairTrainingData,
-  computeSharpe
+  fetchClosedTemperatureMarkets,
+  simulateEdgeForMarket
 };

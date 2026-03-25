@@ -40,14 +40,18 @@ let ensembleForecaster = null;
 let kellySizer = null;
 let settlementMapper = null;
 let brierTracker = null;
+let historicalArchive = null;
+let minimaxRefiner = null;
 try {
   ensembleForecaster = require('./src/ensemble-forecaster');
   kellySizer = require('./src/kelly-sizer');
   settlementMapper = require('./src/settlement-mapper');
   brierTracker = require('./src/brier-tracker');
-  console.log('✅ GFS ensemble, Kelly sizer, settlement mapper, and Brier tracker loaded');
+  historicalArchive = require('./src/historical-archive');
+  minimaxRefiner = require('./src/minimax-refiner');
+  console.log('✅ All modules loaded: ensemble, Kelly, settlement, Brier, historical, Minimax');
 } catch (e) {
-  console.warn('⚠️ P1 modules missing:', e.message);
+  console.warn('⚠️ Some modules missing:', e.message);
 }
 
 const ENSEMBLE_BASE_WEIGHTS = Object.freeze({
@@ -1937,9 +1941,34 @@ async function scan() {
 
     const { edge, forecastProb, direction, method, kelly, spreadFactor, spreadSigma } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC, forecast);
     
-    const edgePercent = Math.round(edge * 100);
+    // P3: Minimax M2.7 refinement for significant edges
+    let minimaxData = null;
+    let finalForecastProb = forecastProb;
+    let finalMethod = method;
+    if (minimaxRefiner && forecast.gfsEnsemble?.members?.length >= 20 && edge >= 0.08) {
+      try {
+        const gfsTempsC = forecast.gfsEnsemble.members.map(m => m.maxTempC);
+        const refined = await minimaxRefiner.refineEdge({
+          forecastProb: Math.round(forecastProb * 100),
+          marketProb: Math.round(midPrice * 100),
+          market: market.question,
+          settlementStation: settlementMapper?.resolveSettlement(market.city)?.station || null
+        }, gfsTempsC);
+        if (refined?.minimaxProb != null) {
+          finalForecastProb = refined.forecastProb / 100;
+          finalMethod = refined.probabilityMethod;
+          minimaxData = {
+            minimaxProb: refined.minimaxProb,
+            reasoning: refined.minimaxReasoning,
+            confidence: refined.minimaxConfidence
+          };
+        }
+      } catch (e) { /* Minimax failure is non-fatal */ }
+    }
+    
+    const edgePercent = Math.round(Math.abs(finalForecastProb - midPrice) * 100);
     const marketProbPercent = Math.round(midPrice * 100);
-    const forecastProbPercent = Math.round(forecastProb * 100);
+    const forecastProbPercent = Math.round(finalForecastProb * 100);
     const baseConfidence = Math.round(forecast.confidence * 100);
     const spreadPenalty = Math.min(15, Math.round(parseFloat(forecast.modelSpread || 0) * 2));
     const sourceBonus = Math.min(10, (forecast.sources?.length || 1) * 2);
@@ -2022,7 +2051,9 @@ async function scan() {
       evScore,
       sigmaC: Math.round(sigmaC * 100) / 100,
       // P1: Ensemble probability method and Kelly sizing
-      probabilityMethod: method,
+      probabilityMethod: finalMethod,
+      minimaxProb: minimaxData?.minimaxProb || null,
+      minimaxReasoning: minimaxData?.reasoning || null,
       gfsEnsembleMembers: forecast.gfsEnsemble?.memberCount || 0,
       kellySize: kelly?.sizeUSD || null,
       kellyFraction: kelly?.kellyFraction || null,
