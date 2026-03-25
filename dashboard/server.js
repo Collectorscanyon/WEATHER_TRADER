@@ -3228,14 +3228,21 @@ wss.on('connection', ws => {
           debugOutput += '\n';
         }
         
-        // Show skipped edges (high edge but filtered out)
-        const skipped = allEdges.filter(e => e.edge >= 15 && !topEdges.find(t => t.id === e.id)).slice(0, 5);
+        // Show skipped high-conviction edges
+        const skipped = allEdges.filter(e => e.edge >= 15 && !topEdges.find(t => t.id === e.id)).slice(0, 8);
         if (skipped.length) {
-          debugOutput += '**SKIPPED (high edge but filtered):**\n';
+          debugOutput += '**⚠️ SKIPPED HIGH-CONVICTION EDGES:**\n';
           for (const s of skipped) {
-            debugOutput += `  ${s.city}: ${s.edge}% edge, ${s.direction}, fcast ${s.forecastProb}%, mkt ${s.marketProb}%`;
-            if (s.goodPrice === false) debugOutput += ' [BAD PRICE]';
+            const isHighConviction = s.edge >= 30;
+            debugOutput += `  ${isHighConviction ? '🔥' : '•'} ${s.city}: ${s.edge}% ${s.direction}, fcast ${s.forecastProb}%, mkt ${s.marketProb}%`;
+            if (s.goodPrice === false) debugOutput += ' [SPREAD/SLIPPAGE]';
             if (s.tradeEligible === false) debugOutput += ` [${s.excludedReason || 'not eligible'}]`;
+            if (s.direction === 'SKIP') debugOutput += ` [${s.probabilityMethod || 'filtered'}]`;
+            if (isHighConviction) {
+              const mktP = (s.marketProb || 50) / 100;
+              const kelly = s.direction?.includes('YES') ? s.edge / 100 / (1 - mktP) : s.edge / 100 / mktP;
+              debugOutput += ` → would-be Kelly: $${Math.min(50, Math.max(1, kelly * 0.15 * 1000)).toFixed(2)}`;
+            }
             debugOutput += '\n';
           }
           debugOutput += '\n';
@@ -3284,6 +3291,83 @@ wss.on('connection', ws => {
         }
         
         ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: debugOutput } }));
+        return;
+      }
+
+      // Paper execute command: "paper execute top 3" or "paper trade top N"
+      const paperMatch = prompt.toLowerCase().match(/paper\s*(?:execute|trade|buy)\s*(?:top\s*)?(\d+)?/);
+      if (paperMatch) {
+        const count = Math.min(parseInt(paperMatch[1] || '3', 10), 10);
+        const topEdges = (lastScan.edges || [])
+          .filter(e => e.edge >= 8 && e.direction !== 'SKIP' && e.direction !== 'HOLD')
+          .slice(0, count);
+        
+        if (topEdges.length === 0) {
+          ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: '⚠️ No qualifying edges found (need ≥ 8% edge)' } }));
+          return;
+        }
+        
+        let output = `📝 **PAPER EXECUTE — Top ${topEdges.length} Edges**\n\n`;
+        const bankroll = 1000; // default bankroll for Kelly
+        
+        for (let i = 0; i < topEdges.length; i++) {
+          const edge = topEdges[i];
+          const edgePct = edge.edge || 0;
+          const mktProb = (edge.marketProb || 50) / 100;
+          const direction = edge.direction || 'BUY YES';
+          
+          // Simple Kelly: kelly = edge / (1 - price) for YES, edge / price for NO
+          const kellyFull = direction.includes('YES') ? edgePct / 100 / (1 - mktProb) : edgePct / 100 / mktProb;
+          const kellyFraction = kellyFull * 0.15; // 15% of full Kelly
+          const rawSize = kellyFraction * bankroll;
+          const size = Math.max(1, Math.min(Math.round(rawSize * 100) / 100, 50, bankroll * 0.05));
+          
+          // Log as paper trade
+          const decisionId = `paper-${edge.id}-${Date.now()}`;
+          const entryPrice = direction.includes('YES') ? mktProb : 1 - mktProb;
+          
+          if (decisionLedger) {
+            decisionLedger.decisions = decisionLedger.decisions || {};
+            decisionLedger.decisions[decisionId] = {
+              decisionId,
+              marketId: edge.id,
+              side: direction,
+              amount: size,
+              city: edge.city || null,
+              timestamp: new Date().toISOString(),
+              edge: edgePct,
+              forecastProb: edge.forecastProb || null,
+              marketProb: edge.marketProb || null,
+              entryPrice,
+              confidence: edge.overallConfidence || edge.confidence || null,
+              marketTitle: edge.market || edge.question || null,
+              direction,
+              status: 'PAPER_TRADE',
+              reason: 'Paper execute via chat command',
+              resolved: false,
+              outcome: null,
+              pnl: null
+            };
+          }
+          
+          output += `**${i + 1}. ${edge.city}** — ${direction}\n`;
+          output += `   Edge: ${edgePct}% | Fcast: ${edge.forecastProb}% | Mkt: ${edge.marketProb}%\n`;
+          output += `   Kelly: $${size.toFixed(2)} (15% of full Kelly ${(kellyFull * 100).toFixed(1)}%)\n`;
+          output += `   Entry: $${entryPrice.toFixed(2)} | Method: ${edge.probabilityMethod || '?'}\n`;
+          output += `   ✅ Paper trade logged (ID: ${decisionId.slice(-8)})\n\n`;
+        }
+        
+        // Save decision ledger
+        try {
+          const fs = require('fs');
+          const path = require('path');
+          const ledgerPath = path.join(__dirname, 'state', 'decision-ledger.json');
+          fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+          fs.writeFileSync(ledgerPath, JSON.stringify(decisionLedger, null, 2));
+        } catch (e) { /* non-fatal */ }
+        
+        output += `**${topEdges.length} paper trades logged.** Check /api/backtest for results.`;
+        ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: output } }));
         return;
       }
 

@@ -1667,13 +1667,14 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
     forecastProb = brierCal.calibratedProb;
   }
 
-  // Guard: reject extreme market prices (traps)
-  if (midPrice > 0.92 || midPrice < 0.08) {
+  // Guard: reject extreme market prices (traps) — UNLESS edge is ≥ 35% (high conviction)
+  const rawEdge = Math.abs(forecastProb - midPrice);
+  if ((midPrice > 0.92 || midPrice < 0.08) && rawEdge < 0.35) {
     return {
-      edge: 0,
+      edge: rawEdge,
       forecastProb,
       rawForecastProb: forecastProb,
-      direction: 'SKIP',
+      direction: forecastProb > midPrice ? 'BUY YES' : 'BUY NO',
       method: 'rejected_extreme_price',
       ensembleProb: null,
       spreadFactor: 1,
