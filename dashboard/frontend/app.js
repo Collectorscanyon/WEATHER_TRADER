@@ -429,6 +429,51 @@ setInterval(async () => {
 
 // Initial fetch
 fetch('/api/governance').then(r => r.json()).then(updateGovernanceStatus).catch(() => {});
+
+// Paper Trading & Backtest
+function updateBacktest(data) {
+  if (!data) return;
+  const s = data.summary || {};
+  const p = data.paperTrades || {};
+  document.getElementById('bt-pending').textContent = p.pending ?? s.pendingTrades ?? '--';
+  document.getElementById('bt-resolved').textContent = p.resolved ?? '--';
+  document.getElementById('bt-winrate').textContent = s.winRate ? s.winRate + '%' : (p.wins + p.losses > 0 ? Math.round(p.wins / (p.wins + p.losses) * 100) + '%' : '--');
+  document.getElementById('bt-pnl').textContent = p.totalPnl != null ? '$' + p.totalPnl.toFixed(2) : '--';
+  document.getElementById('bt-hist-markets').textContent = s.marketsWouldTrade ?? '--';
+  document.getElementById('bt-hist-winrate').textContent = s.winRate ? s.winRate + '%' : '--';
+  document.getElementById('bt-brier').textContent = s.avgBrier ?? '--';
+  document.getElementById('bt-hist-pnl').textContent = s.totalPnl != null ? '$' + s.totalPnl.toFixed(2) : '--';
+  
+  // Render trades table
+  const trades = (data.historicalResults || []).concat(data.trades || []);
+  const tbody = document.getElementById('bt-trades-body');
+  if (trades.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="8" class="text-slate-500">No trades yet — waiting for paper trades or resolved markets</td></tr>';
+    return;
+  }
+  tbody.innerHTML = trades.slice(-20).reverse().map(t => {
+    const outcomeClass = t.outcome === 'WIN' || t.resolvedOutcome === 'YES' ? 'text-green-400' : t.outcome === 'LOSS' || t.resolvedOutcome === 'NO' ? 'text-red-400' : 'text-yellow-400';
+    const outcomeText = t.outcome || (t.resolvedOutcome ? (t.resolvedOutcome === 'YES' ? 'WIN' : 'LOSS') : 'PENDING');
+    const pnlVal = t.pnl != null ? '$' + t.pnl.toFixed(2) : '--';
+    return `<tr class="border-b border-slate-800">
+      <td>${(t.city || '--').slice(0, 10)}</td>
+      <td>${t.direction || '--'}</td>
+      <td>${t.edge ?? '--'}%</td>
+      <td>${t.forecastProb ?? '--'}%</td>
+      <td>${t.marketProb ?? '--'}%</td>
+      <td>${t.entryPrice != null ? '$' + t.entryPrice.toFixed(2) : (t.marketProb != null ? '$' + (t.marketProb / 100).toFixed(2) : '--')}</td>
+      <td class="${outcomeClass}">${outcomeText}</td>
+      <td class="${(t.pnl || 0) >= 0 ? 'text-green-400' : 'text-red-400'}">${pnlVal}</td>
+    </tr>`;
+  }).join('');
+}
+
+function fetchBacktest() {
+  fetch('/api/backtest').then(r => r.json()).then(updateBacktest).catch(e => console.error('Backtest fetch failed:', e));
+}
+fetchBacktest();
+setInterval(fetchBacktest, 60000); // refresh every 60s
+document.getElementById('refresh-backtest')?.addEventListener('click', fetchBacktest);
 function updateTicker(data){
   const txt=(data||[]).map(x=>`${x.city}: ${x.f}°F`).join(' • ') || 'Waiting for ticker…';
   document.getElementById('ticker').innerHTML=`<div class="ticker-track"><span class="ticker-item">${txt}</span><span class="ticker-item">${txt}</span></div>`;

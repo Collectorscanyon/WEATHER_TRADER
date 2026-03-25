@@ -133,6 +133,35 @@
     </section>
 
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold">📝 Paper Trading & Backtest</h2>
+        <button id="refresh-backtest" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs">Refresh</button>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-3">
+        <div class="bg-slate-800 p-2 rounded">Paper Trades: <span id="bt-pending" class="text-yellow-400">--</span></div>
+        <div class="bg-slate-800 p-2 rounded">Resolved: <span id="bt-resolved" class="text-green-400">--</span></div>
+        <div class="bg-slate-800 p-2 rounded">Win Rate: <span id="bt-winrate">--</span></div>
+        <div class="bg-slate-800 p-2 rounded">Sim P&L: <span id="bt-pnl">--</span></div>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-3">
+        <div class="bg-slate-800 p-2 rounded">Hist. Markets: <span id="bt-hist-markets">--</span></div>
+        <div class="bg-slate-800 p-2 rounded">Hist. Win Rate: <span id="bt-hist-winrate">--</span></div>
+        <div class="bg-slate-800 p-2 rounded">Avg Brier: <span id="bt-brier">--</span></div>
+        <div class="bg-slate-800 p-2 rounded">Hist. P&L: <span id="bt-hist-pnl">--</span></div>
+      </div>
+      <div class="overflow-auto max-h-64">
+        <table class="w-full text-xs">
+          <thead class="text-slate-400 sticky top-0 bg-slate-900">
+            <tr><th>City</th><th>Direction</th><th>Edge</th><th>Fcast%</th><th>Mkt%</th><th>Entry</th><th>Outcome</th><th>P&L</th></tr>
+          </thead>
+          <tbody id="bt-trades-body">
+            <tr><td colspan="8" class="text-slate-500">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-4">
       <h2 class="font-semibold mb-3">Calibration Diagnostics</h2>
       <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-3">
         <div class="bg-slate-800 p-2 rounded">Impact: <span id="cal-impact">0</span></div>
