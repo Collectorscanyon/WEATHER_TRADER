@@ -1198,16 +1198,19 @@ const server = http.createServer((req, res) => {
     if (!backtester) {
       return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Backtester not available' }));
     }
+    // Run backtest (async) — use .then() since handler isn't async
     try {
-      // Repair training data first
       const repair = backtester.repairTrainingData();
-      // Run backtest
-      const result = backtester.runBacktest();
-      result.repair = repair;
-      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+      backtester.runBacktest().then(result => {
+        result.repair = repair;
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+      }).catch(e => {
+        res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
+      });
     } catch (e) {
-      return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
+      res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
     }
+    return;
   }
 
   // Brier scores endpoint
