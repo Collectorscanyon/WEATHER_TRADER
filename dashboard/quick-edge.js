@@ -646,6 +646,11 @@ function classifyMarket(question) {
     const singleMatch = question.match(/(\d+)[°\s]/);
     const aboveMatch = question.match(/(\d+)\+|[>](\d+)|(\d+)\s*(?:°[fc])?\s*or\s*higher|(\d+)\s*(?:°[fc])?\s*or\s*above|above\s*(\d+)/i);
 
+    // DEBUG: log classification for markets with "or higher"
+    if (question.includes('or higher') || question.includes('or above')) {
+      console.error(`  CLASSIFY: "${question.slice(0, 80)}" | range=${!!rangeMatch} above=${!!aboveMatch} single=${!!singleMatch} | aboveGroups=${aboveMatch ? aboveMatch.slice(1).join(',') : 'none'}`);
+    }
+
     if (rangeMatch) {
       type = 'range';
       threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
@@ -654,6 +659,11 @@ function classifyMarket(question) {
       threshold = parseInt(aboveMatch[1] || aboveMatch[2] || aboveMatch[3] || aboveMatch[4] || aboveMatch[5], 10);
     } else if (singleMatch) {
       threshold = parseInt(singleMatch[1], 10);
+    }
+
+    // DEBUG: log final type
+    if (question.includes('or higher') || question.includes('or above')) {
+      console.error(`  CLASSIFY RESULT: type=${type} threshold=${threshold} | °f=${question.includes('°f')} °F=${question.includes('°F')}`);
     }
 
     // For global temperature markets, use London as representative
