@@ -3209,67 +3209,97 @@ wss.on('connection', ws => {
         return;
       }
 
-      // Debug command: show raw ensemble data
+      // Debug command: show raw ensemble data for all top edges
       if (prompt.toLowerCase().includes('debug') || prompt.toLowerCase().includes('raw data') || prompt.toLowerCase().includes('show top')) {
-        const topEdges = (lastScan.edges || []).slice(0, 5);
+        const topEdges = (lastScan.edges || []).slice(0, 8);
+        const allEdges = lastScan.allEdges || lastScan.edges || [];
         let debugOutput = '📊 **RAW ENSEMBLE DATA**\n\n';
         
         for (const edge of topEdges) {
           const ens = edge.gfsEnsembleMembers || 0;
+          const method = edge.probabilityMethod || 'unknown';
+          const isFallback = !method.includes('ensemble') || ens < 20;
+          
           debugOutput += `**${edge.city}** (${edge.id})\n`;
-          debugOutput += `  Direction: ${edge.direction} | Edge: ${edge.edge}% | Fcast: ${edge.forecastProb}% | Mkt: ${edge.marketProb}%\n`;
-          debugOutput += `  GFS Members: ${ens} | Method: ${edge.probabilityMethod || 'unknown'}\n`;
-          debugOutput += `  Spread σ: ${edge.spreadSigma || 'N/A'}°C | Spread Factor: ${edge.spreadFactor || 'N/A'}\n`;
-          debugOutput += `  Settlement: ${edge.settlementStation || 'N/A'}\n`;
+          debugOutput += `  Dir: ${edge.direction} | Edge: ${edge.edge}% | Fcast: ${edge.forecastProb}% | Mkt: ${edge.marketProb}%\n`;
+          debugOutput += `  GFS: ${ens} members | Method: ${method}${isFallback ? ' ⚠️ FALLBACK' : ' ✅'}\n`;
+          debugOutput += `  σ: ${edge.spreadSigma || '?'}°C | Factor: ${edge.spreadFactor || '?'} | Station: ${edge.settlementStation || '?'}\n`;
           if (edge.minimaxProb) debugOutput += `  Minimax: ${edge.minimaxProb}% — ${edge.minimaxReasoning || ''}\n`;
           debugOutput += '\n';
         }
         
-        // Also test live ensemble API
-        try {
-          const testRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
-            params: { latitude: 40.64, longitude: -73.78, hourly: 'temperature_2m', forecast_days: 2, timezone: 'auto' },
-            timeout: 10000
-          });
-          const th = testRes?.data?.hourly;
-          if (th?.time) {
-            const m26 = [];
-            for (let i = 0; i < th.time.length; i++) {
-              if (th.time[i].startsWith('2026-03-26')) m26.push(i);
-            }
-            if (m26.length > 0) {
-              const memberMaxes = [];
-              for (let m = 0; m <= 30; m++) {
-                const key = m === 0 ? 'temperature_2m' : `temperature_2m_member${String(m).padStart(2,'0')}`;
-                if (!th[key]) continue;
-                const temps = m26.map(i => th[key][i]).filter(Number.isFinite);
-                if (temps.length) memberMaxes.push(Math.max(...temps));
-              }
-              const maxesF = memberMaxes.map(c => Math.round((c * 9/5 + 32) * 10) / 10);
-              const above66 = maxesF.filter(f => f >= 66).length;
-              debugOutput += `**LIVE NYC ENSEMBLE TEST (March 26)**\n`;
-              debugOutput += `  Members: ${maxesF.length} | >=66°F: ${above66}/${maxesF.length} = ${Math.round(above66/maxesF.length*100)}%\n`;
-              debugOutput += `  Mean: ${Math.round(maxesF.reduce((a,b)=>a+b,0)/maxesF.length*10)/10}°F\n`;
-              debugOutput += `  Range: ${Math.min(...maxesF)} - ${Math.max(...maxesF)}°F\n`;
-              debugOutput += `  Sorted: ${maxesF.sort((a,b)=>a-b).join(', ')}°F\n`;
-            }
+        // Show skipped edges (high edge but filtered out)
+        const skipped = allEdges.filter(e => e.edge >= 15 && !topEdges.find(t => t.id === e.id)).slice(0, 5);
+        if (skipped.length) {
+          debugOutput += '**SKIPPED (high edge but filtered):**\n';
+          for (const s of skipped) {
+            debugOutput += `  ${s.city}: ${s.edge}% edge, ${s.direction}, fcast ${s.forecastProb}%, mkt ${s.marketProb}%`;
+            if (s.goodPrice === false) debugOutput += ' [BAD PRICE]';
+            if (s.tradeEligible === false) debugOutput += ` [${s.excludedReason || 'not eligible'}]`;
+            debugOutput += '\n';
           }
-        } catch (e) {
-          debugOutput += `**ENSEMBLE API TEST FAILED:** ${e.message}\n`;
+          debugOutput += '\n';
+        }
+        
+        // Live ensemble test for multiple cities
+        const testCities = [
+          { name: 'NYC', lat: 40.64, lon: -73.78, threshold: 66 },
+          { name: 'Miami', lat: 25.80, lon: -80.29, threshold: 82 },
+          { name: 'Atlanta', lat: 33.64, lon: -84.43, threshold: 58 }
+        ];
+        
+        for (const city of testCities) {
+          try {
+            const testRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
+              params: { latitude: city.lat, longitude: city.lon, hourly: 'temperature_2m', forecast_days: 2, timezone: 'auto' },
+              timeout: 10000
+            });
+            const th = testRes?.data?.hourly;
+            if (th?.time) {
+              // Find tomorrow
+              const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+              const indices = [];
+              for (let i = 0; i < th.time.length; i++) {
+                if (th.time[i].startsWith(tomorrow)) indices.push(i);
+              }
+              if (indices.length > 0) {
+                const memberMaxes = [];
+                for (let m = 0; m <= 30; m++) {
+                  const key = m === 0 ? 'temperature_2m' : `temperature_2m_member${String(m).padStart(2,'0')}`;
+                  if (!th[key]) continue;
+                  const temps = indices.map(i => th[key][i]).filter(Number.isFinite);
+                  if (temps.length) memberMaxes.push(Math.max(...temps));
+                }
+                const maxesF = memberMaxes.map(c => Math.round((c * 9/5 + 32) * 10) / 10);
+                const above = maxesF.filter(f => f >= city.threshold).length;
+                debugOutput += `**${city.name} LIVE (${tomorrow}, ≥${city.threshold}°F)**\n`;
+                debugOutput += `  ${maxesF.length} members | ≥${city.threshold}°F: ${above}/${maxesF.length} = ${Math.round(above/maxesF.length*100)}%\n`;
+                debugOutput += `  Mean: ${Math.round(maxesF.reduce((a,b)=>a+b,0)/maxesF.length*10)/10}°F | Range: ${Math.min(...maxesF)}-${Math.max(...maxesF)}°F\n`;
+                debugOutput += `  First 10: ${maxesF.sort((a,b)=>a-b).slice(0,10).join(', ')}°F\n\n`;
+              }
+            }
+          } catch (e) {
+            debugOutput += `**${city.name} FAILED:** ${e.message}\n\n`;
+          }
         }
         
         ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: debugOutput } }));
         return;
       }
 
-      // Build context from current scan data
-      const scanContext = (lastScan.edges || []).slice(0, 10).map(e => 
-        `${e.city}: ${e.edge}% edge, ${e.direction}, forecast ${e.forecastProb}%, market ${e.marketProb}%`
-      ).join('\n');
+      // Build context from current scan data with raw ensemble info
+      const scanContext = (lastScan.edges || []).slice(0, 10).map(e => {
+        const method = e.probabilityMethod || 'unknown';
+        const members = e.gfsEnsembleMembers || 0;
+        const isReal = method.includes('ensemble') && members >= 20;
+        return `${e.city}: ${e.edge}% edge ${e.direction}, fcast ${e.forecastProb}%, mkt ${e.marketProb}%, GFS ${members} members, method ${method}${isReal ? ' ✅' : ' ⚠️ FALLBACK'}`;
+      }).join('\n');
       
       const systemContext = `You are WeatherClaw's AI trading assistant powered by Minimax M2.7.
 Current scan data (top edges):
 ${scanContext || 'No scan data available yet.'}
+
+IMPORTANT: Check if method includes 'ensemble' and members >= 20. If not, it's a fallback artifact — not a real edge.
 
 Paper trades pending: ${Object.values(decisionLedger?.decisions || {}).filter(d => d.status === 'PAPER_TRADE' && !d.resolved).length}
 Daily P&L: $${dailyCircuitBreaker.todayPnl.toFixed(2)}

@@ -2108,6 +2108,7 @@ async function scan() {
       minimaxProb: minimaxData?.minimaxProb || null,
       minimaxReasoning: minimaxData?.reasoning || null,
       gfsEnsembleMembers: forecast.gfsEnsemble?.memberCount || 0,
+      ensembleFallback: !forecast.gfsEnsemble || (forecast.gfsEnsemble?.memberCount || 0) < 20,
       kellySize: kelly?.sizeUSD || null,
       kellyFraction: kelly?.kellyFraction || null,
       // P2.5: Spread filter and consensus
