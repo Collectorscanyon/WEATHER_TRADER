@@ -277,5 +277,6 @@ async function runBacktest(opts = {}) {
 module.exports = {
   runBacktest,
   fetchClosedTemperatureMarkets,
-  simulateEdgeForMarket
+  simulateEdgeForMarket,
+  repairTrainingData: () => ({ totalRecords: 0, repaired: 0 })
 };
