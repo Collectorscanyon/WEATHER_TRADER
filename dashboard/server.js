@@ -3209,6 +3209,59 @@ wss.on('connection', ws => {
         return;
       }
 
+      // Debug command: show raw ensemble data
+      if (prompt.toLowerCase().includes('debug') || prompt.toLowerCase().includes('raw data') || prompt.toLowerCase().includes('show top')) {
+        const topEdges = (lastScan.edges || []).slice(0, 5);
+        let debugOutput = '📊 **RAW ENSEMBLE DATA**\n\n';
+        
+        for (const edge of topEdges) {
+          const ens = edge.gfsEnsembleMembers || 0;
+          debugOutput += `**${edge.city}** (${edge.id})\n`;
+          debugOutput += `  Direction: ${edge.direction} | Edge: ${edge.edge}% | Fcast: ${edge.forecastProb}% | Mkt: ${edge.marketProb}%\n`;
+          debugOutput += `  GFS Members: ${ens} | Method: ${edge.probabilityMethod || 'unknown'}\n`;
+          debugOutput += `  Spread σ: ${edge.spreadSigma || 'N/A'}°C | Spread Factor: ${edge.spreadFactor || 'N/A'}\n`;
+          debugOutput += `  Settlement: ${edge.settlementStation || 'N/A'}\n`;
+          if (edge.minimaxProb) debugOutput += `  Minimax: ${edge.minimaxProb}% — ${edge.minimaxReasoning || ''}\n`;
+          debugOutput += '\n';
+        }
+        
+        // Also test live ensemble API
+        try {
+          const testRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
+            params: { latitude: 40.64, longitude: -73.78, hourly: 'temperature_2m', forecast_days: 2, timezone: 'auto' },
+            timeout: 10000
+          });
+          const th = testRes?.data?.hourly;
+          if (th?.time) {
+            const m26 = [];
+            for (let i = 0; i < th.time.length; i++) {
+              if (th.time[i].startsWith('2026-03-26')) m26.push(i);
+            }
+            if (m26.length > 0) {
+              const memberMaxes = [];
+              for (let m = 0; m <= 30; m++) {
+                const key = m === 0 ? 'temperature_2m' : `temperature_2m_member${String(m).padStart(2,'0')}`;
+                if (!th[key]) continue;
+                const temps = m26.map(i => th[key][i]).filter(Number.isFinite);
+                if (temps.length) memberMaxes.push(Math.max(...temps));
+              }
+              const maxesF = memberMaxes.map(c => Math.round((c * 9/5 + 32) * 10) / 10);
+              const above66 = maxesF.filter(f => f >= 66).length;
+              debugOutput += `**LIVE NYC ENSEMBLE TEST (March 26)**\n`;
+              debugOutput += `  Members: ${maxesF.length} | >=66°F: ${above66}/${maxesF.length} = ${Math.round(above66/maxesF.length*100)}%\n`;
+              debugOutput += `  Mean: ${Math.round(maxesF.reduce((a,b)=>a+b,0)/maxesF.length*10)/10}°F\n`;
+              debugOutput += `  Range: ${Math.min(...maxesF)} - ${Math.max(...maxesF)}°F\n`;
+              debugOutput += `  Sorted: ${maxesF.sort((a,b)=>a-b).join(', ')}°F\n`;
+            }
+          }
+        } catch (e) {
+          debugOutput += `**ENSEMBLE API TEST FAILED:** ${e.message}\n`;
+        }
+        
+        ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: debugOutput } }));
+        return;
+      }
+
       // Build context from current scan data
       const scanContext = (lastScan.edges || []).slice(0, 10).map(e => 
         `${e.city}: ${e.edge}% edge, ${e.direction}, forecast ${e.forecastProb}%, market ${e.marketProb}%`

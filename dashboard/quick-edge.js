@@ -1415,13 +1415,48 @@ async function fetchEnsembleForecast(city, date) {
       gfsEnsemble = await ensembleForecaster.fetchGFSEnsemble(lat, lon, date, { timeout: 12000 });
       if (gfsEnsemble?.success) {
         const spread = ensembleForecaster.ensembleSpread(gfsEnsemble.members);
-        if (process.env.ENSEMBLE_DEBUG === 'true') {
-          console.error(`  GFS Ensemble: ${gfsEnsemble.memberCount} members, mean=${spread.mean?.toFixed(1)}°C, σ=${spread.sigma?.toFixed(2)}°C, spread=${spread.spread?.toFixed(1)}°C`);
-        }
+        console.error(`  ✅ GFS ${city}: ${gfsEnsemble.memberCount} members, mean=${spread.mean?.toFixed(1)}°C=${(spread.mean*9/5+32).toFixed(1)}°F, σ=${spread.sigma?.toFixed(2)}°C`);
+      } else {
+        console.error(`  ❌ GFS ${city}: ${gfsEnsemble?.reason || 'unknown failure'}`);
       }
     } catch (e) {
-      if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  GFS Ensemble failed: ${e.message}`);
+      console.error(`  ❌ GFS ${city} exception: ${e.message}`);
+      // DIRECT FALLBACK: fetch ensemble directly if module fails
+      try {
+        const fallbackRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
+          params: { latitude: lat, longitude: lon, hourly: 'temperature_2m', forecast_days: 7, timezone: 'auto' },
+          timeout: 12000
+        });
+        const fh = fallbackRes?.data?.hourly;
+        if (fh?.time) {
+          const targetDay = date;
+          const indices = [];
+          for (let i = 0; i < fh.time.length; i++) {
+            if (fh.time[i].startsWith(targetDay)) indices.push(i);
+          }
+          if (indices.length > 0) {
+            const members = [];
+            // Control
+            const ctrlTemps = indices.map(i => fh.temperature_2m[i]).filter(Number.isFinite);
+            if (ctrlTemps.length) members.push({ member: 0, maxTempC: Math.max(...ctrlTemps), minTempC: Math.min(...ctrlTemps), meanTempC: ctrlTemps.reduce((a,b)=>a+b,0)/ctrlTemps.length, temps: ctrlTemps, label: 'control' });
+            for (let m = 1; m <= 30; m++) {
+              const key = `temperature_2m_member${String(m).padStart(2,'0')}`;
+              if (!fh[key]) continue;
+              const temps = indices.map(i => fh[key][i]).filter(Number.isFinite);
+              if (temps.length) members.push({ member: m, maxTempC: Math.max(...temps), minTempC: Math.min(...temps), meanTempC: temps.reduce((a,b)=>a+b,0)/temps.length, temps, label: key });
+            }
+            if (members.length >= 20) {
+              gfsEnsemble = { success: true, memberCount: members.length, members, targetDate: targetDay };
+              console.error(`  ✅ GFS ${city} FALLBACK: ${members.length} members`);
+            }
+          }
+        }
+      } catch (fe) {
+        console.error(`  ❌ GFS ${city} fallback also failed: ${fe.message}`);
+      }
     }
+  } else {
+    console.error(`  ❌ GFS ${city}: ensembleForecaster module not loaded`);
   }
 
   const sources = outcomes
