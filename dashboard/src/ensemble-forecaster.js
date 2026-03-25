@@ -114,7 +114,7 @@ function ensembleAboveProbability(members, thresholdC, metric = 'maxTempC') {
   if (!members?.length) return { prob: 0.5, memberCount: 0, above: 0 };
   let above = 0;
   for (const m of members) {
-    if (m[metric] > thresholdC) above++;
+    if (m[metric] >= thresholdC) above++;
   }
   return {
     prob: above / members.length,

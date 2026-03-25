@@ -1625,7 +1625,15 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
 
   // P1: Use real GFS ensemble if available
   if (ensembleData?.gfsEnsemble?.members?.length >= 20 && ensembleForecaster) {
-    const ensResult = ensembleForecaster.calcEnsembleProbability(ensembleData.gfsEnsemble, market);
+    // FORCE FIX: override market type for "or higher/above" questions
+    const q = (market.question || '').toLowerCase();
+    const fixedMarket = { ...market };
+    if ((q.includes('or higher') || q.includes('or above') || q.includes('above ')) && fixedMarket.type === 'single') {
+      fixedMarket.type = q.includes('°f') || q.includes('f ') || q.includes('fahrenheit') ? 'above_f' : 'above';
+      console.error(`  FORCE FIX: "${q.slice(0,60)}" → type=${fixedMarket.type} (was single)`);
+    }
+    
+    const ensResult = ensembleForecaster.calcEnsembleProbability(ensembleData.gfsEnsemble, fixedMarket);
     if (ensResult.memberCount >= 20) {
       forecastProb = ensResult.prob;
       method = ensResult.method;
