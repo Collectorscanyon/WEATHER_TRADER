@@ -3376,14 +3376,17 @@ wss.on('connection', ws => {
         const method = e.probabilityMethod || 'unknown';
         const members = e.gfsEnsembleMembers || 0;
         const isReal = method.includes('ensemble') && members >= 20;
-        return `${e.city}: ${e.edge}% edge ${e.direction}, fcast ${e.forecastProb}%, mkt ${e.marketProb}%, GFS ${members} members, method ${method}${isReal ? ' ✅' : ' ⚠️ FALLBACK'}`;
+        const q = (e.market || e.question || '').slice(0, 80);
+        return `[${e.city}] "${q}" | ${e.direction} | edge ${e.edge}% | fcast ${e.forecastProb}% | mkt ${e.marketProb}% | GFS ${members} | ${method}${isReal ? ' ✅' : ' ⚠️ FALLBACK'}`;
       }).join('\n');
       
       const systemContext = `You are WeatherClaw's AI trading assistant powered by Minimax M2.7.
-Current scan data (top edges):
+Current scan data (top edges — each is a DIFFERENT market with DIFFERENT thresholds):
 ${scanContext || 'No scan data available yet.'}
 
-IMPORTANT: Check if method includes 'ensemble' and members >= 20. If not, it's a fallback artifact — not a real edge.
+IMPORTANT: Each line is a SEPARATE market with a DIFFERENT question. A city can appear multiple times with DIFFERENT thresholds (e.g., "Miami 82-83°F range" vs "Miami 82°F or higher"). Do NOT confuse them.
+Check if method includes 'ensemble' and members >= 20. If not, it's a fallback artifact.
+When two edges exist for the same city, they are DIFFERENT markets — evaluate each independently.
 
 Paper trades pending: ${Object.values(decisionLedger?.decisions || {}).filter(d => d.status === 'PAPER_TRADE' && !d.resolved).length}
 Daily P&L: $${dailyCircuitBreaker.todayPnl.toFixed(2)}
