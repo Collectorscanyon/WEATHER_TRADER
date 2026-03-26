@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const STATE_DIR = path.join(ROOT, 'state');
+const STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || path.join(ROOT, 'state');
 
 function loadJson(filePath, fallback = null) {
   try {

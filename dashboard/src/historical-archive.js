@@ -11,7 +11,7 @@ const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 
-const STATE_DIR = path.join(__dirname, '..', 'state');
+const STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || path.join(__dirname, '..', 'state');
 const CACHE_FILE = path.join(STATE_DIR, 'historical-cache.json');
 const HISTORICAL_API = 'https://archive-api.open-meteo.com/v1/archive';
 

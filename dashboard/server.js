@@ -74,7 +74,7 @@ try {
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = __dirname; // /app directory
-const STATE_DIR = path.join(ROOT, 'state');
+const STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || path.join(ROOT, 'state');
 const LOGS_DIR = path.join(ROOT, 'logs');
 const CONFIG_PATH = path.join(ROOT, 'config', 'thresholds.json');
 const QUICK_EDGE = path.join(ROOT, 'quick-edge.js');

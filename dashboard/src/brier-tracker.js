@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const STATE_DIR = path.join(__dirname, '..', 'state');
+const STATE_DIR = process.env.WEATHERCLAW_STATE_DIR || path.join(__dirname, '..', 'state');
 const BRIER_FILE = path.join(STATE_DIR, 'brier-scores.json');
 
 function loadBrierData() {
