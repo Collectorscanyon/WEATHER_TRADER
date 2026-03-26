@@ -270,6 +270,20 @@ async function runBacktest(opts = {}) {
       totalPnl: Math.round(paperTrades.filter(t => t.pnl).reduce((s, t) => s + (t.pnl || 0), 0) * 100) / 100
     },
     historicalResults: simulatedResults.slice(-50),
+    // Paper trades formatted for the dashboard table
+    trades: paperTrades.map(t => ({
+      city: t.city || 'unknown',
+      direction: t.side || t.direction || '--',
+      edge: t.edge ?? null,
+      forecastProb: t.forecastProb ?? null,
+      marketProb: t.marketProb ?? null,
+      entryPrice: t.entryPrice ?? (t.marketProb != null ? t.marketProb / 100 : null),
+      outcome: t.resolved ? (t.outcome || '?') : null,
+      pnl: t.pnl ?? null,
+      probabilityMethod: t.method || 'paper',
+      marketId: t.marketId || null,
+      timestamp: t.timestamp || null
+    })),
     generatedAt: new Date().toISOString()
   };
 }
