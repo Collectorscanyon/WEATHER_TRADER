@@ -192,9 +192,15 @@ function calcEnsembleProbability(ensemble, market) {
     return { ...result, method: 'ensemble_range', rangeC: [minC, maxC] };
   }
 
-  if (market.type === 'above_f' || market.type === 'above') {
-    const thresholdF = market.type === 'above_f' ? market.threshold : market.threshold;
-    const thresholdC = fahrenheitToCelsius(thresholdF);
+  if (market.type === 'above_f') {
+    const thresholdC = fahrenheitToCelsius(market.threshold);
+    const result = ensembleAboveProbability(members, thresholdC, metric);
+    return { ...result, method: 'ensemble_above', thresholdC };
+  }
+
+  if (market.type === 'above') {
+    // Threshold is already in Celsius
+    const thresholdC = market.threshold;
     const result = ensembleAboveProbability(members, thresholdC, metric);
     return { ...result, method: 'ensemble_above', thresholdC };
   }

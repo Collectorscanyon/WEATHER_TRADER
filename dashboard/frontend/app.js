@@ -1039,6 +1039,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 function updateCityHeatmap(edges) {
   const container = document.getElementById('city-heatmap');
   if (!container) return;
+  if (!edges || edges.length === 0) return; // Don't clear on empty data
   
   const cityMap = {};
   (edges || []).forEach(e => {
