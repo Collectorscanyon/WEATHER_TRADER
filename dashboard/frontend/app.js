@@ -1268,10 +1268,12 @@ function handleNewWsMessages(msg) {
     const el = document.getElementById('chat-streaming');
     if (el) el.removeAttribute('id');
   }
-  if (msg.type === 'scan_results' || msg.type === 'edges') {
-    const edges = msg.data?.edges || msg.data || [];
-    updateCityHeatmap(edges);
-    updateEdgeDistChart(edges);
+  if (msg.type === 'scan_results') {
+    const edges = msg.data?.edges || msg.data?.allEdges || [];
+    if (edges.length > 0) {
+      updateCityHeatmap(edges);
+      updateEdgeDistChart(edges);
+    }
   }
   // Update risk sidebar from governance data
   if (msg.type === 'governance_status' || msg.type === 'auto_trading_status') {
