@@ -695,7 +695,13 @@ function classifyMarket(question) {
       excludedReason: classification.excludedReason,
       discoverySource: 'gamma_broad_scan',
       eventQualified: false,
-      marketHydrationComplete: true
+      marketHydrationComplete: true,
+      // Token fields required for CLOB enrichment — preserve raw Gamma values
+      clobTokenIds: market.clobTokenIds,
+      conditionId: market.conditionId,
+      outcomes: market.outcomes,
+      clob_token_ids: market.clob_token_ids,
+      tokens: market.tokens
     });
   }
 
@@ -1093,7 +1099,13 @@ async function discoverFromTemperaturePage({ debug = false } = {}) {
       eventQualified: m.eventQualified,
       marketHydrationComplete: m.marketHydrationComplete,
       _discoveryMethod: 'gamma_tag_103040',
-      _discoveryProvenance: 'gamma_tag_103040'
+      _discoveryProvenance: 'gamma_tag_103040',
+      // Token fields required for CLOB enrichment — preserve raw Gamma values
+      clobTokenIds: m.clobTokenIds,
+      conditionId: m.conditionId,
+      outcomes: m.outcomes,
+      clob_token_ids: m.clob_token_ids,
+      tokens: m.tokens
     }));
 
     return { markets: validationMarkets, validationReport, elapsedMs: Date.now() - startTime, validatorPathResolved };
