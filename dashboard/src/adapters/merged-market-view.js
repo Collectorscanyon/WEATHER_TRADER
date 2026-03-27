@@ -201,24 +201,48 @@ async function enrichMarketsWithClob(markets) {
   if (!ENRICH_ENABLED) return markets;
   if (!Array.isArray(markets) || markets.length === 0) return markets;
 
-  // --- TOKEN HYDRATION PASS ---
-  // Markets that arrived with no token metadata get a targeted Gamma fetch
-  // to pull clobTokenIds / tokens / conditionId before CLOB enrichment runs.
-  // Fetches are serialised with a short delay to avoid hammering Gamma.
-  let hydratedCount = 0;
+  // --- BOUNDED TOKEN HYDRATION PASS ---
+  // Only hydrate markets missing token metadata, ranked by trading priority,
+  // capped at HYDRATE_BUDGET to keep scan time predictable.
+  // Priority order: tradeEligible > eventQualified > liquidity+volume desc.
+  const HYDRATE_BUDGET = Number(process.env.CLOB_HYDRATE_BUDGET) > 0
+    ? Number(process.env.CLOB_HYDRATE_BUDGET)
+    : 30;
+
+  const needsHydrationIdxs = [];
   for (let i = 0; i < markets.length; i++) {
-    if (_needsHydration(markets[i])) {
-      const fields = await _hydrateTokenFields(markets[i]);
-      if (fields) {
-        markets[i] = { ...markets[i], ...fields };
-        hydratedCount++;
-      }
-      if (i < markets.length - 1) await _sleep(100); // 100 ms between hydration calls
+    if (_needsHydration(markets[i])) needsHydrationIdxs.push(i);
+  }
+
+  // Rank: tradeEligible first, then eventQualified, then by liquidity+volume desc
+  needsHydrationIdxs.sort((a, b) => {
+    const ma = markets[a], mb = markets[b];
+    if (ma.tradeEligible !== mb.tradeEligible) return ma.tradeEligible ? -1 : 1;
+    if (ma.eventQualified !== mb.eventQualified) return ma.eventQualified ? -1 : 1;
+    const scoreA = Number(ma.liquidity || 0) + Number(ma.volume || 0);
+    const scoreB = Number(mb.liquidity || 0) + Number(mb.volume || 0);
+    return scoreB - scoreA;
+  });
+
+  const budgetedIdxs = needsHydrationIdxs.slice(0, HYDRATE_BUDGET);
+  const hydrationEligible = needsHydrationIdxs.length;
+  const hydrationCapped = hydrationEligible > HYDRATE_BUDGET;
+  let hydratedCount = 0;
+
+  for (let k = 0; k < budgetedIdxs.length; k++) {
+    const i = budgetedIdxs[k];
+    const fields = await _hydrateTokenFields(markets[i]);
+    if (fields) {
+      markets[i] = { ...markets[i], ...fields };
+      hydratedCount++;
     }
+    if (k < budgetedIdxs.length - 1) await _sleep(80); // 80 ms between hydration calls
   }
-  if (hydratedCount > 0) {
-    console.log(`[CLOB-HYDRATE] hydrated ${hydratedCount}/${markets.length} markets with token fields from Gamma`);
-  }
+
+  console.log(
+    `[CLOB-HYDRATE] eligible=${hydrationEligible} budget=${HYDRATE_BUDGET}` +
+    ` hydrated=${hydratedCount} capped=${hydrationCapped}`
+  );
 
   // --- DEBUG INSTRUMENTATION (Pass 1.5) ---
   const shapeCounters = {
@@ -281,7 +305,11 @@ async function enrichMarketsWithClob(markets) {
   }
 
   // Store on module for retrieval by quick-edge.js
-  _lastDebugInfo = { shapeCounters, noTokenSamples, hydratedCount, ts: Date.now() };
+  _lastDebugInfo = {
+    shapeCounters, noTokenSamples,
+    hydratedCount, hydrationEligible, hydrationCapped,
+    ts: Date.now()
+  };
 
   return result;
 }
