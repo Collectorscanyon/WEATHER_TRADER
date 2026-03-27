@@ -62,6 +62,14 @@ try {
   // CLOB enrichment unavailable — scoring falls back to Gamma-only data
 }
 
+// Pass 2: Ensemble weight learner (derived from source MAE history, degrades to base weights)
+let ensembleWeightLearner = null;
+try {
+  ensembleWeightLearner = require('./src/ensemble-weight-learner');
+} catch (e) {
+  // Weight learning unavailable — ENSEMBLE_BASE_WEIGHTS used as-is
+}
+
 const ENSEMBLE_BASE_WEIGHTS = Object.freeze({
   ECMWF: 0.30,
   'Open-Meteo': 0.40,
@@ -1490,11 +1498,16 @@ async function fetchEnsembleForecast(city, date) {
     console.error(`  ❌ GFS ${city}: ensembleForecaster module not loaded`);
   }
 
+  // Pass 2: use learned weights when available, per-source fallback to base
+  const _effectiveWeights = ensembleWeightLearner
+    ? ensembleWeightLearner.getLearnedWeights(ENSEMBLE_BASE_WEIGHTS)
+    : ENSEMBLE_BASE_WEIGHTS;
+
   const sources = outcomes
     .filter(outcome => outcome.status === 'ok' && outcome.forecast)
     .map(outcome => ({
       name: outcome.name,
-      weight: ENSEMBLE_BASE_WEIGHTS[outcome.name],
+      weight: _effectiveWeights[outcome.name] ?? ENSEMBLE_BASE_WEIGHTS[outcome.name],
       forecast: outcome.forecast,
       confidence: outcome.forecast.confidence
     }));
@@ -1964,7 +1977,13 @@ async function scan() {
   const forecastMissingCitiesSet = new Set();
   const providerStatusSummary = {};
   let marketDataMissingCount = 0;
-  
+
+  // Pass 2: load archive cache once for the whole scan (disk read, fast)
+  const _archiveCache = (historicalArchive && ensembleWeightLearner)
+    ? historicalArchive.loadCache()
+    : null;
+  const todayStr = scanStart.toISOString().split('T')[0];
+
   for (const market of markets) {
     if (Date.now() > scanDeadline) {
       if (!isJson) console.log('⏰ Approaching scan timeout, stopping market processing.');
@@ -2001,7 +2020,19 @@ async function scan() {
     }
     
     if (market.city) forecastResolvedCitiesSet.add(market.city.toLowerCase());
-    
+
+    // Pass 2: record source outcomes for past-dated markets where actual temp is known
+    if (_archiveCache && market.date && market.date < todayStr && ensemble.rawSources?.length) {
+      const cityKey = ensemble.resolvedCityKey || market.city;
+      const actualTempC = ensembleWeightLearner.lookupActualTemp(_archiveCache, cityKey, market.date);
+      if (actualTempC !== null) {
+        ensembleWeightLearner.recordFromSources(ensemble.rawSources, actualTempC, {
+          city: cityKey,
+          date: market.date
+        });
+      }
+    }
+
     if (!marketData) {
       marketDataMissingCount++;
       skipped.push({ market: market.question, reason: 'No market data' });
@@ -2344,6 +2375,10 @@ async function scan() {
         spreadTooWide: edges.filter(e => (e.skipReasons || []).some(r => String(r).startsWith('spread_too_wide'))).length,
         _debug: mergedMarketView?.getLastDebugInfo ? mergedMarketView.getLastDebugInfo() : null
       },
+      // Pass 2: ensemble weight learning diagnostics
+      weightsDiagnostics: ensembleWeightLearner
+        ? ensembleWeightLearner.getWeightsDiagnostics(ENSEMBLE_BASE_WEIGHTS)
+        : { enabled: false },
       dateBuckets,
       edges: primaryEdges,
       tierA,
