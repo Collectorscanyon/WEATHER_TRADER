@@ -2315,6 +2315,22 @@ async function scan() {
         scoredMarkets: edges.length,
         droppedNoEdgeLead: edges.filter(e => e.edge < LEAD_EDGE || e.overallConfidence < LEAD_CONF).length
       },
+      // Always-present CLOB enrichment coverage diagnostics (Pass 1 follow-up).
+      // Aggregates all CLOB outcomes in one block — no need to sift per-edge
+      // skipReasons[] or skipped[] separately. Surfaces automatically at
+      // /api/scan-results (server.js spreads lastScan) and WS scan_results event.
+      clobDiagnostics: {
+        enabled: !!mergedMarketView,
+        totalCandidatesConsidered: markets.length,
+        enriched: clobEnrichedCount,
+        notEnrichedTotal: markets.filter(m => m.clobEnriched === false).length,
+        notEnrichedNoTokenId: markets.filter(m => m.clobEnriched === false && m.clobSkipReason === 'no_token_id').length,
+        notEnrichedFetchError: markets.filter(m => m.clobEnriched === false && String(m.clobSkipReason || '').startsWith('fetch_error')).length,
+        notEnrichedOther: markets.filter(m => m.clobEnriched === false && m.clobSkipReason && m.clobSkipReason !== 'no_token_id' && !String(m.clobSkipReason).startsWith('fetch_error')).length,
+        skippedThinBook: skipped.filter(s => String(s.reason || '').startsWith('thin_book')).length,
+        stalePenaltyApplied: edges.filter(e => (e.clobStalenessPenalty || 0) > 0).length,
+        spreadTooWide: edges.filter(e => (e.skipReasons || []).some(r => String(r).startsWith('spread_too_wide'))).length
+      },
       dateBuckets,
       edges: primaryEdges,
       tierA,
