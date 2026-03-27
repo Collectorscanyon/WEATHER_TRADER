@@ -40,6 +40,13 @@ const TARGET_USD = Number(process.env.CLOB_ENRICH_TARGET_USD) > 0
   : 5;
 const ENRICH_ENABLED = String(process.env.CLOB_ENRICH_ENABLED || 'true').toLowerCase() !== 'false';
 
+// Debug instrumentation state (Pass 1.5 — remove after diagnosis)
+let _lastDebugInfo = null;
+
+function getLastDebugInfo() {
+  return _lastDebugInfo;
+}
+
 function _sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
@@ -141,15 +148,69 @@ async function enrichMarketsWithClob(markets) {
   if (!ENRICH_ENABLED) return markets;
   if (!Array.isArray(markets) || markets.length === 0) return markets;
 
+  // --- DEBUG INSTRUMENTATION (Pass 1.5) ---
+  const shapeCounters = {
+    clobTokenIds_string: 0,
+    clobTokenIds_array: 0,
+    clobTokenIds_object: 0,
+    clob_token_ids_string: 0,
+    clob_token_ids_array: 0,
+    tokens_array: 0,
+    none: 0
+  };
+  const noTokenSamples = []; // first 3 markets with no_token_id
+
   const result = [];
   for (let i = 0; i < markets.length; i++) {
-    const enriched = await enrichSingleMarket(markets[i]);
+    const m = markets[i];
+
+    // Classify shape before enrichment
+    if (m.clobTokenIds != null) {
+      if (typeof m.clobTokenIds === 'string') shapeCounters.clobTokenIds_string++;
+      else if (Array.isArray(m.clobTokenIds)) shapeCounters.clobTokenIds_array++;
+      else if (typeof m.clobTokenIds === 'object') shapeCounters.clobTokenIds_object++;
+    } else if (m.clob_token_ids != null) {
+      if (typeof m.clob_token_ids === 'string') shapeCounters.clob_token_ids_string++;
+      else if (Array.isArray(m.clob_token_ids)) shapeCounters.clob_token_ids_array++;
+    } else if (Array.isArray(m.tokens)) {
+      shapeCounters.tokens_array++;
+    } else {
+      shapeCounters.none++;
+    }
+
+    const enriched = await enrichSingleMarket(m);
+
+    // Capture samples for no_token_id markets
+    if (enriched.clobSkipReason === 'no_token_id' && noTokenSamples.length < 3) {
+      noTokenSamples.push({
+        id: m.id || m.conditionId || '(no id)',
+        slug: m.slug || m.question || '(no slug)',
+        keys: Object.keys(m).sort(),
+        typeof_clobTokenIds: typeof m.clobTokenIds,
+        raw_clobTokenIds: m.clobTokenIds != null ? String(m.clobTokenIds).slice(0, 120) : '(undefined)',
+        typeof_clob_token_ids: typeof m.clob_token_ids,
+        raw_clob_token_ids: m.clob_token_ids != null ? String(m.clob_token_ids).slice(0, 120) : '(undefined)',
+        hasTokens: Array.isArray(m.tokens),
+        tokensLength: Array.isArray(m.tokens) ? m.tokens.length : 0,
+        extractorResult: extractYesTokenId(m)
+      });
+    }
+
     result.push(enriched);
-    // Add delay between requests (except after last one)
     if (i < markets.length - 1 && BATCH_DELAY_MS > 0) {
       await _sleep(BATCH_DELAY_MS);
     }
   }
+
+  // Log to stdout for Render logs
+  console.log('[CLOB-DEBUG] shapeCounters:', JSON.stringify(shapeCounters));
+  if (noTokenSamples.length > 0) {
+    console.log('[CLOB-DEBUG] noTokenSamples:', JSON.stringify(noTokenSamples, null, 2));
+  }
+
+  // Store on module for retrieval by quick-edge.js
+  _lastDebugInfo = { shapeCounters, noTokenSamples, ts: Date.now() };
+
   return result;
 }
 
@@ -176,5 +237,6 @@ module.exports = {
   enrichMarketsWithClob,
   enrichSingleMarket,
   extractYesTokenId,
-  updateStaleness
+  updateStaleness,
+  getLastDebugInfo
 };

@@ -2329,7 +2329,8 @@ async function scan() {
         notEnrichedOther: markets.filter(m => m.clobEnriched === false && m.clobSkipReason && m.clobSkipReason !== 'no_token_id' && !String(m.clobSkipReason).startsWith('fetch_error')).length,
         skippedThinBook: skipped.filter(s => String(s.reason || '').startsWith('thin_book')).length,
         stalePenaltyApplied: edges.filter(e => (e.clobStalenessPenalty || 0) > 0).length,
-        spreadTooWide: edges.filter(e => (e.skipReasons || []).some(r => String(r).startsWith('spread_too_wide'))).length
+        spreadTooWide: edges.filter(e => (e.skipReasons || []).some(r => String(r).startsWith('spread_too_wide'))).length,
+        _debug: mergedMarketView?.getLastDebugInfo ? mergedMarketView.getLastDebugInfo() : null
       },
       dateBuckets,
       edges: primaryEdges,
