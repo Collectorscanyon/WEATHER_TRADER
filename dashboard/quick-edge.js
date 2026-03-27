@@ -54,6 +54,14 @@ try {
   console.warn('⚠️ Some modules missing:', e.message);
 }
 
+// Pass 1: CLOB-aware market enrichment (read-only, degrades gracefully if unavailable)
+let mergedMarketView = null;
+try {
+  mergedMarketView = require('./src/adapters/merged-market-view');
+} catch (e) {
+  // CLOB enrichment unavailable — scoring falls back to Gamma-only data
+}
+
 const ENSEMBLE_BASE_WEIGHTS = Object.freeze({
   ECMWF: 0.30,
   'Open-Meteo': 0.40,
@@ -1876,10 +1884,25 @@ async function scan() {
   } else {
     console.error(`Discovery: temperaturePage=${localDiscovery.temperaturePage}, publicSearch=${methodCounts.publicSearch}, slug=${methodCounts.slug}, deepPage=${methodCounts.deepPage}, merged=0`);
   }
+  // Pass 1: CLOB enrichment (non-blocking, best-effort)
+  // Adds clobBestBid/Ask, depth, executable price, spread, slippage to each market.
+  // Falls back gracefully if CLOB is unavailable or any individual market call fails.
+  let clobEnrichedCount = 0;
+  if (mergedMarketView) {
+    try {
+      markets = await mergedMarketView.enrichMarketsWithClob(markets);
+      clobEnrichedCount = markets.filter(m => m.clobEnriched).length;
+      if (!isJson) console.error(`🔗 CLOB enrichment: ${clobEnrichedCount}/${markets.length} markets enriched`);
+    } catch (e) {
+      if (!isJson) console.error(`⚠️ CLOB enrichment failed (non-fatal): ${e.message}`);
+    }
+  }
+
   const diagnostics = {
     mode,
     minHoursToResolution: MIN_HOURS,
     candidatesAfterTimeFilter: markets.length,
+    clobEnrichedCount,
     citiesNotInCoords: Array.from(new Set(markets
       .map(m => {
         const resolved = resolveCityCoords(m.city);
@@ -2029,15 +2052,72 @@ async function scan() {
     const sourceBonus = Math.min(10, (forecast.sources?.length || 1) * 2);
     const preCalConfidence = baseConfidence - spreadPenalty + sourceBonus;
     const cal = getCalibrationAdjustment(calibration, market.city, direction);
-    const overallConfidence = Math.max(1, Math.min(99, preCalConfidence + cal.delta));
+
+    // Pass 1: CLOB-aware scoring (additive — all fall back gracefully if CLOB unavailable)
+    const clobEnriched = market.clobEnriched === true;
+    const clobBestBid = clobEnriched ? (market.clobBestBid ?? null) : null;
+    const clobBestAsk = clobEnriched ? (market.clobBestAsk ?? null) : null;
+    const clobMidpoint = clobEnriched ? (market.clobMidpoint ?? null) : null;
+    const clobSpreadPct = clobEnriched ? (market.clobSpreadPct ?? null) : null;
+    const clobDepthUsd = clobEnriched ? (market.clobVisibleDepthUsd ?? null) : null;
+    const clobStalenessSeconds = clobEnriched ? (market.clobStalenessSeconds ?? null) : null;
+    const clobExecutableEntry = clobEnriched ? (market.clobExecutableEntryPrice ?? null) : null;
+    const clobExecutableExit = clobEnriched ? (market.clobExecutableExitPrice ?? null) : null;
+    const clobSlippagePct = clobEnriched ? (market.clobSlippageEstimatePct ?? null) : null;
+
+    // Configurable thresholds (env vars override defaults)
+    const CLOB_MIN_DEPTH_USD = Number(process.env.CLOB_MIN_DEPTH_USD) > 0
+      ? Number(process.env.CLOB_MIN_DEPTH_USD) : 50;
+    const CLOB_STALE_SECONDS = Number(process.env.CLOB_STALE_SECONDS) > 0
+      ? Number(process.env.CLOB_STALE_SECONDS) : 300;
+    const CLOB_DEPTH_PENALTY_THRESHOLD = Number(process.env.CLOB_DEPTH_PENALTY_THRESHOLD) > 0
+      ? Number(process.env.CLOB_DEPTH_PENALTY_THRESHOLD) : 200;
+
+    // Thin-book hard gate: skip if CLOB data present and depth below minimum
+    const skipReasons = [];
+    if (clobEnriched && clobDepthUsd !== null && clobDepthUsd < CLOB_MIN_DEPTH_USD) {
+      skipped.push({ market: market.question, id: market.id, reason: `thin_book: CLOB depth $${clobDepthUsd.toFixed(0)} < $${CLOB_MIN_DEPTH_USD}` });
+      continue;
+    }
+
+    // Stale-book penalty: reduce confidence if orderbook is stale
+    const clobStalenessPenalty = (clobEnriched && clobStalenessSeconds !== null && clobStalenessSeconds > CLOB_STALE_SECONDS)
+      ? Math.min(15, Math.round((clobStalenessSeconds - CLOB_STALE_SECONDS) / 60)) : 0;
+    if (clobStalenessPenalty > 0) skipReasons.push(`stale_book:${Math.round(clobStalenessSeconds)}s`);
+
+    // Depth-aware confidence penalty: thin-but-not-gated books reduce confidence
+    const clobDepthPenalty = (clobEnriched && clobDepthUsd !== null && clobDepthUsd < CLOB_DEPTH_PENALTY_THRESHOLD)
+      ? Math.round((CLOB_DEPTH_PENALTY_THRESHOLD - clobDepthUsd) / CLOB_DEPTH_PENALTY_THRESHOLD * 8) : 0;
+
+    // Effective spread/slippage: prefer CLOB over Gamma estimates when available
+    const effectiveSpreadPct = (clobEnriched && clobSpreadPct !== null)
+      ? clobSpreadPct
+      : Math.round(spread * 10000) / 100;
+    const effectiveSlippagePct = (clobEnriched && clobSlippagePct !== null)
+      ? clobSlippagePct
+      : slippageEstimatePercent;
+
+    if (effectiveSpreadPct > 20) skipReasons.push(`spread_too_wide:${effectiveSpreadPct.toFixed(1)}%`);
+
+    // Apply CLOB penalties to confidence (stale + depth)
+    const overallConfidence = Math.max(1, Math.min(99,
+      preCalConfidence + cal.delta - clobStalenessPenalty - clobDepthPenalty
+    ));
+
     // P1: Use Kelly sizing when available, fallback to edge-band sizing
     const recommendedSize = kelly && kelly.sizeUSD > 0
       ? Math.max(1, Math.round(kelly.sizeUSD))
       : (edgePercent >= 30 ? 10 : edgePercent >= 25 ? 7 : edgePercent >= 20 ? 5 : 3);
-    
-    const goodPrice = spread <= 0.20 && slippageEstimatePercent <= 5 && Math.max(volumeUsd, liquidityUsd) >= 500;
+
+    const goodPrice = effectiveSpreadPct <= 20 && effectiveSlippagePct <= 5 && Math.max(volumeUsd, liquidityUsd) >= 500;
     const liquidityPenalty = Math.max(0, (500 - Math.max(volumeUsd, liquidityUsd)) / 500) * 10;
-    const evScore = Math.round((edgePercent - (slippageEstimatePercent * 0.6) - liquidityPenalty) * 100) / 100;
+    // CLOB-aware EV: uses real spread/slippage when available, penalises staleness + thin depth
+    const evScore = Math.round((edgePercent
+      - (effectiveSlippagePct * 0.8)
+      - liquidityPenalty
+      - (clobStalenessPenalty * 0.5)
+      - (clobDepthPenalty * 0.5)
+    ) * 100) / 100;
 
     // Confidence rating
     let confidenceRating = 'LOW';
@@ -2118,7 +2198,23 @@ async function scan() {
       spreadSigma: forecast.gfsEnsemble?.spread?.sigma ? Math.round(forecast.gfsEnsemble.spread.sigma * 100) / 100 : null,
       spreadAdjusted: kelly?.spreadAdjusted || false,
       tier: 'TIER_C',
-      qualifies12h: hoursToEnd > MIN_HOURS
+      qualifies12h: hoursToEnd > MIN_HOURS,
+      // Pass 1: CLOB-aware fields (null when CLOB unavailable — never breaks consumers)
+      clobEnriched,
+      clobBestBid,
+      clobBestAsk,
+      clobMidpoint,
+      clobSpreadPct,
+      clobVisibleDepthUsd: clobDepthUsd,
+      clobExecutableEntryPrice: clobExecutableEntry,
+      clobExecutableExitPrice: clobExecutableExit,
+      clobSlippageEstimatePct: clobSlippagePct,
+      clobStalenessSeconds,
+      clobStalenessPenalty,
+      clobDepthPenalty,
+      effectiveSpreadPct: Math.round(effectiveSpreadPct * 100) / 100,
+      effectiveSlippagePct: Math.round(effectiveSlippagePct * 100) / 100,
+      skipReasons
     });
   }
   

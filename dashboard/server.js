@@ -71,6 +71,35 @@ try {
   console.warn('⚠️ Backtester/Brier modules not available:', e.message);
 }
 
+// Pass 1: Compliance state (read-only, degrades gracefully if module missing)
+let complianceStateModule = null;
+try {
+  complianceStateModule = require('./src/compliance-state');
+} catch (e) {
+  // Compliance module unavailable — endpoints return inline fallback
+}
+
+function getComplianceSnapshot() {
+  if (complianceStateModule) {
+    try { return complianceStateModule.getComplianceState(); } catch {}
+  }
+  // Inline fallback: derive from already-loaded env vars
+  const paper = PAPER_TRADING_MODE;
+  const live = LIVE_TRADING_ENABLED;
+  const dry = DRY_RUN_MODE;
+  return {
+    executionBackend: String(process.env.EXECUTION_BACKEND || 'bankr').toLowerCase(),
+    executionMode: paper ? 'paper' : (dry ? 'dry-run' : (live ? 'live' : 'dry-run')),
+    polymarketReadAllowed: String(process.env.POLYMARKET_READ_ALLOWED || 'true').toLowerCase() !== 'false',
+    polymarketWriteAllowed: String(process.env.POLYMARKET_WRITE_ALLOWED || 'false').toLowerCase() === 'true',
+    region: String(process.env.REGION || 'US').toUpperCase(),
+    geoblockStatus: 'write_blocked_us',
+    reasonString: 'US-based: Polymarket writes disabled, CLOB reads enabled, Bankr execution active',
+    directWritesDisabledByPolicy: true,
+    timestamp: new Date().toISOString()
+  };
+}
+
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
 const HOST = process.env.DASHBOARD_HOST || '0.0.0.0';
 const ROOT = __dirname; // /app directory
@@ -985,7 +1014,31 @@ async function checkExits() {
 
       const hoursToEnd = snapshot.endDate ? ((new Date(snapshot.endDate) - Date.now()) / (1000 * 60 * 60)) : null;
       const currentEdge = latestByMarket.get(String(pos.marketId))?.edge;
+      const latestScanEntry = latestByMarket.get(String(pos.marketId));
       const pnlPercent = estimatePnlPercent(pos, snapshot.yesMid);
+
+      // Pass 1: CLOB stale-book suppression — if orderbook is stale, suppress auto-exit
+      // and annotate position with diagnostic. Exit will re-evaluate next cycle.
+      const CLOB_EXIT_STALE_SECONDS = Number(process.env.CLOB_STALE_SECONDS) > 0
+        ? Number(process.env.CLOB_STALE_SECONDS) : 300;
+      const clobStalenessForExit = latestScanEntry?.clobStalenessSeconds ?? null;
+      const clobEnrichedForExit = latestScanEntry?.clobEnriched === true;
+      if (clobEnrichedForExit && clobStalenessForExit !== null && clobStalenessForExit > CLOB_EXIT_STALE_SECONDS) {
+        const staleNote = `stale_clob_book:${Math.round(clobStalenessForExit)}s > ${CLOB_EXIT_STALE_SECONDS}s threshold`;
+        addRationale(`Exit suppressed for ${pos.marketTitle || pos.marketId} — ${staleNote}`);
+        updatePositionLifecycle(pos, {
+          exitMonitorDiagnostics: {
+            suppressed: true,
+            suppressReason: staleNote,
+            checkedAt: new Date().toISOString(),
+            pnlPercent,
+            currentEdge,
+            hoursToEnd,
+            clobStalenessSeconds: clobStalenessForExit
+          }
+        });
+        continue;
+      }
 
       let reason = null;
       if (currentEdge !== undefined && Number(currentEdge) < 5) reason = `Exited due to edge collapse: ${Number(currentEdge).toFixed(1)}% < 5%`;
@@ -993,7 +1046,22 @@ async function checkExits() {
       else if (pnlPercent !== null && pnlPercent < -10) reason = `Exited due to SL: ${pnlPercent.toFixed(1)}% < -10%`;
       else if (hoursToEnd !== null && hoursToEnd < 12) reason = `Exited due to time-to-res: ${hoursToEnd.toFixed(1)}h < 12h`;
 
-      if (!reason) continue;
+      if (!reason) {
+        // Pass 1: record diagnostic for positions that don't trigger exit (no-op paths)
+        updatePositionLifecycle(pos, {
+          exitMonitorDiagnostics: {
+            suppressed: false,
+            suppressReason: null,
+            checkedAt: new Date().toISOString(),
+            pnlPercent,
+            currentEdge,
+            hoursToEnd,
+            clobStalenessSeconds: clobStalenessForExit,
+            clobEnriched: clobEnrichedForExit
+          }
+        });
+        continue;
+      }
 
       addRationale(reason + ` | ${pos.marketTitle || pos.marketId}`);
       appendEvent('EXIT_SIGNAL', { marketId: pos.marketId, reason, pnlPercent, currentEdge, hoursToEnd });
@@ -1002,7 +1070,19 @@ async function checkExits() {
         status: 'exit_requested',
         verificationStatus: 'pending',
         exitReason: reason,
-        plannedExitAt: new Date().toISOString()
+        plannedExitAt: new Date().toISOString(),
+        // Pass 1: exit diagnostics
+        exitMonitorDiagnostics: {
+          suppressed: false,
+          suppressReason: null,
+          checkedAt: new Date().toISOString(),
+          pnlPercent,
+          currentEdge,
+          hoursToEnd,
+          clobStalenessSeconds: clobStalenessForExit,
+          clobEnriched: clobEnrichedForExit,
+          signal: reason
+        }
       });
 
       const result = await executeExitViaBankr(pos, reason, (u) => {
@@ -1138,7 +1218,9 @@ const server = http.createServer((req, res) => {
         hasCalibrationFile: fs.existsSync(CALIBRATION_FILE) || fs.existsSync(ROOT_CALIBRATION_FILE),
         hasMlModelFile: fs.existsSync(ML_MODEL_FILE) || fs.existsSync(ROOT_ML_MODEL_FILE),
         hasSourceReliabilityFile: fs.existsSync(SOURCE_RELIABILITY_FILE) || fs.existsSync(ROOT_SOURCE_RELIABILITY_FILE)
-      }
+      },
+      // Pass 1: compliance/execution status summary
+      compliance: getComplianceSnapshot()
     }));
   }
 
@@ -1189,8 +1271,16 @@ const server = http.createServer((req, res) => {
       executionEnabled: EXECUTION_ENABLED,
       bankrBudget: bankrBudget,
       recentDecisions,
-      decisionCount: Object.keys(decisions).length
+      decisionCount: Object.keys(decisions).length,
+      // Pass 1: compliance/execution status
+      compliance: getComplianceSnapshot(),
+      clobEnabled: !!(process.env.POLYMARKET_CLOB_API_URL || true)
     }));
+  }
+
+  // Pass 1: Compliance status endpoint
+  if (pathname === '/api/compliance') {
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(getComplianceSnapshot()));
   }
 
   // Backtest endpoint
