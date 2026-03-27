@@ -30,6 +30,7 @@
 
 'use strict';
 
+const axios = require('axios');
 const clobAdapter = require('./clob-adapter');
 
 const BATCH_DELAY_MS = Number(process.env.CLOB_ENRICH_BATCH_DELAY_MS) > 0
@@ -40,11 +41,63 @@ const TARGET_USD = Number(process.env.CLOB_ENRICH_TARGET_USD) > 0
   : 5;
 const ENRICH_ENABLED = String(process.env.CLOB_ENRICH_ENABLED || 'true').toLowerCase() !== 'false';
 
+// Gamma hydration cache: market id -> { fields, expiresAt }
+const _hydrateCache = new Map();
+const HYDRATE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes — covers one full scan
+const GAMMA_MARKET_URL = 'https://gamma-api.polymarket.com/markets';
+
 // Debug instrumentation state (Pass 1.5 — remove after diagnosis)
 let _lastDebugInfo = null;
 
 function getLastDebugInfo() {
   return _lastDebugInfo;
+}
+
+/**
+ * Returns true when a market is missing all token-related fields needed
+ * for CLOB enrichment.
+ */
+function _needsHydration(m) {
+  return m.clobTokenIds == null &&
+    m.clob_token_ids == null &&
+    !Array.isArray(m.tokens) &&
+    m.conditionId == null;
+}
+
+/**
+ * Fetch token fields from Gamma for a single market by ID or slug.
+ * Returns only the five fields we care about; null on any failure.
+ * Results are cached for HYDRATE_CACHE_TTL_MS.
+ *
+ * @param {object} market
+ * @returns {object|null}
+ */
+async function _hydrateTokenFields(market) {
+  const cacheKey = String(market.id || market.slug || '');
+  if (!cacheKey) return null;
+
+  const cached = _hydrateCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.fields;
+
+  try {
+    const params = market.id ? { id: market.id } : { slug: market.slug };
+    const resp = await axios.get(GAMMA_MARKET_URL, { params, timeout: 8000 });
+    const data = Array.isArray(resp.data) ? resp.data[0] : resp.data;
+    if (!data) return null;
+
+    const fields = {
+      clobTokenIds: data.clobTokenIds ?? null,
+      clob_token_ids: data.clob_token_ids ?? null,
+      conditionId: data.conditionId ?? null,
+      outcomes: data.outcomes ?? null,
+      tokens: data.tokens ?? null
+    };
+
+    _hydrateCache.set(cacheKey, { fields, expiresAt: Date.now() + HYDRATE_CACHE_TTL_MS });
+    return fields;
+  } catch (_) {
+    return null;
+  }
 }
 
 function _sleep(ms) {
@@ -148,6 +201,25 @@ async function enrichMarketsWithClob(markets) {
   if (!ENRICH_ENABLED) return markets;
   if (!Array.isArray(markets) || markets.length === 0) return markets;
 
+  // --- TOKEN HYDRATION PASS ---
+  // Markets that arrived with no token metadata get a targeted Gamma fetch
+  // to pull clobTokenIds / tokens / conditionId before CLOB enrichment runs.
+  // Fetches are serialised with a short delay to avoid hammering Gamma.
+  let hydratedCount = 0;
+  for (let i = 0; i < markets.length; i++) {
+    if (_needsHydration(markets[i])) {
+      const fields = await _hydrateTokenFields(markets[i]);
+      if (fields) {
+        markets[i] = { ...markets[i], ...fields };
+        hydratedCount++;
+      }
+      if (i < markets.length - 1) await _sleep(100); // 100 ms between hydration calls
+    }
+  }
+  if (hydratedCount > 0) {
+    console.log(`[CLOB-HYDRATE] hydrated ${hydratedCount}/${markets.length} markets with token fields from Gamma`);
+  }
+
   // --- DEBUG INSTRUMENTATION (Pass 1.5) ---
   const shapeCounters = {
     clobTokenIds_string: 0,
@@ -209,7 +281,7 @@ async function enrichMarketsWithClob(markets) {
   }
 
   // Store on module for retrieval by quick-edge.js
-  _lastDebugInfo = { shapeCounters, noTokenSamples, ts: Date.now() };
+  _lastDebugInfo = { shapeCounters, noTokenSamples, hydratedCount, ts: Date.now() };
 
   return result;
 }
