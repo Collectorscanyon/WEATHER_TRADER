@@ -54,8 +54,16 @@ function _sleep(ms) {
 function extractYesTokenId(market) {
   if (!market) return null;
 
-  // Shape 1: market.clobTokenIds = { yes: '...', no: '...' }
+  // Shape 1a: market.clobTokenIds = { yes: '...', no: '...' }
   if (market.clobTokenIds?.yes) return String(market.clobTokenIds.yes);
+
+  // Shape 1b: market.clobTokenIds = '["tokenId1","tokenId2"]' (JSON-encoded string from Gamma API)
+  if (typeof market.clobTokenIds === 'string' && market.clobTokenIds.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(market.clobTokenIds);
+      if (Array.isArray(parsed) && parsed[0]) return String(parsed[0]);
+    } catch (_) { /* ignore parse errors, fall through */ }
+  }
 
   // Shape 2: market.tokens = [{ outcome: 'Yes', token_id: '...' }, ...]
   if (Array.isArray(market.tokens)) {
