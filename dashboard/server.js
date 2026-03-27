@@ -1227,6 +1227,39 @@ const server = http.createServer((req, res) => {
     }
   }
 
+  // Test endpoint: log a paper trade and show state info
+  if (pathname === '/api/test-paper') {
+    const testId = `test-${Date.now()}`;
+    if (decisionLedger) {
+      decisionLedger.decisions = decisionLedger.decisions || {};
+      decisionLedger.decisions[testId] = {
+        decisionId: testId,
+        marketId: 'test-123',
+        side: 'BUY YES',
+        amount: 5,
+        city: 'test-city',
+        timestamp: new Date().toISOString(),
+        edge: 25,
+        forecastProb: 75,
+        marketProb: 50,
+        entryPrice: 0.50,
+        status: 'PAPER_TRADE',
+        resolved: false
+      };
+      saveDecisionLedger();
+    }
+    const ledgerFile = path.join(STATE_DIR, 'decision-ledger.json');
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      testId,
+      stateDir: STATE_DIR,
+      ledgerFile,
+      ledgerExists: fs.existsSync(ledgerFile),
+      ledgerSize: fs.existsSync(ledgerFile) ? fs.statSync(ledgerFile).size : 0,
+      decisionsCount: Object.keys(decisionLedger?.decisions || {}).length,
+      envStateDir: process.env.WEATHERCLAW_STATE_DIR || 'not set'
+    }));
+  }
+
   res.writeHead(404).end('Not found');
 });
 
