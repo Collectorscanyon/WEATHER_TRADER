@@ -1984,6 +1984,16 @@ async function scan() {
     : null;
   const todayStr = scanStart.toISOString().split('T')[0];
 
+  // Pass 2: redeem any stored predictions whose dates have now passed
+  let _learningCycleDiag = null;
+  if (ensembleWeightLearner) {
+    try {
+      _learningCycleDiag = await ensembleWeightLearner.redeemPendingPredictions();
+    } catch (e) {
+      console.error('[weight-learner] redemption error (non-fatal):', e.message);
+    }
+  }
+
   for (const market of markets) {
     if (Date.now() > scanDeadline) {
       if (!isJson) console.log('⏰ Approaching scan timeout, stopping market processing.');
@@ -2021,16 +2031,15 @@ async function scan() {
     
     if (market.city) forecastResolvedCitiesSet.add(market.city.toLowerCase());
 
-    // Pass 2: record source outcomes for past-dated markets where actual temp is known
-    if (_archiveCache && market.date && market.date < todayStr && ensemble.rawSources?.length) {
-      const cityKey = ensemble.resolvedCityKey || market.city;
-      const actualTempC = ensembleWeightLearner.lookupActualTemp(_archiveCache, cityKey, market.date);
-      if (actualTempC !== null) {
-        ensembleWeightLearner.recordFromSources(ensemble.rawSources, actualTempC, {
-          city: cityKey,
-          date: market.date
-        });
-      }
+    // Pass 2: store current predictions for future redemption once market date passes
+    if (ensembleWeightLearner && ensemble.rawSources?.length && coordResolution.found) {
+      ensembleWeightLearner.storePrediction(
+        ensemble.resolvedCityKey || market.city,
+        market.date,
+        ensemble.rawSources,
+        coordResolution.lat,
+        coordResolution.lon
+      );
     }
 
     if (!marketData) {
@@ -2377,7 +2386,7 @@ async function scan() {
       },
       // Pass 2: ensemble weight learning diagnostics
       weightsDiagnostics: ensembleWeightLearner
-        ? ensembleWeightLearner.getWeightsDiagnostics(ENSEMBLE_BASE_WEIGHTS)
+        ? { ...ensembleWeightLearner.getWeightsDiagnostics(ENSEMBLE_BASE_WEIGHTS), _learningCycle: _learningCycleDiag }
         : { enabled: false },
       dateBuckets,
       edges: primaryEdges,
