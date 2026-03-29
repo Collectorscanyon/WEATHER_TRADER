@@ -2573,12 +2573,17 @@ async function resolvePaperTrades() {
     await new Promise(r => setTimeout(r, 200)); // rate limit: ~5 req/s to avoid Gamma API throttling
     try {
       // Check if market has resolved via Gamma API.
-      // Gamma always returns an array (even for single-ID queries), unwrap it.
-      const res = await axios.get(`https://gamma-api.polymarket.com/markets`, {
-        params: { id: trade.marketId },
-        timeout: 8000
-      });
-      const market = Array.isArray(res.data) ? res.data[0] : res.data;
+      // Path-based endpoint returns a single object (same as getMarketSnapshot() at line 926).
+      const res = await axios.get(
+        `https://gamma-api.polymarket.com/markets/${trade.marketId}`,
+        { timeout: 8000 }
+      );
+      const market = res.data;
+
+      // Diagnostic: log raw API shape for first 3 trades each run so we can confirm field names
+      if (priceUpdates === 0 && resolved === 0 && unresolved.indexOf(trade) < 3) {
+        addRationale(`🔍 Gamma[${trade.marketId}]: outcomePrices=${JSON.stringify(market?.outcomePrices)}, bestBid=${market?.bestBid}, bestAsk=${market?.bestAsk}, closed=${market?.closed}, isArray=${Array.isArray(market)}`);
+      }
 
       // Always capture the current YES price for mark-to-market on open trades.
       // outcomePrices is only populated post-resolution ([1,0] or [0,1]).
@@ -2604,6 +2609,7 @@ async function resolvePaperTrades() {
           decisions[dId].currentPrice = currentYesPrice;
           decisions[dId].currentPriceAt = nowIso();
           decisions[dId].currentPriceSource = currentPriceSource;
+          decisions[dId].updatedAt = nowIso(); // keep entry alive through saveDecisionLedger() prune
           priceUpdates++;
         }
       }
