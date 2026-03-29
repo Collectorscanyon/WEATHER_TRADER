@@ -679,9 +679,9 @@ function getAdaptiveRules() {
     rules.minEdge = Math.max(22, AUTO_RULES.minEdge - 3);
     rules.minConfidence = Math.max(78, AUTO_RULES.minConfidence - 2);
     rules.regime = 'quiet-flex';
-  } else if (avgQualifying > 2.5) {
-    rules.minEdge = AUTO_RULES.minEdge + 2;
-    rules.minConfidence = AUTO_RULES.minConfidence + 2;
+  } else if (avgQualifying > 6) {
+    rules.minEdge = AUTO_RULES.minEdge + 1;
+    rules.minConfidence = AUTO_RULES.minConfidence + 1;
     rules.regime = 'busy-tight';
   }
 
@@ -2055,7 +2055,10 @@ async function runBankrPrompt(prompt, progressCb = () => {}, opts = {}) {
     lastAttemptAt = submitAt;
     try {
       progressCb({ phase: 'submit', attempt, message: `Submitting Bankr verification query (attempt ${attempt}/${attempts})...` });
-      addRationale(`[Bankr] Submitting prompt (attempt ${attempt}/${attempts}, scope=${scope}) at ${submitAt}`);
+      refreshBankrBudget();
+      const _budgetUsed = Number(bankrBudget.promptCalls || 0);
+      const _budgetLimit = Number(BANKR_DAILY_PROMPT_BUDGET || 900);
+      addRationale(`[Bankr] Submitting prompt (attempt ${attempt}/${attempts}, scope=${scope}) — budget ${_budgetUsed}/${_budgetLimit} used today`);
       const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
         headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 30000
       });
@@ -2592,7 +2595,7 @@ async function reconcileExposureWithBankr() {
 
   if (Object.keys(mismatches).length) {
     appendEvent('RECON_MISMATCH', { mismatches });
-    addRationale(`⚠️ Reconciliation mismatch detected on ${Object.keys(mismatches).length} market(s). Auto-entry locked for mismatched IDs.`);
+    addRationale(`⚠️ Reconciliation: ${Object.keys(mismatches).length} specific market ID(s) locked (local/Bankr mismatch). Other markets unaffected.`);
   } else {
     appendEvent('RECON_OK', { openLocal: localOpen.length, openBankr: bankrOpen.length, source: synced.source || 'bankr' });
   }
@@ -2840,13 +2843,27 @@ async function maybeAutoTrade() {
     return;
   }
 
-  try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
+  // Note: reconciliation runs on its own 20-min interval (line ~3995).
+  // Do NOT call it here — that was burning ~200 Bankr prompts/day unnecessarily.
 
   const adaptive = getAdaptiveRules();
   const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e => {
-    if (Number(e.edge) < adaptive.minEdge) return false;
-    if (Number(e.overallConfidence || e.confidence || 0) < adaptive.minConfidence) return false;
-    if (!goodPrice(e)) return false;
+    const edgeVal = Number(e.edge);
+    const confVal = Number(e.overallConfidence || e.confidence || 0);
+    if (edgeVal < adaptive.minEdge) {
+      if (edgeVal >= adaptive.minEdge - 5)
+        addRationale(`Auto skip edge: ${e.city} ${e.direction} edge=${edgeVal}% < ${adaptive.minEdge}% (${adaptive.regime})`);
+      return false;
+    }
+    if (confVal < adaptive.minConfidence) {
+      if (confVal >= adaptive.minConfidence - 5)
+        addRationale(`Auto skip conf: ${e.city} ${e.direction} conf=${confVal}% < ${adaptive.minConfidence}% (${adaptive.regime})`);
+      return false;
+    }
+    if (!goodPrice(e)) {
+      addRationale(`Auto skip price: ${e.city} ${e.direction} spread=${e.spreadPercent ?? '?'}% slip=${e.slippageEstimatePercent ?? '?'}% liq=${e.liquidity ?? '?'}`);
+      return false;
+    }
 
     // Gate: skip markets < 18h from resolution — efficiently priced, edge is noise
     const hoursLeft = Number(e.hoursToEnd || 0);
