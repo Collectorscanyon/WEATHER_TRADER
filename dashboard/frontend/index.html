@@ -185,6 +185,19 @@
           <button id="export-csv" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs">📥 Export CSV</button>
         </div>
       </div>
+      <!-- Go-Live Confidence Banner -->
+      <div id="live-confidence-banner" class="mb-4 rounded-lg border px-4 py-3 text-sm hidden">
+        <div class="flex items-center gap-3 flex-wrap">
+          <span id="live-confidence-dot" class="text-lg">🟡</span>
+          <span id="live-confidence-text" class="text-slate-300 flex-1">Gathering paper trade data...</span>
+          <div class="flex gap-4 text-xs text-slate-400 font-mono">
+            <span>Resolved: <strong id="lc-resolved" class="text-white">--</strong></span>
+            <span>Win Rate: <strong id="lc-winrate" class="text-white">--</strong></span>
+            <span>Brier: <strong id="lc-brier" class="text-white">--</strong></span>
+            <span>Avg P&L: <strong id="lc-avgpnl" class="text-white">--</strong></span>
+          </div>
+        </div>
+      </div>
       <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2 text-xs mb-4">
         <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Paper</div><div id="bt-pending" class="text-yellow-400 font-bold text-lg">--</div></div>
         <div class="bg-slate-800 p-2 rounded text-center"><div class="text-slate-500">Resolved</div><div id="bt-resolved" class="text-green-400 font-bold text-lg">--</div></div>
