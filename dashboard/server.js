@@ -1323,7 +1323,7 @@ const server = http.createServer((req, res) => {
     // Run backtest (async) — use .then() since handler isn't async
     try {
       const repair = backtester.repairTrainingData();
-      backtester.runBacktest().then(result => {
+      backtester.runBacktest({}, decisionLedger).then(result => {
         result.repair = repair;
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
       }).catch(e => {
