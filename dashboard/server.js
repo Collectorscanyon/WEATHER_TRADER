@@ -2572,9 +2572,13 @@ async function resolvePaperTrades() {
   for (const trade of unresolved) {
     await new Promise(r => setTimeout(r, 200)); // rate limit: ~5 req/s to avoid Gamma API throttling
     try {
-      // Check if market has resolved via Gamma API
-      const res = await axios.get(`https://gamma-api.polymarket.com/markets/${trade.marketId}`, { timeout: 8000 });
-      const market = res.data;
+      // Check if market has resolved via Gamma API.
+      // Gamma always returns an array (even for single-ID queries), unwrap it.
+      const res = await axios.get(`https://gamma-api.polymarket.com/markets`, {
+        params: { id: trade.marketId },
+        timeout: 8000
+      });
+      const market = Array.isArray(res.data) ? res.data[0] : res.data;
 
       // Always capture the current YES price for mark-to-market on open trades.
       // outcomePrices is only populated post-resolution ([1,0] or [0,1]).
@@ -2683,7 +2687,7 @@ async function resolvePaperTrades() {
       const outcomeLabel = isVoid ? 'VOID (pnl: $0)' : `${outcome === 1 ? 'WIN' : 'LOSS'} (P&L: $${pnl.toFixed(2)})`;
       addRationale(`📊 Paper trade resolved: ${trade.city || trade.marketId} ${side} → ${outcomeLabel}`);
     } catch (e) {
-      // Market not found or API error — skip
+      addRationale(`⚠️ Gamma API error for market ${trade.marketId}: ${e.message}`);
     }
   }
   
