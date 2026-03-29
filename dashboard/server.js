@@ -1335,6 +1335,18 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // On-demand resolution trigger — fires resolvePaperTrades() immediately
+  // (normally runs every 30 min via setInterval; this lets the UI force a check)
+  if (pathname === '/api/resolve-now') {
+    if (resolveInFlight) {
+      return res.writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ ok: false, message: 'Resolve already in progress' }));
+    }
+    resolvePaperTrades().catch(e => addRationale(`Manual resolve error: ${e.message}`));
+    return res.writeHead(200, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ ok: true, message: 'Resolution triggered' }));
+  }
+
   // Paper performance / go-live confidence endpoint
   if (pathname === '/api/paper-performance') {
     try {
@@ -3768,6 +3780,9 @@ function startBackgroundLoops() {
   setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
   setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
   // P2.5: Resolve paper trades every 30 minutes
+  // Resolve immediately on startup (8s delay to let server finish initializing),
+  // then every 30 minutes
+  setTimeout(() => resolvePaperTrades().catch(e => addRationale(`Startup resolve error: ${e.message}`)), 8000);
   setInterval(() => resolvePaperTrades().catch(e => addRationale(`Paper resolve error: ${e.message}`)), 30 * 60 * 1000);
 }
 
