@@ -350,7 +350,7 @@ function saveDecisionLedger() {
   const cutoff60 = Date.now() - (60 * 24 * 60 * 60 * 1000);
   const decisions = decisionLedger.decisions || {};
   for (const [id, d] of Object.entries(decisions)) {
-    const ts = new Date(d.updatedAt || d.createdAt || 0).getTime();
+    const ts = new Date(d.updatedAt || d.createdAt || d.timestamp || 0).getTime();
     if (!Number.isFinite(ts) || ts < cutoff60) {
       delete decisions[id]; // always prune entries older than 60 days
     } else if (ts < cutoff14 && d.resolved) {
@@ -2553,7 +2553,9 @@ async function resolvePaperTrades() {
   if (!decisionLedger?.decisions) return;
   
   const decisions = decisionLedger.decisions || {};
-  const unresolved = Object.values(decisions).filter(d =>
+  // Use Object.entries() so we always have the correct key — trade.decisionId is unreliable
+  // (can be null if entry was created without the field, or has type mismatch vs stored value).
+  const unresolved = Object.entries(decisions).filter(([, d]) =>
     !d.resolved && d.marketId && (
       d.status === 'PAPER_TRADE' ||
       // STATE_COMMITTED: paper trades whose status was overwritten by the old auto-trade bug
@@ -2562,14 +2564,15 @@ async function resolvePaperTrades() {
       (d.status === 'DECISION_GENERATED' && d.amount != null && d.decisionType !== 'exit')
     )
   );
-  
+
   if (unresolved.length === 0) return;
-  
+
   addRationale(`Checking ${unresolved.length} paper trade(s) for resolution...`);
   let resolved = 0;
   let priceUpdates = 0;
+  let diagCount = 0;
 
-  for (const trade of unresolved) {
+  for (const [decisionKey, trade] of unresolved) {
     await new Promise(r => setTimeout(r, 200)); // rate limit: ~5 req/s to avoid Gamma API throttling
     try {
       // Check if market has resolved via Gamma API.
@@ -2580,14 +2583,15 @@ async function resolvePaperTrades() {
       );
       const market = res.data;
 
-      // Diagnostic: log raw API shape for first 3 trades each run so we can confirm field names
-      if (priceUpdates === 0 && resolved === 0 && unresolved.indexOf(trade) < 3) {
-        addRationale(`🔍 Gamma[${trade.marketId}]: outcomePrices=${JSON.stringify(market?.outcomePrices)}, bestBid=${market?.bestBid}, bestAsk=${market?.bestAsk}, closed=${market?.closed}, isArray=${Array.isArray(market)}`);
+      // Diagnostic: log raw API shape for first 3 trades each run
+      if (diagCount < 3) {
+        addRationale(`🔍 Gamma[${trade.marketId}] key=${decisionKey}: outcomePrices=${JSON.stringify(market?.outcomePrices)}, bestBid=${market?.bestBid}, bestAsk=${market?.bestAsk}, closed=${market?.closed}`);
+        diagCount++;
       }
 
       // Always capture the current YES price for mark-to-market on open trades.
-      // outcomePrices is only populated post-resolution ([1,0] or [0,1]).
-      // Open markets expose bestBid / bestAsk instead.
+      // outcomePrices is populated for both open and closed markets.
+      // Open markets also expose bestBid / bestAsk.
       if (market) {
         let currentYesPrice = NaN;
         let currentPriceSource = null;
@@ -2601,15 +2605,12 @@ async function resolvePaperTrades() {
           currentYesPrice = Number(market.bestBid);
           currentPriceSource = 'bestBid';
         }
-        // Use trade.decisionId directly — it's stored on every ledger entry
-        const dId = trade.decisionId || Object.keys(decisions).find(k =>
-          decisions[k].marketId === trade.marketId && !decisions[k].resolved
-        );
-        if (dId && decisions[dId] && !isNaN(currentYesPrice)) {
-          decisions[dId].currentPrice = currentYesPrice;
-          decisions[dId].currentPriceAt = nowIso();
-          decisions[dId].currentPriceSource = currentPriceSource;
-          decisions[dId].updatedAt = nowIso(); // keep entry alive through saveDecisionLedger() prune
+        // Write using decisionKey directly — always correct, no fragile field lookup
+        if (!isNaN(currentYesPrice)) {
+          decisions[decisionKey].currentPrice = currentYesPrice;
+          decisions[decisionKey].currentPriceAt = nowIso();
+          decisions[decisionKey].currentPriceSource = currentPriceSource;
+          decisions[decisionKey].updatedAt = nowIso();
           priceUpdates++;
         }
       }
@@ -2661,23 +2662,19 @@ async function resolvePaperTrades() {
         }
       }
 
-      // Update decision ledger — use trade.decisionId directly so STATE_COMMITTED entries resolve too
-      const decisionId = trade.decisionId || Object.keys(decisions).find(k =>
-        decisions[k].marketId === trade.marketId && !decisions[k].resolved
-      );
-      if (decisionId && decisions[decisionId]) {
-        decisions[decisionId].resolved = true;
-        decisions[decisionId].outcome = isVoid ? 'VOID' : (outcome === 1 ? 'WIN' : 'LOSS');
-        decisions[decisionId].pnl = Math.round(pnl * 100) / 100;
-        decisions[decisionId].resolvedAt = nowIso();
-        decisions[decisionId].outcomeDetail = isVoid ? 'VOID' : (outcome === 1 ? 'YES' : 'NO');
-      }
+      // Update decision ledger — use decisionKey directly (always the correct key)
+      decisions[decisionKey].resolved = true;
+      decisions[decisionKey].outcome = isVoid ? 'VOID' : (outcome === 1 ? 'WIN' : 'LOSS');
+      decisions[decisionKey].pnl = Math.round(pnl * 100) / 100;
+      decisions[decisionKey].resolvedAt = nowIso();
+      decisions[decisionKey].outcomeDetail = isVoid ? 'VOID' : (outcome === 1 ? 'YES' : 'NO');
+      decisions[decisionKey].updatedAt = nowIso();
 
       // Record forecastAccuracy (|forecast - actual|) for performance tracking and Brier score
-      if (!isVoid && trade.forecastProb != null && decisionId) {
+      if (!isVoid && trade.forecastProb != null) {
         const forecastProb01 = Number(trade.forecastProb) / 100;
         const actual = outcome === 1 ? 1 : 0;
-        decisions[decisionId].forecastAccuracy = Math.abs(forecastProb01 - actual);
+        decisions[decisionKey].forecastAccuracy = Math.abs(forecastProb01 - actual);
       }
 
       // Record in Brier tracker — void trades are excluded
