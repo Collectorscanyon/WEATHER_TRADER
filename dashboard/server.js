@@ -3805,28 +3805,128 @@ wss.on('connection', ws => {
         return;
       }
 
-      // Build context from current scan data with raw ensemble info
+      // --- Loss post-mortem handler ---
+      if (prompt.toLowerCase().includes('why') && (prompt.toLowerCase().includes('lose') || prompt.toLowerCase().includes('loss') || prompt.toLowerCase().includes('lost'))) {
+        const allDecisions = Object.values(decisionLedger?.decisions || {});
+        const recentLosses = allDecisions
+          .filter(d => d.resolved && d.outcome === 'LOSS')
+          .sort((a, b) => new Date(b.resolvedAt || b.timestamp) - new Date(a.resolvedAt || a.timestamp))
+          .slice(0, 5);
+        if (recentLosses.length === 0) {
+          ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: 'No resolved losses found in the ledger yet.' } }));
+          return;
+        }
+        const lossData = recentLosses.map((d, i) =>
+          `Loss ${i+1}: ${d.city} ${d.side} | Market: ${d.marketTitle || d.marketId} | Entry price: ${d.entryPrice != null ? (d.entryPrice*100).toFixed(0)+'¢' : '?'} | Forecast: ${d.forecastProb != null ? d.forecastProb+'%' : '?'} | Market at entry: ${d.marketProb != null ? d.marketProb+'%' : '?'} | Edge: ${d.edge != null ? d.edge+'%' : '?'} | Conf: ${d.confidence != null ? d.confidence+'%' : '?'} | P&L: $${d.pnl != null ? Number(d.pnl).toFixed(2) : '?'} | Resolved: ${d.resolvedAt ? new Date(d.resolvedAt).toLocaleDateString() : '?'}`
+        ).join('\n');
+        const lossSystemCtx = `You are WeatherClaw's post-trade analyst. Be brutally honest.\nDaily P&L: $${dailyCircuitBreaker.todayPnl.toFixed(2)} | Circuit breaker: ${dailyCircuitBreaker.tripped ? 'TRIPPED' : 'OK'}`;
+        const lossPrompt = `Here are the ${recentLosses.length} most recent losing trades:\n\n${lossData}\n\nFor each loss, explain: (1) what the forecast got wrong, (2) what the early warning signs were, (3) which gate should have blocked it. Then give one specific improvement recommendation.`;
+        try {
+          const lossRes = await axios.post('https://api.minimax.io/v1/chat/completions', {
+            model: 'MiniMax-M2.7-highspeed',
+            messages: [{ role: 'system', content: lossSystemCtx }, { role: 'user', content: lossPrompt }],
+            temperature: 0.2, max_tokens: 1000
+          }, { headers: { 'Authorization': `Bearer ${minimaxKey}`, 'Content-Type': 'application/json' }, timeout: 30000 });
+          const response = lossRes?.data?.choices?.[0]?.message?.content || 'No response.';
+          ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response } }));
+        } catch (e) {
+          ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: `⚠️ Minimax error: ${e.message}` } }));
+        }
+        return;
+      }
+
+      // --- Performance report handler ---
+      if (prompt.toLowerCase().includes('performance') || prompt.toLowerCase().includes('full report') || prompt.toLowerCase().includes('city bias')) {
+        const allDecisions = Object.values(decisionLedger?.decisions || {});
+        const resolved = allDecisions.filter(d => d.resolved);
+        const cityStats = {};
+        for (const d of resolved) {
+          const c = (d.city || 'unknown').toLowerCase();
+          if (!cityStats[c]) cityStats[c] = { wins: 0, losses: 0, pnl: 0 };
+          if (d.outcome === 'WIN') cityStats[c].wins++;
+          else if (d.outcome === 'LOSS') cityStats[c].losses++;
+          cityStats[c].pnl += Number(d.pnl || 0);
+        }
+        const cityReport = Object.entries(cityStats)
+          .sort((a, b) => (b[1].wins + b[1].losses) - (a[1].wins + a[1].losses))
+          .map(([city, s]) => {
+            const total = s.wins + s.losses;
+            const wr = total ? Math.round(s.wins / total * 100) : 0;
+            return `${city}: ${s.wins}W/${s.losses}L (${wr}% WR) $${s.pnl.toFixed(2)} P&L`;
+          }).join('\n');
+        const reportSystemCtx = `You are WeatherClaw's performance analyst. Today: ${new Date().toDateString()}`;
+        const reportPrompt = `WeatherClaw performance by city:\n\n${cityReport || 'No resolved trades yet.'}\n\nTotal resolved: ${resolved.length} | Open: ${allDecisions.filter(d => !d.resolved).length}\nDaily P&L: $${dailyCircuitBreaker.todayPnl.toFixed(2)} | Circuit breaker: ${dailyCircuitBreaker.tripped ? 'TRIPPED' : 'OK'}\n\nFor each city with ≥3 trades and win rate <40%: explain likely cause and whether to pause trading it. Identify any systematic warm or cold bias. Give a 3-bullet action plan.`;
+        try {
+          const reportRes = await axios.post('https://api.minimax.io/v1/chat/completions', {
+            model: 'MiniMax-M2.7-highspeed',
+            messages: [{ role: 'system', content: reportSystemCtx }, { role: 'user', content: reportPrompt }],
+            temperature: 0.2, max_tokens: 1200
+          }, { headers: { 'Authorization': `Bearer ${minimaxKey}`, 'Content-Type': 'application/json' }, timeout: 30000 });
+          const response = reportRes?.data?.choices?.[0]?.message?.content || 'No response.';
+          ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response } }));
+        } catch (e) {
+          ws.send(JSON.stringify({ type: 'minimax_chat_response', data: { response: `⚠️ Minimax error: ${e.message}` } }));
+        }
+        return;
+      }
+
+      // --- Build enriched system context for general chat ---
       const scanContext = (lastScan.edges || []).slice(0, 10).map(e => {
         const method = e.probabilityMethod || 'unknown';
         const members = e.gfsEnsembleMembers || 0;
         const isReal = method.includes('ensemble') && members >= 20;
-        const q = (e.market || e.question || '').slice(0, 80);
-        return `[${e.city}] "${q}" | ${e.direction} | edge ${e.edge}% | fcast ${e.forecastProb}% | mkt ${e.marketProb}% | GFS ${members} | ${method}${isReal ? ' ✅' : ' ⚠️ FALLBACK'}`;
+        const ef = e.ensembleFraction != null ? ` gfsFrac=${Math.round(e.ensembleFraction*100)}%` : '';
+        const sa = e.sourceAgreement != null ? ` srcAgree=${e.sourceAgreement}` : '';
+        const es = e.ensembleSpread != null ? ` spread=${e.ensembleSpread}°C` : '';
+        const q = (e.market || e.question || '').slice(0, 70);
+        return `[${e.city}] "${q}" | ${e.direction} | edge ${e.edge}% | fcast ${e.forecastProb}% | mkt ${e.marketProb}%${ef}${sa}${es} | ${isReal ? '✅' : '⚠️FALLBACK'}`;
       }).join('\n');
-      
-      const systemContext = `You are WeatherClaw's AI trading assistant powered by Minimax M2.7.
-Current scan data (top edges — each is a DIFFERENT market with DIFFERENT thresholds):
-${scanContext || 'No scan data available yet.'}
 
-IMPORTANT: Each line is a SEPARATE market with a DIFFERENT question. A city can appear multiple times with DIFFERENT thresholds (e.g., "Miami 82-83°F range" vs "Miami 82°F or higher"). Do NOT confuse them.
-Check if method includes 'ensemble' and members >= 20. If not, it's a fallback artifact.
-When two edges exist for the same city, they are DIFFERENT markets — evaluate each independently.
+      // Open positions summary
+      const openPositions = Object.values(decisionLedger?.decisions || {})
+        .filter(d => !d.resolved && d.status === 'PAPER_TRADE')
+        .map(d => `${d.city || '?'} ${d.side} | entry ${d.entryPrice != null ? (d.entryPrice*100).toFixed(0)+'¢' : '?'} | edge ${d.edge || '?'}% | $${d.amount != null ? Number(d.amount).toFixed(2) : '?'}`)
+        .slice(0, 6).join('\n') || 'None';
 
-Paper trades pending: ${Object.values(decisionLedger?.decisions || {}).filter(d => d.status === 'PAPER_TRADE' && !d.resolved).length}
-Daily P&L: $${dailyCircuitBreaker.todayPnl.toFixed(2)}
-Circuit breaker: ${dailyCircuitBreaker.tripped ? 'TRIPPED' : 'OK'}
+      // City win rate summary from ledger
+      const allResolved = Object.values(decisionLedger?.decisions || {}).filter(d => d.resolved);
+      const cityWinRates = {};
+      for (const d of allResolved) {
+        const c = (d.city || 'unknown').toLowerCase();
+        if (!cityWinRates[c]) cityWinRates[c] = { w: 0, l: 0 };
+        if (d.outcome === 'WIN') cityWinRates[c].w++;
+        else if (d.outcome === 'LOSS') cityWinRates[c].l++;
+      }
+      const cityContext = Object.entries(cityWinRates)
+        .filter(([, s]) => s.w + s.l >= 2)
+        .sort((a, b) => (b[1].w+b[1].l) - (a[1].w+a[1].l))
+        .map(([c, s]) => `${c}: ${s.w}W/${s.l}L (${Math.round(s.w/(s.w+s.l)*100)}% WR)`)
+        .join(' | ') || 'No resolved trades yet';
 
-Answer concisely. When giving probabilities, use JSON format: {"refinedProb": 0-100, "reasoning": "...", "confidence": 0-100}`;
+      // Last 5 rationale entries
+      const recentRationale = (rationaleLogs || []).slice(-5).map(r => `• ${r}`).join('\n') || 'None';
+
+      const systemContext = `You are WeatherClaw's AI trading assistant (Minimax M2.7). Today: ${new Date().toDateString()}
+
+=== LIVE SCAN (top edges) ===
+${scanContext || 'No scan data yet.'}
+
+=== OPEN POSITIONS ===
+${openPositions}
+
+=== CITY PERFORMANCE (resolved trades) ===
+${cityContext}
+
+=== RECENT SYSTEM ACTIVITY ===
+${recentRationale}
+
+=== PORTFOLIO STATUS ===
+Daily P&L: $${dailyCircuitBreaker.todayPnl.toFixed(2)} | Circuit breaker: ${dailyCircuitBreaker.tripped ? 'TRIPPED ⛔' : 'OK ✅'}
+Open paper trades: ${Object.values(decisionLedger?.decisions || {}).filter(d => !d.resolved).length}
+Total resolved: ${allResolved.length}
+
+Each scan row is a SEPARATE market. A city may appear with DIFFERENT thresholds — evaluate independently.
+Answer concisely and specifically. When giving probabilities use JSON: {"refinedProb": 0-100, "reasoning": "...", "confidence": 0-100}`;
 
       try {
         const minimaxRes = await axios.post('https://api.minimax.io/v1/chat/completions', {

@@ -29,22 +29,37 @@ async function getMinimaxRefinedProbability(edgeObj, gfsMembersC) {
   const marketProb = edgeObj.marketProb ?? edgeObj.forecastProb ?? 50;
   const forecastProb = edgeObj.forecastProb ?? 50;
 
-  const prompt = `You are a world-class meteorologist and Polymarket quant trader.
+  const ensembleFraction = edgeObj.ensembleFraction != null ? `${Math.round(edgeObj.ensembleFraction * 100)}%` : 'N/A';
+  const sourceAgreement = edgeObj.sourceAgreement != null ? `${edgeObj.sourceAgreement} of ${edgeObj.sourceCount || '?'} sources` : 'N/A';
+  const ensembleSpread = edgeObj.ensembleSpread != null ? `${edgeObj.ensembleSpread}°C σ` : 'N/A';
+  const direction = edgeObj.direction || 'unknown';
+  const hoursToEnd = edgeObj.hoursToEnd != null ? `${edgeObj.hoursToEnd}h` : 'N/A';
 
-GFS 31-member ensemble max temps (°F) for ${station} tomorrow:
+  const prompt = `You are a world-class meteorologist and Polymarket quant trader specializing in binary weather markets.
+
+=== MARKET ===
+"${market}"
+Direction: ${direction}
+Market price: ${marketProb}% YES
+Hours to resolution: ${hoursToEnd}
+
+=== ENSEMBLE SIGNALS ===
+GFS 31-member max temps (°F) for ${station}:
 ${membersF.join(', ')}
 
-Market: "${market}"
-Market price: ${marketProb}% YES
-Ensemble probability: ${forecastProb}% YES
+GFS ensemble fraction saying YES: ${ensembleFraction}
+Ensemble spread (σ): ${ensembleSpread}
+Blended forecast probability: ${forecastProb}% YES
+Source model agreement: ${sourceAgreement}
 
-Based on the ensemble spread, model agreement, and meteorological judgment:
-- Are the models clustered or spread?
-- Any outlier members that might be wrong?
-- Is the market mispriced relative to the ensemble?
+=== YOUR TASK ===
+1. Are GFS members clustered (low spread = high confidence) or scattered (high spread = uncertain)?
+2. Does the ensemble fraction support the trade direction strongly or weakly?
+3. Is the market price a clear mispricing given all signals?
+4. Any meteorological reasons the ensemble could be systematically wrong (urban heat bias, coastal effects, season)?
 
 Output ONLY valid JSON (no markdown, no explanation):
-{"refinedProb": <0-100>, "reasoning": "<one sentence>", "confidence": <0-100>}`;
+{"refinedProb": <0-100>, "reasoning": "<one crisp sentence explaining the key signal>", "confidence": <0-100>}`;
 
   try {
     const res = await axios.post(MINIMAX_API_URL, {
