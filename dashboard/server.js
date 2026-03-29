@@ -2555,7 +2555,8 @@ async function resolvePaperTrades() {
   
   addRationale(`Checking ${unresolved.length} paper trade(s) for resolution...`);
   let resolved = 0;
-  
+  let priceUpdates = 0;
+
   for (const trade of unresolved) {
     await new Promise(r => setTimeout(r, 200)); // rate limit: ~5 req/s to avoid Gamma API throttling
     try {
@@ -2563,15 +2564,22 @@ async function resolvePaperTrades() {
       const res = await axios.get(`https://gamma-api.polymarket.com/markets/${trade.marketId}`, { timeout: 8000 });
       const market = res.data;
 
-      // Always capture the current YES price for mark-to-market on open trades
+      // Always capture the current YES price for mark-to-market on open trades.
+      // outcomePrices can be strings ("0.27") or numbers — parse both.
       if (market) {
-        const currentYesPrice = Number(market.outcomePrices?.[0] ?? NaN);
+        const rawYes = market.outcomePrices?.[0];
+        const currentYesPrice = rawYes != null ? Number(rawYes) : NaN;
         const decisionId = Object.keys(decisions).find(k =>
           decisions[k].marketId === trade.marketId && !decisions[k].resolved
         );
-        if (decisionId && !isNaN(currentYesPrice)) {
-          decisions[decisionId].currentPrice = currentYesPrice;
-          decisions[decisionId].currentPriceAt = nowIso();
+        // Use trade.decisionId directly — it's stored on every ledger entry
+        const dId = trade.decisionId || Object.keys(decisions).find(k =>
+          decisions[k].marketId === trade.marketId && !decisions[k].resolved
+        );
+        if (dId && decisions[dId] && !isNaN(currentYesPrice)) {
+          decisions[dId].currentPrice = currentYesPrice;
+          decisions[dId].currentPriceAt = nowIso();
+          priceUpdates++;
         }
       }
 
@@ -2622,11 +2630,11 @@ async function resolvePaperTrades() {
         }
       }
 
-      // Update decision ledger
-      const decisionId = Object.keys(decisions).find(k =>
-        decisions[k].marketId === trade.marketId && decisions[k].status === 'PAPER_TRADE'
+      // Update decision ledger — use trade.decisionId directly so STATE_COMMITTED entries resolve too
+      const decisionId = trade.decisionId || Object.keys(decisions).find(k =>
+        decisions[k].marketId === trade.marketId && !decisions[k].resolved
       );
-      if (decisionId) {
+      if (decisionId && decisions[decisionId]) {
         decisions[decisionId].resolved = true;
         decisions[decisionId].outcome = isVoid ? 'VOID' : (outcome === 1 ? 'WIN' : 'LOSS');
         decisions[decisionId].pnl = Math.round(pnl * 100) / 100;
@@ -2658,9 +2666,11 @@ async function resolvePaperTrades() {
     }
   }
   
-  if (resolved > 0) {
+  // Save whenever anything changed — both resolutions AND currentPrice updates
+  if (resolved > 0 || priceUpdates > 0) {
     saveDecisionLedger();
-    addRationale(`📊 Resolved ${resolved} paper trade(s)`);
+    if (resolved > 0) addRationale(`📊 Resolved ${resolved} paper trade(s)`);
+    if (priceUpdates > 0) addRationale(`📈 Updated currentPrice for ${priceUpdates} open trade(s)`);
   }
   } finally { resolveInFlight = false; }
 }
