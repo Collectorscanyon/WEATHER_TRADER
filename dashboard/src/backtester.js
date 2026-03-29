@@ -175,16 +175,17 @@ function simulateEdgeForMarket(market, historicalData) {
 /**
  * Run full backtest.
  */
-async function runBacktest(opts = {}) {
+async function runBacktest(opts = {}, injectedLedger = null) {
   const daysBack = opts.daysBack || 90;
   const minEdge = opts.minEdge || 8;
-  
+
   // Load historical cache
   const historicalCache = loadJson(path.join(STATE_DIR, 'historical-cache.json'), {});
   const historicalAvailable = Object.keys(historicalCache).length;
-  
-  // Load decision ledger for paper trades
-  const ledger = loadJson(path.join(STATE_DIR, 'decision-ledger.json'), { decisions: {} });
+
+  // Use injected in-memory ledger if provided (avoids stale file reads after resolver updates).
+  // Fall back to disk when called standalone (tests, CLI).
+  const ledger = injectedLedger || loadJson(path.join(STATE_DIR, 'decision-ledger.json'), { decisions: {} });
   const paperTrades = Object.values(ledger.decisions || {}).filter(d =>
     d.status === 'PAPER_TRADE' ||
     // STATE_COMMITTED: auto-trade loop overwrote PAPER_TRADE status (pre-fix entries)
