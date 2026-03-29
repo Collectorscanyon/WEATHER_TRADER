@@ -392,18 +392,23 @@ function isDuplicateDecision(decisionId) {
 }
 
 // Ledger-based duplicate guard — restart-safe (survives cold boots).
-// Returns true if an open (unresolved) entry for the same marketId+side
-// was created within the last windowMs milliseconds.
+// Returns true if an open (unresolved) entry OR a recent resolved LOSS
+// for the same marketId+side exists within the relevant cooldown window.
 function hasRecentLedgerEntry(marketId, side, windowMs = 120 * 60 * 1000) {
   if (!marketId || !side) return false;
   const decisions = decisionLedger?.decisions || {};
   const cutoff = Date.now() - windowMs;
+  const LOSS_COOLDOWN_MS = 8 * 60 * 60 * 1000; // 8-hour cooldown after a loss
+  const lossCutoff = Date.now() - LOSS_COOLDOWN_MS;
   return Object.values(decisions).some(d => {
-    if (d.resolved) return false;
     if (String(d.marketId) !== String(marketId)) return false;
     if (String(d.side || d.direction || '') !== String(side)) return false;
     const ts = new Date(d.createdAt || d.timestamp || 0).getTime();
-    return ts >= cutoff;
+    // Block open (unresolved) entry within normal 120-min window
+    if (!d.resolved && ts >= cutoff) return true;
+    // Block re-entry for 8h after any loss on this exact market+direction
+    if (d.resolved && d.outcome === 'LOSS' && ts >= lossCutoff) return true;
+    return false;
   });
 }
 
@@ -1656,6 +1661,45 @@ function goodPrice(edge) {
     Math.max(Number(edge.volume || 0), Number(edge.liquidity || 0)) >= AUTO_RULES.minLiquidity;
 }
 
+// Returns true if the market is already near-certain and the trade has essentially zero upside.
+// A market at 0-4¢ for YES (or 96-100¢ for YES / i.e. 0-4¢ for NO) is effectively resolved.
+// Also enforces a higher edge hurdle for low-probability directional bets
+// where model forecasts have historically been unreliable.
+function isBadEntry(edge) {
+  const mktProb = Number(edge.marketProb || edge.marketProbPercent || 50);
+  const direction = String(edge.direction || '');
+  const edgePct = Number(edge.edge || 0);
+
+  // Extreme prices: near-zero upside whether we win or lose
+  if (direction.includes('YES') && mktProb < 5) return true;   // market already says near-certain NO
+  if (direction.includes('NO')  && mktProb > 95) return true;  // market already says near-certain YES
+
+  // Low-probability YES bets (5–20¢) are high-risk and chronically mispriced by the model.
+  // Require edge >= 45 AND forecastProb >= 60 to trade in this danger zone.
+  if (direction.includes('YES') && mktProb < 20) {
+    const forecastProb = Number(edge.forecastProb || edge.forecastProbPercent || 0);
+    if (edgePct < 45 || forecastProb < 60) return true;
+  }
+
+  return false;
+}
+
+// Returns the number of resolved LOSS outcomes for a given city+direction in the last windowMs.
+function recentCityDirectionLosses(city, direction, windowMs = 24 * 60 * 60 * 1000) {
+  if (!city) return 0;
+  const decisions = decisionLedger?.decisions || {};
+  const cutoff = Date.now() - windowMs;
+  const isYes = String(direction).toLowerCase().includes('yes');
+  return Object.values(decisions).filter(d => {
+    if (!d.resolved || d.outcome !== 'LOSS') return false;
+    if (String(d.city || '').toLowerCase() !== String(city).toLowerCase()) return false;
+    const dIsYes = String(d.side || d.direction || '').toLowerCase().includes('yes');
+    if (dIsYes !== isYes) return false;
+    const ts = new Date(d.resolvedAt || d.updatedAt || d.createdAt || 0).getTime();
+    return ts >= cutoff;
+  }).length;
+}
+
 function pickAmount(walletBalance) {
   const pctAmount = walletBalance * (AUTO_RULES.sizePct / 100);
   return Math.max(1, Math.min(AUTO_RULES.maxPerTrade, Number(pctAmount.toFixed(2))));
@@ -2799,14 +2843,25 @@ async function maybeAutoTrade() {
   try { await reconcileExposureWithBankr(); } catch (e) { addRationale(`Reconciliation error: ${e.message}`); }
 
   const adaptive = getAdaptiveRules();
-  const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e =>
-    Number(e.edge) >= adaptive.minEdge &&
-    Number(e.overallConfidence || e.confidence || 0) >= adaptive.minConfidence &&
-    goodPrice(e)
-  );
+  const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e => {
+    if (Number(e.edge) < adaptive.minEdge) return false;
+    if (Number(e.overallConfidence || e.confidence || 0) < adaptive.minConfidence) return false;
+    if (!goodPrice(e)) return false;
+    if (isBadEntry(e)) {
+      addRationale(`Auto skip bad entry: ${e.market || e.city} ${e.direction} mktProb=${e.marketProb}% edge=${e.edge}%`);
+      return false;
+    }
+    // Pause city+direction combos with 3+ losses in last 24h
+    const lossCount = recentCityDirectionLosses(e.city, e.direction);
+    if (lossCount >= 3) {
+      addRationale(`Auto skip loss streak: ${e.city} ${e.direction} — ${lossCount} losses in 24h, pausing`);
+      return false;
+    }
+    return true;
+  });
 
   if (!candidates.length) {
-    addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price gates (${adaptive.regime}).`);
+    addRationale(`Auto mode: no candidates passed ${adaptive.minEdge}/${adaptive.minConfidence} + good price + entry quality gates (${adaptive.regime}).`);
     return;
   }
 
