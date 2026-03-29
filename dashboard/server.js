@@ -156,6 +156,9 @@ let autoLoop = null;
 let exitLoop = null;
 let scanInFlight = false;
 let exitCheckInFlight = false;
+let resolveInFlight = false;
+let reconcileInFlight = false;
+let tickerInFlight = false;
 let lastScan = loadJson(LAST_SCAN_FILE, { timestamp: null, edges: [], allEdges: [], summary: {} });
 let edgeHistory = loadJson(EDGE_HISTORY_FILE, []);
 let rationaleLogs = [];
@@ -241,10 +244,15 @@ console.log(`Heuristic calibrator loaded: ${Object.keys(mlModel.trainedWeights?.
 console.log(`Training data: ${trainingData.records?.length || 0} records`);
 
 function atomicWriteJson(file, payload) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2));
-  fs.renameSync(tmp, file);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2));
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    console.error(`[atomicWriteJson] Failed to write ${path.basename(file)}: ${e.message}`);
+    // Don't rethrow — a write failure should not crash the server
+  }
 }
 
 function nowIso() {
@@ -336,12 +344,19 @@ function saveDecisionLedger() {
   decisionLedger.version = 1;
   decisionLedger.lastUpdated = nowIso();
 
-  // Keep ledger bounded (14 days)
-  const cutoff = Date.now() - (14 * 24 * 60 * 60 * 1000);
+  // Keep ledger bounded: resolved/abandoned entries pruned after 14 days,
+  // but unresolved paper trades are kept up to 60 days so markets have time to close.
+  const cutoff14 = Date.now() - (14 * 24 * 60 * 60 * 1000);
+  const cutoff60 = Date.now() - (60 * 24 * 60 * 60 * 1000);
   const decisions = decisionLedger.decisions || {};
   for (const [id, d] of Object.entries(decisions)) {
     const ts = new Date(d.updatedAt || d.createdAt || 0).getTime();
-    if (!Number.isFinite(ts) || ts < cutoff) delete decisions[id];
+    if (!Number.isFinite(ts) || ts < cutoff60) {
+      delete decisions[id]; // always prune entries older than 60 days
+    } else if (ts < cutoff14 && d.resolved) {
+      delete decisions[id]; // prune resolved entries after 14 days
+    }
+    // unresolved entries within 60 days are kept
   }
 
   decisionLedger.decisions = decisions;
@@ -2422,6 +2437,9 @@ async function syncBankrOpenPositions(progressCb = () => {}, opts = {}) {
 }
 
 async function reconcileExposureWithBankr() {
+  if (reconcileInFlight) { addRationale('Reconcile skipped: previous run still in progress'); return; }
+  reconcileInFlight = true;
+  try {
   // Auto-expire stale positions (endDate passed over 6 hours ago)
   const allPositions = loadPositions();
   const now = new Date();
@@ -2512,15 +2530,25 @@ async function reconcileExposureWithBankr() {
   } else {
     appendEvent('RECON_OK', { openLocal: localOpen.length, openBankr: bankrOpen.length, source: synced.source || 'bankr' });
   }
+  } finally { reconcileInFlight = false; }
 }
 
 // P2.5: Resolve paper trades by checking market outcomes
 async function resolvePaperTrades() {
+  if (resolveInFlight) { addRationale('Paper resolve skipped: previous run still in progress'); return; }
+  resolveInFlight = true;
+  try {
   if (!decisionLedger?.decisions) return;
   
   const decisions = decisionLedger.decisions || {};
-  const unresolved = Object.values(decisions).filter(d => 
-    d.status === 'PAPER_TRADE' && !d.resolved && d.marketId
+  const unresolved = Object.values(decisions).filter(d =>
+    !d.resolved && d.marketId && (
+      d.status === 'PAPER_TRADE' ||
+      // STATE_COMMITTED: paper trades whose status was overwritten by the old auto-trade bug
+      (d.status === 'STATE_COMMITTED' && d.entryPrice != null && d.decisionType !== 'exit') ||
+      // DECISION_GENERATED: trades logged before executeViaBankr completed
+      (d.status === 'DECISION_GENERATED' && d.amount != null && d.decisionType !== 'exit')
+    )
   );
   
   if (unresolved.length === 0) return;
@@ -2529,11 +2557,24 @@ async function resolvePaperTrades() {
   let resolved = 0;
   
   for (const trade of unresolved) {
+    await new Promise(r => setTimeout(r, 200)); // rate limit: ~5 req/s to avoid Gamma API throttling
     try {
       // Check if market has resolved via Gamma API
       const res = await axios.get(`https://gamma-api.polymarket.com/markets/${trade.marketId}`, { timeout: 8000 });
       const market = res.data;
-      
+
+      // Always capture the current YES price for mark-to-market on open trades
+      if (market) {
+        const currentYesPrice = Number(market.outcomePrices?.[0] ?? NaN);
+        const decisionId = Object.keys(decisions).find(k =>
+          decisions[k].marketId === trade.marketId && !decisions[k].resolved
+        );
+        if (decisionId && !isNaN(currentYesPrice)) {
+          decisions[decisionId].currentPrice = currentYesPrice;
+          decisions[decisionId].currentPriceAt = nowIso();
+        }
+      }
+
       if (!market || market.closed === false) continue; // not resolved yet
       
       // Market is closed — determine outcome
@@ -2621,6 +2662,7 @@ async function resolvePaperTrades() {
     saveDecisionLedger();
     addRationale(`📊 Resolved ${resolved} paper trade(s)`);
   }
+  } finally { resolveInFlight = false; }
 }
 
 // P1 FIX: Clear stuck positions function
@@ -2690,7 +2732,7 @@ async function clearStuckPositions() {
 
 async function maybeAutoTrade() {
   if (!autoTradingEnabled) return;
-
+  try {
   const runId = makeRunId('auto');
   addRationale(`[Run ${runId}] Auto-trade cycle started.`);
 
@@ -2821,6 +2863,9 @@ async function maybeAutoTrade() {
   }
 
   addRationale(`[Run ${runId}] Auto-trade cycle finished.`);
+  } catch (err) {
+    addRationale(`[Auto] Unexpected error in maybeAutoTrade: ${err.message}`);
+  }
 }
 
 async function reconcilePendingJobsOnStartup() {
@@ -2930,6 +2975,9 @@ async function reconcileDecisionLedgerOnStartup() {
 }
 
 async function refreshTicker() {
+  if (tickerInFlight) return;
+  tickerInFlight = true;
+  try {
   const cities = ['new york city', 'seattle', 'dallas', 'miami', 'chicago', 'atlanta', 'london', 'seoul'];
   const chunks = await Promise.all(cities.map(async city => {
     const coords = {
@@ -2953,6 +3001,7 @@ async function refreshTicker() {
 
   cityTicker = chunks.filter(Boolean);
   broadcast('ticker', cityTicker);
+  } finally { tickerInFlight = false; }
 }
 
 const ACTIVE_POSITION_STATUSES = new Set(['open', 'exit_requested', 'exit_submitted', 'close_pending_verification', 'close_unverified']);

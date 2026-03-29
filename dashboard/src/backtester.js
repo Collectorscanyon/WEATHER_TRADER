@@ -296,7 +296,20 @@ async function runBacktest(opts = {}) {
       marketTitle: t.marketTitle || null,
       status: t.status || null,
       resolved: t.resolved || false,
-      decisionId: t.decisionId || null
+      decisionId: t.decisionId || null,
+      // Mark-to-market: current YES price from last Gamma API check
+      currentPrice: t.currentPrice ?? null,
+      currentPriceAt: t.currentPriceAt ?? null,
+      markToMarket: (() => {
+        if (t.resolved || t.currentPrice == null) return null;
+        const entry = t.entryPrice ?? (t.marketProb != null ? t.marketProb / 100 : null);
+        if (entry == null) return null;
+        const side = String(t.side || t.direction || '');
+        const priceDelta = side.includes('YES')
+          ? t.currentPrice - entry
+          : (1 - t.currentPrice) - (1 - entry);
+        return Math.round(priceDelta * Number(t.amount || 5) * 100) / 100;
+      })()
     })).sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)),
     generatedAt: new Date().toISOString()
   };

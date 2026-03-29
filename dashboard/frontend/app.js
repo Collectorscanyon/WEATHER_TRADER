@@ -1323,13 +1323,14 @@ function updateBacktest(data) {
   const trades = paperTrades.concat(historicalTrades);
   const tbody = document.getElementById('bt-trades-body');
   if (trades.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="12" class="text-slate-500 text-center py-4">No trades yet — waiting for paper trades or resolved markets</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="14" class="text-slate-500 text-center py-4">No trades yet — waiting for paper trades or resolved markets</td></tr>';
     return;
   }
   tbody.innerHTML = trades.slice(0, 100).map(t => {
     const isPaper = !!t.decisionId;
     const outcomeClass = t.outcome === 'WIN' || t.resolvedOutcome === 'YES' ? 'text-emerald-400'
-      : t.outcome === 'LOSS' || t.resolvedOutcome === 'NO' ? 'text-red-400' : 'text-yellow-400';
+      : t.outcome === 'LOSS' || t.resolvedOutcome === 'NO' ? 'text-red-400'
+      : t.outcome === 'VOID' ? 'text-slate-500' : 'text-yellow-400';
     const outcomeText = t.outcome || (t.resolvedOutcome ? (t.resolvedOutcome === 'YES' ? 'WIN' : 'LOSS') : '⏳');
     const pnlVal = t.pnl != null ? '$' + t.pnl.toFixed(2) : '--';
     const timeStr = t.timestamp
@@ -1342,6 +1343,10 @@ function updateBacktest(data) {
     const entryDisplay = t.entryPrice != null
       ? (t.entryPrice * 100).toFixed(1) + '¢'
       : (t.marketProb != null ? t.marketProb.toFixed(1) + '¢' : '--');
+    const nowDisplay = t.currentPrice != null ? (t.currentPrice * 100).toFixed(1) + '¢' : '--';
+    const mtm = t.markToMarket;
+    const mtmDisplay = mtm != null ? (mtm >= 0 ? '+$' : '-$') + Math.abs(mtm).toFixed(2) : '--';
+    const mtmClass = mtm == null ? 'text-slate-500' : mtm >= 0 ? 'text-emerald-400' : 'text-red-400';
     const statusText = t.resolved ? '' : (t.status || '').replace(/_/g, ' ').toLowerCase();
     return `<tr class="border-b border-slate-800 hover:bg-slate-800/50 text-xs">
       <td class="py-1 text-slate-500 whitespace-nowrap pr-2">${timeStr}</td>
@@ -1353,6 +1358,8 @@ function updateBacktest(data) {
       <td class="font-mono">${t.marketProb ?? '--'}%</td>
       <td class="font-mono">${entryDisplay}</td>
       <td class="font-mono">${t.confidence != null ? Math.round(t.confidence) + '%' : '--'}</td>
+      <td class="font-mono text-slate-300">${nowDisplay}</td>
+      <td class="font-mono ${mtmClass}">${mtmDisplay}</td>
       <td class="${outcomeClass} font-semibold">${outcomeText}</td>
       <td class="font-mono ${(t.pnl || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}">${pnlVal}</td>
       <td class="text-slate-500">${statusText}</td>
