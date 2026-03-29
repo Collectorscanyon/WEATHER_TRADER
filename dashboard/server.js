@@ -2577,13 +2577,21 @@ async function resolvePaperTrades() {
       const market = res.data;
 
       // Always capture the current YES price for mark-to-market on open trades.
-      // outcomePrices can be strings ("0.27") or numbers — parse both.
+      // outcomePrices is only populated post-resolution ([1,0] or [0,1]).
+      // Open markets expose bestBid / bestAsk instead.
       if (market) {
-        const rawYes = market.outcomePrices?.[0];
-        const currentYesPrice = rawYes != null ? Number(rawYes) : NaN;
-        const decisionId = Object.keys(decisions).find(k =>
-          decisions[k].marketId === trade.marketId && !decisions[k].resolved
-        );
+        let currentYesPrice = NaN;
+        let currentPriceSource = null;
+        if (market.outcomePrices?.[0] != null) {
+          currentYesPrice = Number(market.outcomePrices[0]);
+          currentPriceSource = 'outcomePrices';
+        } else if (market.bestBid != null && market.bestAsk != null) {
+          currentYesPrice = (Number(market.bestBid) + Number(market.bestAsk)) / 2;
+          currentPriceSource = 'midpoint';
+        } else if (market.bestBid != null) {
+          currentYesPrice = Number(market.bestBid);
+          currentPriceSource = 'bestBid';
+        }
         // Use trade.decisionId directly — it's stored on every ledger entry
         const dId = trade.decisionId || Object.keys(decisions).find(k =>
           decisions[k].marketId === trade.marketId && !decisions[k].resolved
@@ -2591,6 +2599,7 @@ async function resolvePaperTrades() {
         if (dId && decisions[dId] && !isNaN(currentYesPrice)) {
           decisions[dId].currentPrice = currentYesPrice;
           decisions[dId].currentPriceAt = nowIso();
+          decisions[dId].currentPriceSource = currentPriceSource;
           priceUpdates++;
         }
       }
