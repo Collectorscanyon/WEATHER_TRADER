@@ -1369,10 +1369,42 @@ initEdgeDistChart();
 initPnlChart();
 initBrierChart();
 
+// ── Live Confidence Banner ──
+function updateLiveConfidence(data) {
+  const banner = document.getElementById('live-confidence-banner');
+  const dot = document.getElementById('live-confidence-dot');
+  const text = document.getElementById('live-confidence-text');
+  if (!banner || !data) return;
+
+  banner.classList.remove('hidden');
+  const bandColors = { green: 'border-emerald-600 bg-emerald-950/40', orange: 'border-orange-600 bg-orange-950/40', yellow: 'border-yellow-600 bg-yellow-950/40' };
+  const dots = { green: '🟢', orange: '🟠', yellow: '🟡' };
+  const band = data.band || 'yellow';
+  banner.className = `mb-4 rounded-lg border px-4 py-3 text-sm ${bandColors[band] || bandColors.yellow}`;
+  dot.textContent = dots[band] || '🟡';
+  text.textContent = data.recommendation || 'Gathering data...';
+
+  const r = el => document.getElementById(el);
+  if (r('lc-resolved')) r('lc-resolved').textContent = data.resolvedTrades ?? '--';
+  if (r('lc-winrate')) r('lc-winrate').textContent = data.winRate != null ? data.winRate + '%' : '--';
+  if (r('lc-brier')) r('lc-brier').textContent = data.brierScore != null ? data.brierScore.toFixed(3) : '--';
+  if (r('lc-avgpnl')) {
+    const el = r('lc-avgpnl');
+    el.textContent = data.avgPnl != null ? '$' + data.avgPnl.toFixed(2) : '--';
+    el.className = data.avgPnl == null ? 'text-white' : (data.avgPnl >= 0 ? 'text-emerald-400' : 'text-red-400');
+  }
+}
+
+function fetchPaperPerformance() {
+  fetch('/api/paper-performance').then(r => r.json()).then(updateLiveConfidence).catch(() => {});
+}
+
 // ── Init Data ──
 fetchBacktest();
+fetchPaperPerformance();
 setInterval(fetchBacktest, 60000);
-document.getElementById('refresh-backtest')?.addEventListener('click', fetchBacktest);
+setInterval(fetchPaperPerformance, 120000);
+document.getElementById('refresh-backtest')?.addEventListener('click', () => { fetchBacktest(); fetchPaperPerformance(); });
 
 // Update risk sidebar from governance polling
 const origGovUpdate = window.updateGovernanceStatus;

@@ -370,8 +370,25 @@ function isDuplicateDecision(decisionId) {
     'ORDER_NOT_SENT',
     'ORDER_SUBMITTED',
     'ORDER_CONFIRMED',
+    'ORDER_UNVERIFIED',
     'STATE_COMMITTED'
   ].includes(status);
+}
+
+// Ledger-based duplicate guard — restart-safe (survives cold boots).
+// Returns true if an open (unresolved) entry for the same marketId+side
+// was created within the last windowMs milliseconds.
+function hasRecentLedgerEntry(marketId, side, windowMs = 120 * 60 * 1000) {
+  if (!marketId || !side) return false;
+  const decisions = decisionLedger?.decisions || {};
+  const cutoff = Date.now() - windowMs;
+  return Object.values(decisions).some(d => {
+    if (d.resolved) return false;
+    if (String(d.marketId) !== String(marketId)) return false;
+    if (String(d.side || d.direction || '') !== String(side)) return false;
+    const ts = new Date(d.createdAt || d.timestamp || 0).getTime();
+    return ts >= cutoff;
+  });
 }
 
 function checkpointDecision(ctx = {}, status = '', extra = {}) {
@@ -1303,6 +1320,70 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Paper performance / go-live confidence endpoint
+  if (pathname === '/api/paper-performance') {
+    try {
+      const decisions = decisionLedger?.decisions || {};
+      const all = Object.values(decisions).filter(d =>
+        d.status === 'PAPER_TRADE' ||
+        (d.status === 'STATE_COMMITTED' && d.entryPrice != null && d.decisionType !== 'exit') ||
+        (d.status === 'DECISION_GENERATED' && d.amount != null && d.decisionType !== 'exit')
+      );
+      const totalTrades = all.length;
+      const resolved = all.filter(d => d.resolved && d.outcome && d.outcome !== 'VOID');
+      const voids = all.filter(d => d.resolved && d.outcome === 'VOID').length;
+      const wins = resolved.filter(d => d.outcome === 'WIN').length;
+      const losses = resolved.filter(d => d.outcome === 'LOSS').length;
+      const winRate = resolved.length > 0 ? Math.round((wins / resolved.length) * 1000) / 10 : null;
+      const avgPnl = resolved.length > 0
+        ? Math.round(resolved.reduce((s, d) => s + (d.pnl || 0), 0) / resolved.length * 100) / 100
+        : null;
+      // Brier score from resolved trades with forecastAccuracy recorded
+      const withAccuracy = resolved.filter(d => d.forecastAccuracy != null);
+      const brierScore = withAccuracy.length > 0
+        ? Math.round(withAccuracy.reduce((s, d) => s + d.forecastAccuracy * d.forecastAccuracy, 0) / withAccuracy.length * 1000) / 1000
+        : null;
+      // Edge accuracy: avg |forecastProb/100 - actual outcome|
+      const withForecast = resolved.filter(d => d.forecastProb != null);
+      const avgEdgeAccuracy = withForecast.length > 0
+        ? Math.round(withForecast.reduce((s, d) => s + Math.abs((d.forecastProb / 100) - (d.outcome === 'WIN' ? 1 : 0)), 0) / withForecast.length * 1000) / 1000
+        : null;
+
+      // Go-live recommendation bands
+      let recommendation, band;
+      if (resolved.length < 20) {
+        band = 'yellow';
+        recommendation = `Need ${20 - resolved.length} more resolved trades before assessing live readiness.`;
+      } else if (resolved.length < 50 && (winRate == null || winRate < 55)) {
+        band = 'orange';
+        recommendation = `${resolved.length} resolved trades, win rate ${winRate ?? '--'}% — target 55%+ before going live.`;
+      } else if (winRate != null && winRate >= 60 && (brierScore == null || brierScore < 0.2)) {
+        band = 'green';
+        recommendation = `✅ ${resolved.length} resolved trades, win rate ${winRate}% — performance supports switching to live.`;
+      } else {
+        band = 'orange';
+        recommendation = `${resolved.length} resolved trades, win rate ${winRate ?? '--'}% — target 60%+ win rate and Brier < 0.2 before going live.`;
+      }
+
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        totalTrades,
+        resolvedTrades: resolved.length,
+        voidedTrades: voids,
+        pendingTrades: totalTrades - resolved.length - voids,
+        wins,
+        losses,
+        winRate,
+        avgPnl,
+        brierScore,
+        avgEdgeAccuracy,
+        band,
+        recommendation
+      }));
+    } catch (e) {
+      return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
+    }
+  }
+
   // Brier scores endpoint
   if (pathname === '/api/brier') {
     try {
@@ -1735,7 +1816,15 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
     const baseUrl = baseUrlRaw.replace(/\/+$/, '').replace(/\/v1$/, '');
 
     const side = String(edge.direction || '').includes('YES') ? 'YES' : 'NO';
-    const prompt = `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${edge.id}).`;
+    // Best-effort price limit: include max price in the prompt to reduce slippage.
+    // Not a hard guarantee since Bankr uses natural-language execution — true fill
+    // verification is handled by the ORDER_UNVERIFIED delayed check.
+    const marketProbPct = Number(edge.marketProb || edge.marketProbPercent || 0);
+    const maxPriceCents = marketProbPct > 0
+      ? Math.min(99, Math.round(marketProbPct * 1.05))  // 5% slippage tolerance
+      : null;
+    const priceClause = maxPriceCents != null ? ` Do not fill above ${maxPriceCents}¢ per share.` : '';
+    const prompt = `Place a ${side} bet of $${amount} on Polymarket market "${edge.market}" (Market ID: ${edge.id}).${priceClause}`;
 
     progressCb({ phase: 'submit', message: 'Submitting job to Bankr...' });
     const submit = await axios.post(`${baseUrl}/agent/prompt`, { prompt }, {
@@ -1797,13 +1886,43 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
           appendEvent('TRADE_FAILED', { jobId, status: 'completed_with_failure_message', error: verdict.reason });
           return { success: false, jobId, error: verdict.reason, response: poll.data?.response || '' };
         }
+        if (verdict.unverified) {
+          // Bankr completed but didn't emit explicit fill markers — mark as unverified and
+          // schedule a delayed Polymarket position check to confirm the fill.
+          checkpointDecision(decisionCtx, 'ORDER_UNVERIFIED', {
+            jobId,
+            confirmedAt: nowIso(),
+            unverified: true,
+            rawResponse: (poll.data?.response || '').slice(0, 200)
+          });
+          appendEvent('TRADE_UNVERIFIED', { jobId, status });
+          addRationale(`⚠️ Order unverified for ${decisionCtx.marketId} — scheduling fill check in 5 min`);
+          // Delayed fill verification: check Polymarket positions API after 5 minutes
+          setTimeout(async () => {
+            try {
+              const posResult = await getBankrDirectPositions();
+              const ids = (posResult?.ids || []).map(String);
+              const matched = ids.includes(String(decisionCtx.marketId));
+              if (matched) {
+                checkpointDecision(decisionCtx, 'ORDER_CONFIRMED', { jobId, confirmedAt: nowIso(), verifiedAt: nowIso(), verifySource: 'delayed_position_check' });
+                addRationale(`✅ Delayed fill verified for ${decisionCtx.marketId} — position found on Polymarket`);
+              } else {
+                checkpointDecision(decisionCtx, 'ORDER_FAILED', { jobId, reason: 'Delayed fill check: position not found on Polymarket 5 min after Bankr completion' });
+                addRationale(`❌ Delayed fill check FAILED for ${decisionCtx.marketId} — no matching position found`);
+              }
+            } catch (verifyErr) {
+              addRationale(`Delayed fill check error for ${decisionCtx.marketId}: ${verifyErr.message}`);
+            }
+          }, 5 * 60 * 1000);
+          return { success: true, jobId, response: poll.data.response, unverified: true };
+        }
         checkpointDecision(decisionCtx, 'ORDER_CONFIRMED', {
           jobId,
           confirmedAt: nowIso(),
-          unverified: !!verdict.unverified
+          unverified: false
         });
-        appendEvent('TRADE_FILLED', { jobId, status, unverified: !!verdict.unverified });
-        return { success: true, jobId, response: poll.data.response, unverified: !!verdict.unverified };
+        appendEvent('TRADE_FILLED', { jobId, status, unverified: false });
+        return { success: true, jobId, response: poll.data.response, unverified: false };
       }
       if (status === 'failed' || status === 'cancelled') {
         const st = loadAutoState();
@@ -2422,51 +2541,77 @@ async function resolvePaperTrades() {
       const yesPrice = Number(market.outcomePrices?.[0] ?? market.bestYesAsk ?? NaN);
       const noPrice = Number(market.outcomePrices?.[1] ?? market.bestNoAsk ?? NaN);
       
-      let outcome = null; // 1 = YES won, 0 = NO won
+      let outcome = null; // 1 = YES won, 0 = NO won, 'VOID' = cancelled/N/A
       if (yesPrice >= 0.95) outcome = 1;
       else if (noPrice >= 0.95) outcome = 0;
       else if (yesPrice <= 0.05) outcome = 0;
       else if (noPrice <= 0.05) outcome = 1;
-      
-      if (outcome === null) continue; // can't determine outcome
-      
-      // Calculate P&L
-      const entryPrice = trade.entryPrice || trade.marketProb ? Number(trade.marketProb) / 100 : 0.5;
-      const side = trade.side || trade.direction || '';
-      let pnl = 0;
-      
-      if (side.includes('YES')) {
-        // Bought YES at entryPrice, outcome is YES(1) or NO(0)
-        pnl = outcome === 1 ? (1 - entryPrice) * Number(trade.amount || 5) : -entryPrice * Number(trade.amount || 5);
-      } else {
-        // Bought NO at (1-entryPrice), outcome is YES(1) or NO(0)
-        const noEntryPrice = 1 - entryPrice;
-        pnl = outcome === 0 ? (1 - noEntryPrice) * Number(trade.amount || 5) : -noEntryPrice * Number(trade.amount || 5);
+
+      // Detect voided/cancelled markets: closed but prices neither resolved to 0 or 1.
+      // Also catches explicit cancellation markers from Polymarket API.
+      if (outcome === null) {
+        const isVoided = market.active === false ||
+          String(market.resolution || '').toLowerCase().includes('cancel') ||
+          String(market.resolution || '').toLowerCase().includes('void') ||
+          String(market.resolution || '').toLowerCase() === 'n/a';
+        if (isVoided) {
+          outcome = 'VOID';
+        } else {
+          continue; // closed but can't determine outcome yet — retry next cycle
+        }
       }
       
+      // Calculate P&L — use null-coalescing to avoid the falsy-0 precedence trap
+      const rawEntry = trade.entryPrice ?? (trade.marketProb != null ? Number(trade.marketProb) / 100 : null);
+      const side = trade.side || trade.direction || '';
+      let pnl = 0;
+      const isVoid = outcome === 'VOID';
+
+      if (!isVoid) {
+        if (rawEntry == null) {
+          addRationale(`⚠️ P&L skipped for ${trade.marketId}: entryPrice and marketProb both null`);
+        } else {
+          const entryPrice = rawEntry;
+          if (side.includes('YES')) {
+            pnl = outcome === 1 ? (1 - entryPrice) * Number(trade.amount || 5) : -entryPrice * Number(trade.amount || 5);
+          } else {
+            const noEntryPrice = 1 - entryPrice;
+            pnl = outcome === 0 ? (1 - noEntryPrice) * Number(trade.amount || 5) : -noEntryPrice * Number(trade.amount || 5);
+          }
+        }
+      }
+
       // Update decision ledger
-      const decisionId = Object.keys(decisions).find(k => 
+      const decisionId = Object.keys(decisions).find(k =>
         decisions[k].marketId === trade.marketId && decisions[k].status === 'PAPER_TRADE'
       );
       if (decisionId) {
         decisions[decisionId].resolved = true;
-        decisions[decisionId].outcome = outcome === 1 ? 'WIN' : 'LOSS';
+        decisions[decisionId].outcome = isVoid ? 'VOID' : (outcome === 1 ? 'WIN' : 'LOSS');
         decisions[decisionId].pnl = Math.round(pnl * 100) / 100;
         decisions[decisionId].resolvedAt = nowIso();
-        decisions[decisionId].outcomeDetail = outcome === 1 ? 'YES' : 'NO';
+        decisions[decisionId].outcomeDetail = isVoid ? 'VOID' : (outcome === 1 ? 'YES' : 'NO');
       }
-      
-      // Record in Brier tracker
-      if (brierTracker && trade.forecastProb != null) {
+
+      // Record forecastAccuracy (|forecast - actual|) for performance tracking and Brier score
+      if (!isVoid && trade.forecastProb != null && decisionId) {
+        const forecastProb01 = Number(trade.forecastProb) / 100;
+        const actual = outcome === 1 ? 1 : 0;
+        decisions[decisionId].forecastAccuracy = Math.abs(forecastProb01 - actual);
+      }
+
+      // Record in Brier tracker — void trades are excluded
+      if (!isVoid && brierTracker && trade.forecastProb != null) {
         const forecastProb01 = Number(trade.forecastProb) / 100;
         brierTracker.recordOutcome(trade.city || 'unknown', forecastProb01, outcome, {
           marketId: trade.marketId,
           direction: side
         });
       }
-      
+
       resolved++;
-      addRationale(`📊 Paper trade resolved: ${trade.city || trade.marketId} ${side} → ${outcome === 1 ? 'WIN' : 'LOSS'} (P&L: $${pnl.toFixed(2)})`);
+      const outcomeLabel = isVoid ? 'VOID (pnl: $0)' : `${outcome === 1 ? 'WIN' : 'LOSS'} (P&L: $${pnl.toFixed(2)})`;
+      addRationale(`📊 Paper trade resolved: ${trade.city || trade.marketId} ${side} → ${outcomeLabel}`);
     } catch (e) {
       // Market not found or API error — skip
     }
@@ -2611,6 +2756,13 @@ async function maybeAutoTrade() {
 
     if (isDuplicateDecision(decisionId)) {
       addRationale(`Auto skip duplicate decision: ${edge.market} (${decisionId})`);
+      continue;
+    }
+
+    // Ledger-based guard: skip if an unresolved entry for same market+side exists within 2 hours.
+    // This survives server restarts, unlike in-memory cooldowns.
+    if (hasRecentLedgerEntry(edge.id, edge.direction)) {
+      addRationale(`Auto skip: recent open position in ledger for ${edge.market} ${edge.direction} (120-min window)`);
       continue;
     }
 
@@ -3088,6 +3240,13 @@ wss.on('connection', ws => {
       }
       if (!Number.isFinite(amount) || amount < 1) {
         ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: 'amount must be >= $1' } }));
+        return;
+      }
+
+      // Enforce concurrent position limit on manual trades (same guard as auto-trading)
+      const manualOpen = currentOpenPositions();
+      if (manualOpen >= AUTO_RULES.maxConcurrent) {
+        ws.send(JSON.stringify({ type: 'trade_result', data: { success: false, error: `Max concurrent positions reached (${manualOpen}/${AUTO_RULES.maxConcurrent}). Close a position before opening a new one.` } }));
         return;
       }
 
