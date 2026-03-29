@@ -141,7 +141,7 @@ const BANKR_POSITIONS_CACHE_MS = Number(process.env.BANKR_POSITIONS_CACHE_MS || 
 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
-  minEdge: 25,
+  minEdge: 30, // Raised from 25: higher bar for directional weather bets
   minConfidence: 80,
   maxSpreadPct: 20,
   maxSlippagePct: 5,
@@ -1674,9 +1674,9 @@ function isBadEntry(edge) {
   if (direction.includes('YES') && mktProb < 5) return true;   // market already says near-certain NO
   if (direction.includes('NO')  && mktProb > 95) return true;  // market already says near-certain YES
 
-  // Low-probability YES bets (5–20¢) are high-risk and chronically mispriced by the model.
+  // Low-probability YES bets (5–25¢) are high-risk and chronically mispriced by the model.
   // Require edge >= 45 AND forecastProb >= 60 to trade in this danger zone.
-  if (direction.includes('YES') && mktProb < 20) {
+  if (direction.includes('YES') && mktProb < 25) {
     const forecastProb = Number(edge.forecastProb || edge.forecastProbPercent || 0);
     if (edgePct < 45 || forecastProb < 60) return true;
   }
@@ -2847,6 +2847,33 @@ async function maybeAutoTrade() {
     if (Number(e.edge) < adaptive.minEdge) return false;
     if (Number(e.overallConfidence || e.confidence || 0) < adaptive.minConfidence) return false;
     if (!goodPrice(e)) return false;
+
+    // Gate: skip markets < 18h from resolution — efficiently priced, edge is noise
+    const hoursLeft = Number(e.hoursToEnd || 0);
+    if (hoursLeft > 0 && hoursLeft < 18) {
+      addRationale(`Auto skip near-expiry: ${e.market || e.city} — ${hoursLeft.toFixed(1)}h to resolution (min 18h)`);
+      return false;
+    }
+
+    // Gate: GFS ensemble fraction must support the trade direction
+    // BUY YES requires ≥55% of GFS members say YES; BUY NO requires ≤45%
+    const ef = e.ensembleFraction;
+    if (ef != null) {
+      const dir = String(e.direction || '');
+      const fractionOk = dir.includes('YES') ? ef >= 0.55 : ef <= 0.45;
+      if (!fractionOk) {
+        addRationale(`Auto skip: GFS ensemble fraction ${(ef * 100).toFixed(0)}% doesn't support ${dir} — ${e.market || e.city}`);
+        return false;
+      }
+    }
+
+    // Gate: require at least 2 independent sources to agree with trade direction
+    const agreement = Number(e.sourceAgreement || 0);
+    if (agreement < 2) {
+      addRationale(`Auto skip: only ${agreement} source(s) agree with ${e.direction} on ${e.market || e.city} — need ≥2`);
+      return false;
+    }
+
     if (isBadEntry(e)) {
       addRationale(`Auto skip bad entry: ${e.market || e.city} ${e.direction} mktProb=${e.marketProb}% edge=${e.edge}%`);
       return false;
