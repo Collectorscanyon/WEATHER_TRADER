@@ -2592,6 +2592,11 @@ async function resolvePaperTrades() {
         { timeout: 8000 }
       );
       const market = res.data;
+      // Gamma API sometimes returns outcomePrices as a JSON string instead of a parsed array.
+      // Normalize it here so all downstream code can safely use array indexing.
+      if (market && typeof market.outcomePrices === 'string') {
+        try { market.outcomePrices = JSON.parse(market.outcomePrices); } catch { market.outcomePrices = null; }
+      }
 
       // Diagnostic: log raw API shape for first 3 trades each run
       if (diagCount < 3) {
