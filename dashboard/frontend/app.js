@@ -496,7 +496,10 @@ function renderOpportunities(rows){
       <div><span class="text-slate-400">Current Odds:</span> ${m.marketProbPercent??m.marketProb??'-'}%</div>
       <div><span class="text-slate-400">Spread:</span> ${m.spreadPercent??'-'}%</div>
       <div><span class="text-slate-400">Liquidity:</span> ${m.liquidity??m.volume??'-'}</div>
+      ${m.ensembleFraction!=null?`<div><span class="text-slate-400">GFS fraction:</span> <span class="${Number(m.ensembleFraction)>=0.65?'text-emerald-400':Number(m.ensembleFraction)>=0.55?'text-yellow-400':'text-rose-400'}">${Math.round(Number(m.ensembleFraction)*100)}%</span></div>`:''}
+      ${m.sourceAgreement!=null?`<div><span class="text-slate-400">Src agree:</span> <span class="${Number(m.sourceAgreement)>=3?'text-emerald-400':Number(m.sourceAgreement)>=2?'text-yellow-400':'text-rose-400'}">${m.sourceAgreement}/${m.sourceCount||'?'}</span></div>`:''}
     </div>
+    ${m.minimaxReasoning?`<div class="text-[11px] text-purple-300 bg-purple-900/30 rounded px-2 py-1 mt-1">🤖 ${m.minimaxReasoning}</div>`:''}
   </article>`).join('') + '</div>';
   }
   
