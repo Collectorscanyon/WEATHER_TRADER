@@ -30,6 +30,14 @@ try {
   // ML module not available, will use raw ensemble
 }
 
+// Load GFS ensemble forecaster for probability fractions
+let ensembleForecaster = null;
+try {
+  ensembleForecaster = require('./dashboard/src/ensemble-forecaster');
+} catch (e) {
+  try { ensembleForecaster = require('./src/ensemble-forecaster'); } catch {}
+}
+
 const CITY_COORDS = {
   'atlanta': [33.7490, -84.3880, 'US'],
   'london': [51.5074, -0.1278, 'UK'],
@@ -68,6 +76,20 @@ const MARKET_TEMPLATES = [
   { city: 'new york city', threshold: 50, type: 'above_f', tempC: 10 },
   { city: 'chicago', threshold: '48-49', type: 'range', tempC: [8.9, 9.4] }
 ];
+
+// Retry wrapper with exponential backoff + jitter for transient API failures
+async function fetchWithRetry(fn, maxRetries = 2) {
+  let lastError;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try { return await fn(); } catch (e) {
+      lastError = e;
+      if (attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, Math.pow(2, attempt) * 1000 + Math.random() * 500));
+      }
+    }
+  }
+  throw lastError;
+}
 
 // Calculate hours until market end
 function getHoursToResolution(endDate, now = new Date()) {
@@ -336,7 +358,7 @@ function isUSCity(city) {
 
 async function fetchOpenMeteo(lat, lon, date) {
   try {
-    const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+    const res = await fetchWithRetry(() => axios.get('https://api.open-meteo.com/v1/forecast', {
       params: {
         latitude: lat,
         longitude: lon,
@@ -345,14 +367,14 @@ async function fetchOpenMeteo(lat, lon, date) {
         timezone: 'auto'
       },
       timeout: 10000
-    });
-    
+    }));
+
     const dateIndex = res.data.daily.time.findIndex(t => t === date);
     if (dateIndex === -1) return null;
-    
+
     const maxC = res.data.daily.temperature_2m_max[dateIndex];
     const minC = res.data.daily.temperature_2m_min[dateIndex];
-    
+
     return {
       avgTemp: (maxC + minC) / 2,
       minTemp: minC,
@@ -403,7 +425,7 @@ async function fetchNOAA(city, date) {
 
   // Preferred: direct NWS API (free, no key; requires User-Agent)
   try {
-    const ua = process.env.NOAA_USER_AGENT || 'WeatherClaw/1.0 (michaelperry1121@gmail.com)';
+    const ua = process.env.NOAA_USER_AGENT || 'WeatherClaw/1.0 (automated weather market trading bot)';
     const points = await axios.get(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, {
       timeout: 10000,
       headers: {
@@ -527,8 +549,7 @@ async function fetchXweather(city, date, lat, lon) {
 
 async function fetchECMWF(lat, lon, city, date) {
   try {
-    // Try Open-Meteo with ECMWF model
-    const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+    const res = await fetchWithRetry(() => axios.get('https://api.open-meteo.com/v1/forecast', {
       params: {
         latitude: lat,
         longitude: lon,
@@ -538,19 +559,16 @@ async function fetchECMWF(lat, lon, city, date) {
         timezone: 'auto'
       },
       timeout: 10000
-    });
-    
+    }));
+
     const dateIndex = res.data.daily.time.findIndex(t => t === date);
     if (dateIndex === -1) return null;
-    
+
     const maxC = res.data.daily.temperature_2m_max[dateIndex];
     const minC = res.data.daily.temperature_2m_min[dateIndex];
-    
-    // Check for null values
-    if (maxC === null || minC === null || isNaN(maxC) || isNaN(minC)) {
-      return null;
-    }
-    
+
+    if (maxC == null || minC == null || isNaN(maxC) || isNaN(minC)) return null;
+
     return {
       avgTemp: (maxC + minC) / 2,
       minTemp: minC,
@@ -566,71 +584,34 @@ async function fetchECMWF(lat, lon, city, date) {
 async function fetchEnsembleForecast(city, date) {
   const coords = CITY_COORDS[city.toLowerCase()];
   if (!coords) return null;
-  
+
   const [lat, lon] = coords;
   const sources = [];
-  
-  // Fetch all sources in parallel
-  const [ecmwf, openMeteo, noaa, xweather, wttr] = await Promise.all([
+
+  // Fetch all sources in parallel (wttr.in removed — unreliable and low-accuracy)
+  const [ecmwf, openMeteo, noaa, xweather] = await Promise.all([
     fetchECMWF(lat, lon, city, date),
     fetchOpenMeteo(lat, lon, date),
     fetchNOAA(city, date),
-    fetchXweather(city, date, lat, lon),
-    fetchWttrIn(city)
+    fetchXweather(city, date, lat, lon)
   ]);
 
-  if (ecmwf) {
-    sources.push({ name: 'ECMWF', weight: 0.30, forecast: ecmwf, confidence: 0.90 });
-  }
+  // ECMWF: highest accuracy (0.40 weight)
+  if (ecmwf) sources.push({ name: 'ECMWF', weight: 0.40, forecast: ecmwf, confidence: 0.90 });
+  // Open-Meteo: reliable primary backup (0.35 weight)
+  if (openMeteo) sources.push({ name: 'Open-Meteo', weight: 0.35, forecast: openMeteo, confidence: 0.75 });
+  // NOAA: official US source (0.20 weight, US cities only)
+  if (noaa) sources.push({ name: 'NOAA', weight: 0.20, forecast: noaa, confidence: 0.86 });
+  // Xweather: supplemental (0.05 weight, when API key configured)
+  if (xweather) sources.push({ name: 'Xweather', weight: 0.05, forecast: xweather, confidence: 0.83 });
 
-  if (openMeteo) {
-    sources.push({
-      name: 'Open-Meteo',
-      weight: 0.40,
-      forecast: openMeteo,
-      confidence: 0.75
-    });
-  }
+  if (sources.length === 0) return null;
 
-  if (noaa) {
-    sources.push({
-      name: 'NOAA',
-      weight: 0.20,
-      forecast: noaa,
-      confidence: 0.86
-    });
-  }
-
-  if (xweather) {
-    sources.push({
-      name: 'Xweather',
-      weight: 0.05,
-      forecast: xweather,
-      confidence: 0.83
-    });
-  }
-
-  if (wttr) {
-    sources.push({
-      name: 'wttr.in',
-      weight: 0.05,
-      forecast: wttr,
-      confidence: 0.65
-    });
-  }
-  
-  if (sources.length === 0) {
-    return null;
-  }
-  
-  // Calculate weighted ensemble
+  // Weighted ensemble
   const totalWeight = sources.reduce((sum, s) => sum + s.weight, 0);
-  let weightedTemp = 0;
-  let weightedMin = 0;
-  let weightedMax = 0;
-  let weightedConfidence = 0;
+  let weightedTemp = 0, weightedMin = 0, weightedMax = 0, weightedConfidence = 0;
   const temps = [];
-  
+
   for (const source of sources) {
     const weight = source.weight / totalWeight;
     weightedTemp += source.forecast.avgTemp * weight;
@@ -639,12 +620,11 @@ async function fetchEnsembleForecast(city, date) {
     weightedConfidence += source.confidence * weight;
     temps.push(source.forecast.avgTemp);
   }
-  
-  // Adjust confidence based on model agreement
+
   const tempRange = Math.max(...temps) - Math.min(...temps);
   const agreementFactor = Math.max(0.5, 1 - (tempRange / 10));
   const finalConfidence = weightedConfidence * agreementFactor;
-  
+
   return {
     city,
     date,
@@ -654,8 +634,38 @@ async function fetchEnsembleForecast(city, date) {
     confidence: finalConfidence,
     sources: sources.map(s => ({ name: s.name, temp: s.forecast.avgTemp.toFixed(1) })),
     rawSources: sources,
-    modelSpread: tempRange.toFixed(1) // How much models disagree
+    modelSpread: tempRange.toFixed(1)
   };
+}
+
+// Count how many individual forecast sources agree with the proposed trade direction.
+// A source "agrees" if its maxTemp forecast would produce the same YES/NO prediction as tradeDirection.
+function countSourceAgreement(rawSources, market, tradeDirection) {
+  let count = 0;
+  for (const s of rawSources || []) {
+    const maxTemp = s.forecast?.maxTemp;
+    if (maxTemp == null || !Number.isFinite(maxTemp)) continue;
+
+    let sourceSaysYes;
+    if (market.type === 'range') {
+      const [min, max] = String(market.threshold).split('-').map(Number);
+      const minC = (min - 32) * 5 / 9;
+      const maxC = (max - 32) * 5 / 9;
+      sourceSaysYes = maxTemp >= minC && maxTemp <= maxC;
+    } else if (market.type === 'above_f') {
+      const threshC = (market.threshold - 32) * 5 / 9;
+      sourceSaysYes = maxTemp >= threshC;
+    } else if (market.type === 'above') {
+      sourceSaysYes = maxTemp >= market.threshold;
+    } else {
+      // single (exact degree): within ±1°C
+      sourceSaysYes = Math.abs(maxTemp - market.threshold) <= 1.0;
+    }
+
+    const sourceDir = sourceSaysYes ? 'BUY YES' : 'BUY NO';
+    if (sourceDir === tradeDirection) count++;
+  }
+  return count;
 }
 
 // ============ ML CALIBRATION ============
@@ -752,7 +762,7 @@ async function scan() {
   const mode = modeArg ? modeArg.split('=')[1] : 'production';
   const maxMarkets = process.argv.includes('--test') ? 3 : 999;
   const scanStart = new Date();
-  const MIN_HOURS = 12;
+  const MIN_HOURS = 18; // Raised from 12: markets <18h from resolution are efficiently priced
   const LEAD_EDGE = 15;
   const LEAD_CONF = 70;
   const AUTO_EDGE = 25;
@@ -820,10 +830,14 @@ async function scan() {
       break;
     }
     const hoursToEnd = getHoursToResolution(market.endDate, scanStart);
-    
-    const [ensemble, marketData] = await Promise.all([
+
+    const coords = CITY_COORDS[market.city?.toLowerCase()];
+    const [ensemble, marketData, gfsResult] = await Promise.all([
       fetchEnsembleForecast(market.city, market.date),
-      getMarketData(market.id)
+      getMarketData(market.id),
+      (ensembleForecaster && coords)
+        ? ensembleForecaster.fetchGFSEnsemble(coords[0], coords[1], market.date)
+        : Promise.resolve(null)
     ]);
     
     if (!ensemble) {
@@ -842,6 +856,16 @@ async function scan() {
       forecast = applyMLCalibration(market.city, ensemble);
     }
     
+    // GFS ensemble fraction + spread (from 31-member ensemble API)
+    let ensembleFraction = null;
+    let ensembleSpreadVal = null;
+    if (gfsResult?.success && gfsResult.members?.length) {
+      const prob = ensembleForecaster.calcEnsembleProbability(gfsResult, market);
+      ensembleFraction = Math.round(prob.prob * 100) / 100; // 0.00–1.00
+      const spreadInfo = ensembleForecaster.ensembleSpread(gfsResult.members);
+      ensembleSpreadVal = Math.round(spreadInfo.sigma * 10) / 10; // sigma in °C
+    }
+
     const bestBid = parseFloat(marketData.bestBid || 0);
     const bestAsk = parseFloat(marketData.bestAsk || 1);
     const midPrice = (bestBid + bestAsk) / 2;
@@ -850,7 +874,7 @@ async function scan() {
     const volumeUsd = parseFloat(marketData.volume || market.volume || 0);
     const liquidityUsd = parseFloat(marketData.liquidityNum || market.liquidity || 0);
 
-    const sourceMae = { ECMWF: 1.4, NOAA: 1.8, 'Open-Meteo': 2.0, 'wttr.in': 2.6 };
+    const sourceMae = { ECMWF: 1.4, NOAA: 1.8, 'Open-Meteo': 2.0 };
     const sourceNames = (forecast.sources || []).map(s => s.name || s);
     const avgMae = sourceNames.length
       ? sourceNames.reduce((acc, s) => acc + (sourceMae[s] || 2.4), 0) / sourceNames.length
@@ -858,7 +882,10 @@ async function scan() {
     const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
 
     const { edge, forecastProb, direction } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC);
-    
+
+    // How many individual sources agree with our proposed trade direction
+    const sourceAgreement = countSourceAgreement(forecast.rawSources, market, direction);
+
     const edgePercent = Math.round(edge * 100);
     const marketProbPercent = Math.round(midPrice * 100);
     const forecastProbPercent = Math.round(forecastProb * 100);
@@ -914,7 +941,11 @@ async function scan() {
       evScore,
       sigmaC: Math.round(sigmaC * 100) / 100,
       tier: 'TIER_C',
-      qualifies12h: hoursToEnd > MIN_HOURS
+      qualifies12h: hoursToEnd > MIN_HOURS,
+      // GFS ensemble signals for gate checking in server.js
+      ensembleFraction,      // fraction of 31 GFS members predicting YES (null if unavailable)
+      ensembleSpread: ensembleSpreadVal, // ensemble std dev in °C (null if unavailable)
+      sourceAgreement        // count of sources agreeing with trade direction
     });
   }
   
@@ -972,7 +1003,7 @@ async function scan() {
     console.log(`📊 RESULTS SUMMARY:`);
     console.log(`   Markets scanned: ${markets.length}`);
     console.log(`   Scored: ${edges.length}`);
-    console.log(`   Tier A (AUTO 25/80+price): ${tierA.length}`);
+    console.log(`   Tier A (AUTO ${AUTO_EDGE}/${AUTO_CONF}+price): ${tierA.length}`);
     console.log(`   Tier B (LEADS 15/70): ${tierB.length}`);
     console.log(`   Tier C (watchlist): ${tierC.length}`);
     console.log(`   Skipped: ${skipped.length}`);
