@@ -185,7 +185,14 @@ async function runBacktest(opts = {}) {
   
   // Load decision ledger for paper trades
   const ledger = loadJson(path.join(STATE_DIR, 'decision-ledger.json'), { decisions: {} });
-  const paperTrades = Object.values(ledger.decisions || {}).filter(d => d.status === 'PAPER_TRADE');
+  const paperTrades = Object.values(ledger.decisions || {}).filter(d =>
+    d.status === 'PAPER_TRADE' ||
+    // STATE_COMMITTED: auto-trade loop overwrote PAPER_TRADE status (pre-fix entries)
+    // entryPrice presence confirms it was a paper trade, not a real order
+    (d.status === 'STATE_COMMITTED' && d.entryPrice != null && d.decisionType !== 'exit') ||
+    // DECISION_GENERATED: logged but executeViaBankr didn't complete — still a real attempt
+    (d.status === 'DECISION_GENERATED' && d.amount != null && d.decisionType !== 'exit')
+  );
   
   // Load training data
   const trainingData = loadJson(path.join(STATE_DIR, 'training-data.json'), { records: [] });
@@ -270,7 +277,7 @@ async function runBacktest(opts = {}) {
       totalPnl: Math.round(paperTrades.filter(t => t.pnl).reduce((s, t) => s + (t.pnl || 0), 0) * 100) / 100
     },
     historicalResults: simulatedResults.slice(-50),
-    // Paper trades formatted for the dashboard table
+    // Paper trades formatted for the dashboard table — newest first
     trades: paperTrades.map(t => ({
       city: t.city || 'unknown',
       direction: t.side || t.direction || '--',
@@ -280,10 +287,17 @@ async function runBacktest(opts = {}) {
       entryPrice: t.entryPrice ?? (t.marketProb != null ? t.marketProb / 100 : null),
       outcome: t.resolved ? (t.outcome || '?') : null,
       pnl: t.pnl ?? null,
-      probabilityMethod: t.method || 'paper',
+      probabilityMethod: t.method || t.probabilityMethod || 'paper',
       marketId: t.marketId || null,
-      timestamp: t.timestamp || null
-    })),
+      timestamp: t.timestamp || t.createdAt || null,
+      // Extended fields for richer dashboard display
+      amount: t.amount ?? null,
+      confidence: t.confidence ?? null,
+      marketTitle: t.marketTitle || null,
+      status: t.status || null,
+      resolved: t.resolved || false,
+      decisionId: t.decisionId || null
+    })).sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)),
     generatedAt: new Date().toISOString()
   };
 }

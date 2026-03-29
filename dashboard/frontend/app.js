@@ -1317,28 +1317,45 @@ function updateBacktest(data) {
   // Update Brier chart
   updateBrierChart(data.brierScores);
   
-  // Trades table
-  const trades = (data.historicalResults || []).concat(data.trades || []);
+  // Trades table — paper trades first (newest-first), then historical simulations
+  const paperTrades = (data.trades || []);
+  const historicalTrades = (data.historicalResults || []);
+  const trades = paperTrades.concat(historicalTrades);
   const tbody = document.getElementById('bt-trades-body');
   if (trades.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="text-slate-500 text-center py-4">No trades yet — waiting for paper trades or resolved markets</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="12" class="text-slate-500 text-center py-4">No trades yet — waiting for paper trades or resolved markets</td></tr>';
     return;
   }
-  tbody.innerHTML = trades.slice(-20).reverse().map(t => {
-    const outcomeClass = t.outcome === 'WIN' || t.resolvedOutcome === 'YES' ? 'text-emerald-400' : t.outcome === 'LOSS' || t.resolvedOutcome === 'NO' ? 'text-red-400' : 'text-yellow-400';
+  tbody.innerHTML = trades.slice(0, 100).map(t => {
+    const isPaper = !!t.decisionId;
+    const outcomeClass = t.outcome === 'WIN' || t.resolvedOutcome === 'YES' ? 'text-emerald-400'
+      : t.outcome === 'LOSS' || t.resolvedOutcome === 'NO' ? 'text-red-400' : 'text-yellow-400';
     const outcomeText = t.outcome || (t.resolvedOutcome ? (t.resolvedOutcome === 'YES' ? 'WIN' : 'LOSS') : '⏳');
     const pnlVal = t.pnl != null ? '$' + t.pnl.toFixed(2) : '--';
-    const method = t.probabilityMethod || (t.sampleSize ? 'historical' : '--');
-    return `<tr class="border-b border-slate-800 hover:bg-slate-800/50">
-      <td class="py-1">${(t.city || '--').slice(0, 8)}</td>
-      <td>${t.direction || '--'}</td>
+    const timeStr = t.timestamp
+      ? new Date(t.timestamp).toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+      : '--';
+    const marketLabel = t.marketTitle || t.market || t.city || '--';
+    const dirStr = String(t.direction || '--');
+    const dirClass = dirStr.includes('NO') ? 'text-red-400' : 'text-emerald-400';
+    const dirShort = dirStr.replace('BUY ', '');
+    const entryDisplay = t.entryPrice != null
+      ? (t.entryPrice * 100).toFixed(1) + '¢'
+      : (t.marketProb != null ? t.marketProb.toFixed(1) + '¢' : '--');
+    const statusText = t.resolved ? '' : (t.status || '').replace(/_/g, ' ').toLowerCase();
+    return `<tr class="border-b border-slate-800 hover:bg-slate-800/50 text-xs">
+      <td class="py-1 text-slate-500 whitespace-nowrap pr-2">${timeStr}</td>
+      <td class="max-w-[160px] truncate pr-2" title="${marketLabel}">${isPaper ? '📝 ' : '📊 '}${marketLabel.slice(0, 30)}</td>
+      <td class="${dirClass} font-semibold">${dirShort}</td>
+      <td class="font-mono">${t.amount != null ? '$' + Number(t.amount).toFixed(0) : '--'}</td>
       <td class="font-mono">${t.edge ?? '--'}%</td>
       <td class="font-mono">${t.forecastProb ?? '--'}%</td>
       <td class="font-mono">${t.marketProb ?? '--'}%</td>
-      <td class="font-mono">${t.entryPrice != null ? '$' + t.entryPrice.toFixed(2) : (t.marketProb != null ? '$' + (t.marketProb / 100).toFixed(2) : '--')}</td>
+      <td class="font-mono">${entryDisplay}</td>
+      <td class="font-mono">${t.confidence != null ? Math.round(t.confidence) + '%' : '--'}</td>
       <td class="${outcomeClass} font-semibold">${outcomeText}</td>
       <td class="font-mono ${(t.pnl || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}">${pnlVal}</td>
-      <td class="text-slate-500 truncate max-w-[80px]" title="${method}">${method.slice(0, 12)}</td>
+      <td class="text-slate-500">${statusText}</td>
     </tr>`;
   }).join('');
 }

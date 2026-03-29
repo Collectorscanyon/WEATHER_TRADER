@@ -1659,6 +1659,7 @@ async function executeViaBankr(edge, amount, progressCb = () => {}, ctx = {}) {
     return {
       success: true,
       paperTrade: true,
+      dryRun: true,
       message: `📝 Paper trade: ${decisionCtx.side} $${amount} on ${decisionCtx.marketId}`,
       decisionId: decisionCtx.decisionId
     };
