@@ -382,6 +382,7 @@ function isDuplicateDecision(decisionId) {
   const status = String(entry.status || '').toUpperCase();
   return [
     'DECISION_GENERATED',
+    'PAPER_TRADE',
     'ORDER_NOT_SENT',
     'ORDER_SUBMITTED',
     'ORDER_CONFIRMED',
@@ -432,6 +433,15 @@ function checkpointDecision(ctx = {}, status = '', extra = {}) {
     updatedAt: nowIso(),
     ...extra
   };
+
+  // Immutable resolution: never un-resolve a previously resolved trade
+  if (prev.resolved === true && next.resolved === false) {
+    next.resolved = prev.resolved;
+    if (prev.outcome != null) next.outcome = prev.outcome;
+    if (prev.pnl != null) next.pnl = prev.pnl;
+    if (prev.resolvedAt != null) next.resolvedAt = prev.resolvedAt;
+    if (prev.outcomeDetail != null) next.outcomeDetail = prev.outcomeDetail;
+  }
 
   decisions[decisionId] = next;
   decisionLedger.decisions = decisions;
@@ -2697,9 +2707,10 @@ async function resolvePaperTrades() {
   // Save whenever anything changed — both resolutions AND currentPrice updates
   if (resolved > 0 || priceUpdates > 0) {
     saveDecisionLedger();
-    if (resolved > 0) addRationale(`📊 Resolved ${resolved} paper trade(s)`);
-    if (priceUpdates > 0) addRationale(`📈 Updated currentPrice for ${priceUpdates} open trade(s)`);
   }
+  // Always broadcast completion so the frontend can refresh regardless of counts
+  broadcast('resolve_complete', { resolved, priceUpdates, total: unresolved.length });
+  addRationale(`Paper resolve complete: ${resolved} resolved, ${priceUpdates} price updates (${unresolved.length} checked)`);
   } finally { resolveInFlight = false; }
 }
 
@@ -3697,7 +3708,7 @@ wss.on('connection', ws => {
         try {
           const fs = require('fs');
           const path = require('path');
-          const ledgerPath = path.join(__dirname, 'state', 'decision-ledger.json');
+          const ledgerPath = path.join(STATE_DIR, 'decision-ledger.json');
           fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
           fs.writeFileSync(ledgerPath, JSON.stringify(decisionLedger, null, 2));
         } catch (e) { /* non-fatal */ }

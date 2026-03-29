@@ -762,6 +762,12 @@ ws.onmessage=(ev)=>{
   if(msg.type==='ticker') updateTicker(msg.data);
   if(msg.type==='decision') updateDecisionFeed(msg.data);
   if(msg.type==='scan_results') updateScanList(msg.data);
+  if(msg.type==='resolve_complete') {
+    fetchBacktest();
+    fetchPaperPerformance();
+    const _resolveBtn = document.getElementById('refresh-backtest');
+    if (_resolveBtn && _resolveBtn.disabled) { _resolveBtn.textContent = '↻ Refresh'; _resolveBtn.disabled = false; }
+  }
   if(msg.type==='reconciliation_history') window.lastReconciliationHistory = msg.data || [];
   if(msg.type==='command_result') {
     if (msg.data?.scope === 'load_bankr_positions') {
@@ -1368,15 +1374,20 @@ fetchPaperPerformance();
 setInterval(fetchBacktest, 60000);
 setInterval(fetchPaperPerformance, 120000);
 document.getElementById('refresh-backtest')?.addEventListener('click', () => {
-  // Trigger server-side resolution first (fetches current Gamma prices + resolves closed markets),
-  // then re-fetch backtest data after 3s to allow the resolver to complete and save
+  // Trigger server-side resolution. The resolver takes ~200ms per trade (rate limit),
+  // so for 100+ trades it runs for 20-30 seconds. Rather than a fixed delay, we
+  // listen for the 'resolve_complete' WebSocket event (handled above) which fires
+  // when the resolver finishes and auto-refreshes the data then.
   const btn = document.getElementById('refresh-backtest');
   if (btn) { btn.textContent = '⏳ Resolving...'; btn.disabled = true; }
-  fetch('/api/resolve-now')
-    .then(() => new Promise(r => setTimeout(r, 3000)))
-    .then(() => Promise.all([fetchBacktest(), fetchPaperPerformance()]))
-    .catch(() => Promise.all([fetchBacktest(), fetchPaperPerformance()]))
-    .finally(() => { if (btn) { btn.textContent = '↻ Refresh'; btn.disabled = false; } });
+  fetch('/api/resolve-now').catch(() => {});
+  // Safety fallback: re-enable and refresh after 45s if WebSocket never fires
+  setTimeout(() => {
+    if (btn && btn.disabled) {
+      btn.textContent = '↻ Refresh'; btn.disabled = false;
+      fetchBacktest(); fetchPaperPerformance();
+    }
+  }, 45000);
 });
 
 // Update risk sidebar from governance polling
