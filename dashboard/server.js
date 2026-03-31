@@ -2726,7 +2726,9 @@ async function resolvePaperTrades() {
 
       // Update decision ledger — use decisionKey directly (always the correct key)
       decisions[decisionKey].resolved = true;
-      decisions[decisionKey].outcome = isVoid ? 'VOID' : (outcome === 1 ? 'WIN' : 'LOSS');
+      const _sideIsNo = String(trade.side || trade.direction || '').toUpperCase().includes('NO');
+      const _tradeWon = _sideIsNo ? (outcome === 0) : (outcome === 1);
+      decisions[decisionKey].outcome = isVoid ? 'VOID' : (_tradeWon ? 'WIN' : 'LOSS');
       decisions[decisionKey].pnl = Math.round(pnl * 100) / 100;
       decisions[decisionKey].resolvedAt = nowIso();
       decisions[decisionKey].outcomeDetail = isVoid ? 'VOID' : (outcome === 1 ? 'YES' : 'NO');
@@ -2885,10 +2887,13 @@ async function maybeAutoTrade() {
     }
 
     // Gate: require at least 2 independent sources to agree with trade direction
-    const agreement = Number(e.sourceAgreement || 0);
-    if (agreement < 2) {
-      addRationale(`Auto skip: only ${agreement} source(s) agree with ${e.direction} on ${e.market || e.city} — need ≥2`);
-      return false;
+    // Only applies when sourceAgreement is actually populated by the scan (non-null)
+    if (e.sourceAgreement != null) {
+      const agreement = Number(e.sourceAgreement);
+      if (agreement < 2) {
+        addRationale(`Auto skip: only ${agreement} source(s) agree with ${e.direction} on ${e.market || e.city} — need ≥2`);
+        return false;
+      }
     }
 
     if (isBadEntry(e)) {
@@ -4008,7 +4013,7 @@ function startBackgroundLoops() {
     }
   }, 10 * 60 * 1000);
   setInterval(() => refreshTicker(), 120000);
-  setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 5 * 60 * 1000);
+  setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 20 * 60 * 1000);
   setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
   // P2.5: Resolve paper trades every 30 minutes
   // Resolve immediately on startup (8s delay to let server finish initializing),
@@ -4024,6 +4029,30 @@ async function startServer() {
     server.listen(PORT, HOST, async () => {
       console.log(`WeatherClaw Dashboard running at http://${HOST}:${PORT}`);
       addRationale('Dashboard server started.');
+
+      // One-time repair: fix mislabelled WIN/LOSS outcomes for BUY NO trades.
+      // Before hotfix 1.2, outcome===1 (YES won) was always labelled WIN regardless of side.
+      // For BUY NO trades: YES winning = LOSS, NO winning = WIN.
+      (() => {
+        const decisions = decisionLedger?.decisions || {};
+        let repaired = 0;
+        for (const d of Object.values(decisions)) {
+          if (!d.resolved || d.outcome === 'VOID') continue;
+          const isNo = String(d.side || d.direction || '').toUpperCase().includes('NO');
+          if (!isNo) continue;
+          const pnl = Number(d.pnl ?? 0);
+          const mislabelled = (d.outcome === 'WIN' && pnl < 0) || (d.outcome === 'LOSS' && pnl > 0);
+          if (mislabelled) {
+            d.outcome = d.outcome === 'WIN' ? 'LOSS' : 'WIN';
+            repaired++;
+          }
+        }
+        if (repaired > 0) {
+          saveDecisionLedger();
+          addRationale(`Startup repair: flipped outcome label on ${repaired} mislabelled BUY NO trades.`);
+        }
+      })();
+
       await reconcilePendingJobsOnStartup();
       await reconcileDecisionLedgerOnStartup().catch(e => addRationale(`Startup decision-ledger reconcile error: ${e.message}`));
       await refreshTicker();
