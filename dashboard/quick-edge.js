@@ -1994,6 +1994,7 @@ async function scan() {
     }
   }
 
+  if (minimaxRefiner) minimaxRefiner._callCount = 0; // reset per-scan Minimax call cap
   for (const market of markets) {
     if (Date.now() > scanDeadline) {
       if (!isJson) console.log('⏰ Approaching scan timeout, stopping market processing.');
@@ -2075,7 +2076,7 @@ async function scan() {
     let minimaxData = null;
     let finalForecastProb = forecastProb;
     let finalMethod = method;
-    if (minimaxRefiner && forecast.gfsEnsemble?.members?.length >= 20 && edge >= 0.08) {
+    if (minimaxRefiner && forecast.gfsEnsemble?.members?.length >= 20 && edge >= 0.25 && (minimaxRefiner._callCount = (minimaxRefiner._callCount || 0) + 1) <= 8) {
       try {
         const gfsTempsC = forecast.gfsEnsemble.members.map(m => m.maxTempC);
         const refined = await minimaxRefiner.refineEdge({
@@ -2243,6 +2244,20 @@ async function scan() {
       minimaxReasoning: minimaxData?.reasoning || null,
       gfsEnsembleMembers: forecast.gfsEnsemble?.memberCount || 0,
       ensembleFallback: !forecast.gfsEnsemble || (forecast.gfsEnsemble?.memberCount || 0) < 20,
+      // GFS ensemble fraction: what fraction of 31 members support the YES condition (temp >= threshold)
+      ensembleFraction: (() => {
+        const members = forecast.gfsEnsemble?.members;
+        if (!members?.length) return null;
+        const threshRaw = Array.isArray(market.tempC) ? market.tempC[0] : market.tempC;
+        if (threshRaw == null) return null;
+        const threshC = Number(threshRaw);
+        const aboveCount = members.filter(m => (m.maxTempC ?? m.meanTempC ?? 0) >= threshC).length;
+        return Math.round((aboveCount / members.length) * 100) / 100;
+      })(),
+      ensembleSpread: forecast.gfsEnsemble?.spread?.sigma != null
+        ? Math.round(forecast.gfsEnsemble.spread.sigma * 100) / 100 : null,
+      sourceAgreement: null,  // Not yet calculated from per-source data; gate skips when null
+      sourceCount: null,
       kellySize: kelly?.sizeUSD || null,
       kellyFraction: kelly?.kellyFraction || null,
       // P2.5: Spread filter and consensus
