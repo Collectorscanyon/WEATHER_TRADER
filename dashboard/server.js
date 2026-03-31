@@ -141,9 +141,9 @@ const BANKR_POSITIONS_CACHE_MS = Number(process.env.BANKR_POSITIONS_CACHE_MS || 
 
 const AUTO_SCAN_MS = 5 * 60 * 1000;
 const AUTO_RULES = {
-  minEdge: 30, // Raised from 25: higher bar for directional weather bets
-  minConfidence: 80,
-  maxSpreadPct: 20,
+  minEdge: 10, // Research-backed: 10% edge = positive EV after ~5% forecast uncertainty; 30% was impossible
+  minConfidence: 55, // Weather forecasting is inherently uncertain; 55% is meaningful signal
+  maxSpreadPct: 15, // Tighter spread = better execution quality
   maxSlippagePct: 5,
   minLiquidity: 500,
   sizePct: 1,
@@ -676,12 +676,12 @@ function getAdaptiveRules() {
   };
 
   if (avgQualifying < 0.8) {
-    rules.minEdge = Math.max(22, AUTO_RULES.minEdge - 3);
-    rules.minConfidence = Math.max(78, AUTO_RULES.minConfidence - 2);
+    rules.minEdge = Math.max(8, AUTO_RULES.minEdge - 2);       // quiet-flex: floor at 8%
+    rules.minConfidence = Math.max(52, AUTO_RULES.minConfidence - 3); // quiet-flex: floor at 52%
     rules.regime = 'quiet-flex';
   } else if (avgQualifying > 6) {
-    rules.minEdge = AUTO_RULES.minEdge + 1;
-    rules.minConfidence = AUTO_RULES.minConfidence + 1;
+    rules.minEdge = AUTO_RULES.minEdge + 2;        // busy-tight: +2 above base
+    rules.minConfidence = AUTO_RULES.minConfidence + 3; // busy-tight: +3 above base
     rules.regime = 'busy-tight';
   }
 
@@ -1674,11 +1674,10 @@ function isBadEntry(edge) {
   if (direction.includes('YES') && mktProb < 5) return true;   // market already says near-certain NO
   if (direction.includes('NO')  && mktProb > 95) return true;  // market already says near-certain YES
 
-  // Low-probability YES bets (5–25¢) are high-risk and chronically mispriced by the model.
-  // Require edge >= 45 AND forecastProb >= 60 to trade in this danger zone.
+  // Low-probability YES bets (5–25¢): require meaningful edge to trade.
+  // Removed the old double-gate (edge≥45 AND forecast≥60) — that was blocking even 40% edge trades.
   if (direction.includes('YES') && mktProb < 25) {
-    const forecastProb = Number(edge.forecastProb || edge.forecastProbPercent || 0);
-    if (edgePct < 45 || forecastProb < 60) return true;
+    if (edgePct < 20) return true; // still require at least 20% edge in this range
   }
 
   return false;
@@ -2855,15 +2854,18 @@ async function maybeAutoTrade() {
 
   const adaptive = getAdaptiveRules();
   const candidates = (lastScan.allEdges || lastScan.edges || []).filter(e => {
+    // Skip markets discovered via heuristic-only methods — they lack canonical trade eligibility
+    if (e.tradeEligible === false) return false;
+
     const edgeVal = Number(e.edge);
     const confVal = Number(e.overallConfidence || e.confidence || 0);
     if (edgeVal < adaptive.minEdge) {
-      if (edgeVal >= adaptive.minEdge - 5)
+      if (edgeVal >= adaptive.minEdge - 10)
         addRationale(`Auto skip edge: ${e.city} ${e.direction} edge=${edgeVal}% < ${adaptive.minEdge}% (${adaptive.regime})`);
       return false;
     }
     if (confVal < adaptive.minConfidence) {
-      if (confVal >= adaptive.minConfidence - 5)
+      if (confVal >= adaptive.minConfidence - 10)
         addRationale(`Auto skip conf: ${e.city} ${e.direction} conf=${confVal}% < ${adaptive.minConfidence}% (${adaptive.regime})`);
       return false;
     }
@@ -2872,19 +2874,19 @@ async function maybeAutoTrade() {
       return false;
     }
 
-    // Gate: skip markets < 18h from resolution — efficiently priced, edge is noise
+    // Gate: skip markets < 12h from resolution — very near-term markets are efficiently priced
     const hoursLeft = Number(e.hoursToEnd || 0);
-    if (hoursLeft > 0 && hoursLeft < 18) {
-      addRationale(`Auto skip near-expiry: ${e.market || e.city} — ${hoursLeft.toFixed(1)}h to resolution (min 18h)`);
+    if (hoursLeft > 0 && hoursLeft < 12) {
+      addRationale(`Auto skip near-expiry: ${e.market || e.city} — ${hoursLeft.toFixed(1)}h to resolution (min 12h)`);
       return false;
     }
 
     // Gate: GFS ensemble fraction must support the trade direction
-    // BUY YES requires ≥55% of GFS members say YES; BUY NO requires ≤45%
+    // Require simple majority: BUY YES needs >50% of members; BUY NO needs ≤50%
     const ef = e.ensembleFraction;
     if (ef != null) {
       const dir = String(e.direction || '');
-      const fractionOk = dir.includes('YES') ? ef >= 0.55 : ef <= 0.45;
+      const fractionOk = dir.includes('YES') ? ef >= 0.50 : ef <= 0.50;
       if (!fractionOk) {
         addRationale(`Auto skip: GFS ensemble fraction ${(ef * 100).toFixed(0)}% doesn't support ${dir} — ${e.market || e.city}`);
         return false;
