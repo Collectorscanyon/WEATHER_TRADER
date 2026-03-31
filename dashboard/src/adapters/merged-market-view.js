@@ -197,7 +197,7 @@ async function enrichSingleMarket(market) {
  * @param {object[]} markets - array of Gamma market objects
  * @returns {object[]} same array with CLOB fields added where available
  */
-async function enrichMarketsWithClob(markets) {
+async function enrichMarketsWithClob(markets, { deadline = Infinity } = {}) {
   if (!ENRICH_ENABLED) return markets;
   if (!Array.isArray(markets) || markets.length === 0) return markets;
 
@@ -230,6 +230,10 @@ async function enrichMarketsWithClob(markets) {
   let hydratedCount = 0;
 
   for (let k = 0; k < budgetedIdxs.length; k++) {
+    if (Date.now() > deadline) {
+      console.log(`[CLOB-HYDRATE] Deadline reached after ${hydratedCount} hydrations — skipping remaining ${budgetedIdxs.length - k}`);
+      break;
+    }
     const i = budgetedIdxs[k];
     const fields = await _hydrateTokenFields(markets[i]);
     if (fields) {
@@ -258,6 +262,12 @@ async function enrichMarketsWithClob(markets) {
 
   const result = [];
   for (let i = 0; i < markets.length; i++) {
+    if (Date.now() > deadline) {
+      // Push remaining markets unenriched rather than blocking further
+      for (let j = i; j < markets.length; j++) result.push(markets[j]);
+      console.log(`[CLOB-ENRICH] Deadline reached after ${i} markets — skipped remaining ${markets.length - i}`);
+      break;
+    }
     const m = markets[i];
 
     // Classify shape before enrichment

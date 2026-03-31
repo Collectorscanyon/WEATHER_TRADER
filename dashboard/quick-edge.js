@@ -1165,7 +1165,7 @@ async function discoverLocalCityMarkets({ now = new Date() } = {}) {
   const searchTerms = ['highest temperature in', 'lowest temperature in'];
   for (const term of searchTerms) {
     try {
-      const response = await axios.get(`https://gamma-api.polymarket.com/markets?question=${encodeURIComponent(term)}&limit=100`);
+      const response = await axios.get(`https://gamma-api.polymarket.com/markets?question=${encodeURIComponent(term)}&limit=100`, { timeout: 8000 });
       if (Array.isArray(response.data)) {
         for (const m of response.data) {
           if (m.active && m.question && m.question.toLowerCase().includes(term.toLowerCase())) {
@@ -1178,14 +1178,18 @@ async function discoverLocalCityMarkets({ now = new Date() } = {}) {
       // Ignore
     }
   }
-  
+
   // METHOD 2: Slug-based discovery (most reliable for known patterns)
-  for (const city of cities) {
+  // Hard cap at 60s total — 105 sequential calls can otherwise consume 300s+
+  const _slugDeadline = Date.now() + 60000;
+  let _slugSkipped = 0;
+  outer: for (const city of cities) {
     for (const date of dates.slice(0, 7)) {
+      if (Date.now() > _slugDeadline) { _slugSkipped++; continue outer; }
       const dateSlug = date.replace(/-/g, '-');
       const slug = `highest-temperature-in-${city}-on-${dateSlug}`;
       try {
-        const response = await axios.get(`https://gamma-api.polymarket.com/markets?slug=${slug}`);
+        const response = await axios.get(`https://gamma-api.polymarket.com/markets?slug=${slug}`, { timeout: 5000 });
         if (Array.isArray(response.data) && response.data[0] && response.data[0].active) {
           allDiscovered.push({ market: response.data[0], method: 'slug' });
           methodCounts.slug++;
@@ -1195,6 +1199,7 @@ async function discoverLocalCityMarkets({ now = new Date() } = {}) {
       }
     }
   }
+  if (_slugSkipped > 0) console.error(`[discovery] Slug discovery hit 60s deadline — skipped ${_slugSkipped} cities`);
   
   // METHOD 3: Deep pagination fallback - already handled in fetchRealMarkets (offset 12,500)
   // The main scan already paginates deep, so local city markets found there flow through markets[]
@@ -1912,15 +1917,20 @@ async function scan() {
   // Pass 1: CLOB enrichment (non-blocking, best-effort)
   // Adds clobBestBid/Ask, depth, executable price, spread, slippage to each market.
   // Falls back gracefully if CLOB is unavailable or any individual market call fails.
+  // Budget: skip entirely if pre-loop already consumed >420s; pass deadline so it stops at 480s from scanStart.
   let clobEnrichedCount = 0;
-  if (mergedMarketView) {
+  const _preLoopElapsedMs = Date.now() - scanStart.getTime();
+  if (mergedMarketView && _preLoopElapsedMs < 420000) {
     try {
-      markets = await mergedMarketView.enrichMarketsWithClob(markets);
+      const _clobDeadline = scanStart.getTime() + 480000; // CLOB must release by 480s from scan start
+      markets = await mergedMarketView.enrichMarketsWithClob(markets, { deadline: _clobDeadline });
       clobEnrichedCount = markets.filter(m => m.clobEnriched).length;
-      if (!isJson) console.error(`🔗 CLOB enrichment: ${clobEnrichedCount}/${markets.length} markets enriched`);
+      if (!isJson) console.error(`🔗 CLOB enrichment: ${clobEnrichedCount}/${markets.length} markets enriched (pre-loop: ${Math.round(_preLoopElapsedMs/1000)}s elapsed)`);
     } catch (e) {
       if (!isJson) console.error(`⚠️ CLOB enrichment failed (non-fatal): ${e.message}`);
     }
+  } else {
+    if (!isJson) console.error(`⚠️ CLOB enrichment skipped — pre-loop took ${Math.round(_preLoopElapsedMs/1000)}s (budget exhausted)`);
   }
 
   const diagnostics = {
@@ -1972,7 +1982,13 @@ async function scan() {
   const edges = [];
   const skipped = [];
   const calibration = loadCalibration();
-  const scanDeadline = Date.now() + 240000; // stop processing 60s before 300s SIGKILL
+  // Use remaining budget: stop 60s before the actual 600s kill timer.
+  // scanStart-relative so pre-loop time is accounted for (previously was Date.now()+240s
+  // which always added 240s on top of however long pre-loop took, causing 600s overrun).
+  const scanDeadline = Math.min(
+    scanStart.getTime() + 540000,   // hard cap: 540s from scan start (60s before 600s kill)
+    Date.now() + 480000             // soft cap: never more than 480s from now
+  );
   const forecastResolvedCitiesSet = new Set();
   const forecastMissingCitiesSet = new Set();
   const providerStatusSummary = {};

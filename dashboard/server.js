@@ -2630,6 +2630,11 @@ async function resolvePaperTrades() {
   let diagCount = 0;
 
   for (const [decisionKey, trade] of unresolved) {
+    // Skip stale test/placeholder entries that will never resolve (e.g. "test-123")
+    if (!trade.marketId || !/^\d+$/.test(String(trade.marketId))) {
+      addRationale(`⚠️ Skipping resolution check for non-numeric market ID: ${trade.marketId}`);
+      continue;
+    }
     await new Promise(r => setTimeout(r, 200)); // rate limit: ~5 req/s to avoid Gamma API throttling
     try {
       // Check if market has resolved via Gamma API.
@@ -4014,7 +4019,10 @@ function startBackgroundLoops() {
   }, 10 * 60 * 1000);
   setInterval(() => refreshTicker(), 120000);
   setInterval(() => syncBankrOpenPositions(() => {}, { force: true, maxPolls: 13, pollMs: 20000, attempts: 1, backoffBaseMs: 20000 }).catch(e => addRationale(`Bankr sync interval error: ${e.message}`)), 20 * 60 * 1000);
-  setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
+  // Staggered 10 min after sync so both intervals never fire simultaneously
+  setTimeout(() => {
+    setInterval(() => reconcileExposureWithBankr().catch(e => addRationale(`Reconcile interval error: ${e.message}`)), 20 * 60 * 1000);
+  }, 10 * 60 * 1000);
   // P2.5: Resolve paper trades every 30 minutes
   // Resolve immediately on startup (8s delay to let server finish initializing),
   // then every 30 minutes
