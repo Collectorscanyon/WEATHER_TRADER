@@ -1851,9 +1851,17 @@ async function scan() {
   let localDiscovery = { publicSearch: 0, slug: 0, deepPage: 0, temperaturePage: 0 };
   
   if (!isJson) console.error('🔍 Running canonical temperature page discovery...');
-  
+
   try {
-    temperaturePageResult = await discoverFromTemperaturePage({ debug: debugMarkets && !isJson });
+    // Hard 60s timeout on temperature page discovery — runGammaTemperatureValidation
+    // paginates Gamma events API with up to 101 calls and no internal timeout.
+    temperaturePageResult = await Promise.race([
+      discoverFromTemperaturePage({ debug: debugMarkets && !isJson }),
+      new Promise(resolve => setTimeout(() => {
+        console.error('⚠️ discoverFromTemperaturePage timeout (60s) — proceeding with existing markets');
+        resolve(null);
+      }, 60000))
+    ]);
     
     if (temperaturePageResult) {
       validatorPathResolved = temperaturePageResult.validatorPathResolved || validatorPathResolved;
