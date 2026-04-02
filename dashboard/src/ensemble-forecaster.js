@@ -48,6 +48,7 @@ async function fetchGFSEnsemble(lat, lon, targetDate, opts = {}) {
         latitude: lat,
         longitude: lon,
         hourly: 'temperature_2m',
+        models: 'gfs_seamless',   // REQUIRED: without this the API returns only the deterministic run (1 member, not 31)
         forecast_days: Math.min(7, opts.forecastDays || 7),
         timezone: 'auto'
       },
@@ -184,10 +185,19 @@ function calcEnsembleProbability(ensemble, market) {
 
   const metric = 'maxTempC'; // Polymarket weather = daily high
 
-  if (market.type === 'range') {
+  if (market.type === 'range' || market.type === 'range_c') {
     const [min, max] = String(market.threshold).split('-').map(Number);
-    const minC = fahrenheitToCelsius(min);
-    const maxC = fahrenheitToCelsius(max);
+    let minC, maxC;
+    if (market.type === 'range_c') {
+      // Threshold is already in Celsius — do NOT convert
+      minC = min; maxC = max;
+    } else if (Array.isArray(market.tempC) && market.tempC.length >= 2) {
+      // Pre-computed Celsius from template (most reliable)
+      minC = market.tempC[0]; maxC = market.tempC[1];
+    } else {
+      // Default: assume Fahrenheit (US markets)
+      minC = fahrenheitToCelsius(min); maxC = fahrenheitToCelsius(max);
+    }
     const result = ensembleRangeProbability(members, minC, maxC, metric);
     return { ...result, method: 'ensemble_range', rangeC: [minC, maxC] };
   }

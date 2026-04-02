@@ -668,7 +668,12 @@ function classifyMarket(question) {
     }
 
     if (rangeMatch) {
-      type = 'range';
+      // Detect unit: °C marker or non-Fahrenheit range (values ≤ 40 are almost certainly Celsius)
+      const hasCelsius = question.includes('°c') || question.includes(' c ') || question.toLowerCase().includes('celsius');
+      const rangeMin = parseInt(rangeMatch[1], 10);
+      // Values ≤ 40 can't be Fahrenheit weather temps (40°F = 4.4°C is plausible but 10-35 is clearly Celsius)
+      const looksLikeCelsius = rangeMin <= 40 && !question.includes('°f') && !question.toLowerCase().includes('fahrenheit');
+      type = (hasCelsius || looksLikeCelsius) ? 'range_c' : 'range';
       threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
     } else if (aboveMatch) {
       type = question.includes('°f') || question.includes('fahrenheit') ? 'above_f' : 'above';
@@ -988,7 +993,10 @@ function parseThresholdAndType(question = '') {
   const aboveMatch = q.match(/(\d+)\+|[>](\d+)|(\d+)\s*(?:°[fc])?\s*or\s*higher|(\d+)\s*(?:°[fc])?\s*or\s*above|above\s*(\d+)/i);
 
   if (rangeMatch) {
-    type = 'range';
+    const hasCelsius = q.includes('°c') || q.includes('celsius');
+    const rangeMin = parseInt(rangeMatch[1], 10);
+    const looksLikeCelsius = rangeMin <= 40 && !q.includes('°f') && !q.includes('fahrenheit');
+    type = (hasCelsius || looksLikeCelsius) ? 'range_c' : 'range';
     threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
   } else if (aboveMatch) {
     type = q.includes('°f') || q.includes('f ') || q.includes('fahrenheit') ? 'above_f' : 'above';
@@ -1468,7 +1476,7 @@ async function fetchEnsembleForecast(city, date) {
       try {
         await new Promise(r => setTimeout(r, 2000)); // wait 2s before fallback
         const fallbackRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
-          params: { latitude: lat, longitude: lon, hourly: 'temperature_2m', forecast_days: 7, timezone: 'auto' },
+          params: { latitude: lat, longitude: lon, hourly: 'temperature_2m', models: 'gfs_seamless', forecast_days: 7, timezone: 'auto' },
           timeout: 12000
         });
         const fh = fallbackRes?.data?.hourly;
@@ -1680,19 +1688,34 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
     }
   }
 
-  // Fallback: Gaussian CDF (original method)
+  // Fallback: Gaussian CDF (used when ensemble has <20 members)
   if (method === 'gaussian_fallback') {
-    if (market.type === 'range') {
+    if (market.type === 'range' || market.type === 'range_c') {
       const [min, max] = String(market.threshold).split('-').map(x => parseInt(x, 10));
-      const minC = (min - 32) * 5 / 9;
-      const maxC = (max - 32) * 5 / 9;
+      let minC, maxC;
+      if (market.type === 'range_c') {
+        // Threshold already in Celsius
+        minC = min; maxC = max;
+      } else if (Array.isArray(market.tempC) && market.tempC.length >= 2) {
+        // Pre-computed from template — most reliable, avoid double-conversion
+        minC = market.tempC[0]; maxC = market.tempC[1];
+      } else {
+        // Default: Fahrenheit (US markets without °C in question)
+        minC = (min - 32) * 5 / 9;
+        maxC = (max - 32) * 5 / 9;
+      }
       forecastProb = Math.max(0, Math.min(1, normalCdf(maxC, forecast, sigmaC) - normalCdf(minC, forecast, sigmaC)));
+      // Log if this is a suspiciously low probability with high market confidence
+      if (forecastProb < 0.05) {
+        console.error(`  ⚠️ CALIB: range market fProb=${(forecastProb*100).toFixed(1)}% | forecast=${forecast?.toFixed(1)}°C | range=[${minC?.toFixed(1)},${maxC?.toFixed(1)}]°C | sigma=${sigmaC.toFixed(2)} | type=${market.type}`);
+      }
     } else if (market.type === 'above_f') {
       const targetC = (market.threshold - 32) * 5 / 9;
       forecastProb = 1 - normalCdf(targetC, forecast, sigmaC);
     } else if (market.type === 'above') {
       forecastProb = 1 - normalCdf(market.threshold, forecast, sigmaC);
     } else {
+      // Single-degree target: ±0.75°C band (wider than original ±0.5 to avoid extreme probs)
       const low = market.threshold - 0.75;
       const high = market.threshold + 0.75;
       forecastProb = Math.max(0, Math.min(1, normalCdf(high, forecast, sigmaC) - normalCdf(low, forecast, sigmaC)));
@@ -2092,7 +2115,13 @@ async function scan() {
     const avgMae = sourceNames.length
       ? sourceNames.reduce((acc, s) => acc + (sourceMae[s] || 2.4), 0) / sourceNames.length
       : 2.4;
-    const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
+    // sigma = forecast UNCERTAINTY, not just historical MAE.
+    // For Gaussian distribution: sigma = MAE * sqrt(π/2) ≈ MAE * 1.25.
+    // Model spread (how much sources disagree) adds additional uncertainty.
+    // Floor at 2.0°C: minimum inherent weather forecast uncertainty at any lead time.
+    // Ceiling at 6.0°C: very high spread / far-out forecast.
+    const rawSpread = parseFloat(forecast.modelSpread || '0');
+    const sigmaC = Math.max(2.0, Math.min(6.0, avgMae * 1.25 + rawSpread * 0.4));
 
     const { edge, forecastProb, direction, method, kelly, spreadFactor, spreadSigma } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC, forecast);
     
