@@ -1669,10 +1669,22 @@ function isBadEntry(edge) {
   const mktProb = Number(edge.marketProb || edge.marketProbPercent || 50);
   const direction = String(edge.direction || '');
   const edgePct = Number(edge.edge || 0);
+  const fProb = Number(edge.forecastProb ?? edge.fProb ?? edge.modelProb ?? -1);
 
   // Extreme prices: near-zero upside whether we win or lose
   if (direction.includes('YES') && mktProb < 5) return true;   // market already says near-certain NO
-  if (direction.includes('NO')  && mktProb > 95) return true;  // market already says near-certain YES
+
+  // BUY NO when market already prices YES at 75%+: systematic loser pattern.
+  // Trades at 75-95% mktProb with our model at ~1% were driving 17.9% win rate.
+  // The market is right at these extremes — our temperature threshold model is miscalibrated.
+  if (direction.includes('NO') && mktProb > 75) return true;
+
+  // Model/market extreme disagreement: fProb < 5% with mktProb > 70% almost always
+  // means model failure (bad threshold, unit conversion, stale data) — not a real edge.
+  if (fProb >= 0 && fProb < 5 && mktProb > 70) return true;
+
+  // Symmetric: fProb > 95% with mktProb < 30% — same failure mode on the YES side.
+  if (fProb >= 0 && fProb > 95 && mktProb < 30) return true;
 
   // Low-probability YES bets (5–25¢): require meaningful edge to trade.
   // Removed the old double-gate (edge≥45 AND forecast≥60) — that was blocking even 40% edge trades.
