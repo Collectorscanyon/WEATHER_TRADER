@@ -1675,21 +1675,33 @@ function isBadEntry(edge) {
   if (direction.includes('YES') && mktProb < 5) return true;   // market already says near-certain NO
 
   // BUY NO when market already prices YES at 75%+: systematic loser pattern.
-  // Trades at 75-95% mktProb with our model at ~1% were driving 17.9% win rate.
-  // The market is right at these extremes — our temperature threshold model is miscalibrated.
   if (direction.includes('NO') && mktProb > 75) return true;
 
-  // Model/market extreme disagreement: fProb < 5% with mktProb > 70% almost always
-  // means model failure (bad threshold, unit conversion, stale data) — not a real edge.
+  // Model/market extreme disagreement: fProb < 5% with mktProb > 70% = model failure
   if (fProb >= 0 && fProb < 5 && mktProb > 70) return true;
 
-  // Symmetric: fProb > 95% with mktProb < 30% — same failure mode on the YES side.
+  // Symmetric: fProb > 95% with mktProb < 30% — model artifact on YES side
   if (fProb >= 0 && fProb > 95 && mktProb < 30) return true;
 
-  // Low-probability YES bets (5–25¢): require meaningful edge to trade.
-  // Removed the old double-gate (edge≥45 AND forecast≥60) — that was blocking even 40% edge trades.
-  if (direction.includes('YES') && mktProb < 25) {
-    if (edgePct < 20) return true; // still require at least 20% edge in this range
+  // ─── Range bucket markets ("between X-Y°F") require stricter entry rules ───
+  // Research: gopfan2 ($2M+ profit on Polymarket weather) only enters:
+  //   YES: below 15¢ — only genuine long shots worth the risk
+  //   NO:  only when model is highly confident bucket misses (fProb < 15%)
+  // At 29¢, a narrow 1°F bucket has insufficient expected return for the variance.
+  // fProb=99% on a 1°F bucket is a model artifact — GFS ensemble can't all land in 0.56°C.
+  const marketText = String(edge.market || edge.question || '').toLowerCase();
+  const isRangeBucket = marketText.includes(' between ') || /\d+-\d+/.test(marketText);
+  if (isRangeBucket) {
+    // BUY YES on range bucket: only when severely underpriced (<15¢)
+    if (direction.includes('YES') && mktProb >= 15) return true;
+    // BUY NO on range bucket: model must be confident (fProb < 15%) about the miss
+    // Trades with fProb=13-26% on range buckets have been consistent losers
+    if (direction.includes('NO') && fProb >= 0 && fProb >= 15) return true;
+  }
+
+  // Low-probability YES bets (5–25¢) on non-range markets: require meaningful edge
+  if (!isRangeBucket && direction.includes('YES') && mktProb < 25) {
+    if (edgePct < 20) return true;
   }
 
   return false;
