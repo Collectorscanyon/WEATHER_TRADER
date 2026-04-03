@@ -26,6 +26,39 @@ const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const FORECAST_CACHE_TTL_MS = Math.max(0, Number(process.env.FORECAST_CACHE_TTL_MS || 600000));
 const forecastCache = new Map();
 
+// Open-Meteo concurrency limiter — max 3 parallel requests to avoid HTTP 429 rate limits.
+// Uses a simple semaphore; no npm dependencies required.
+const OPEN_METEO_CONCURRENCY = 3;
+let _omActive = 0;
+const _omQueue = [];
+function openMeteoThrottle(fn) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      _omActive++;
+      try {
+        // Retry once on 429 with a 2s backoff before giving up
+        let result;
+        try {
+          result = await fn();
+        } catch (e) {
+          if (e?.response?.status === 429) {
+            await new Promise(r => setTimeout(r, 2000));
+            result = await fn();
+          } else {
+            throw e;
+          }
+        }
+        resolve(result);
+      } catch (e) { reject(e); } finally {
+        _omActive--;
+        if (_omQueue.length > 0) _omQueue.shift()();
+      }
+    };
+    if (_omActive < OPEN_METEO_CONCURRENCY) run();
+    else _omQueue.push(run);
+  });
+}
+
 // Load heuristic calibrator if available (NOT a trained ML model)
 let mlForecaster = null;
 try {
@@ -171,6 +204,10 @@ function getForecastCacheKey(providerKey, locationKey, date) {
   return `${providerKey}:${locationKey}:${date}`;
 }
 
+// Failure TTL is much shorter than success TTL — prevents cascading failures across scans.
+// A rate-limited response shouldn't block retries for 10 minutes.
+const FORECAST_FAILURE_CACHE_TTL_MS = 90_000; // 90 seconds
+
 async function withForecastCache(providerKey, locationKey, date, producer) {
   if (!(FORECAST_CACHE_TTL_MS > 0)) return producer();
   const cacheKey = getForecastCacheKey(providerKey, locationKey, date);
@@ -182,7 +219,10 @@ async function withForecastCache(providerKey, locationKey, date, producer) {
     return cachedValue;
   }
   const value = await producer();
-  forecastCache.set(cacheKey, { expiresAt: now + FORECAST_CACHE_TTL_MS, value: cloneCachedValue(value) });
+  // Only cache successes for the full TTL; cache failures for 90s to allow recovery
+  const isSuccess = value && value.status === 'ok';
+  const ttl = isSuccess ? FORECAST_CACHE_TTL_MS : FORECAST_FAILURE_CACHE_TTL_MS;
+  forecastCache.set(cacheKey, { expiresAt: now + ttl, value: cloneCachedValue(value) });
   return value;
 }
 
@@ -822,7 +862,7 @@ function buildMarketAlignedForecast({ minTempC, maxTempC, source, confidence, ma
 async function fetchOpenMeteo(lat, lon, date, resolvedCityKey = 'unknown') {
   return withForecastCache('openmeteo', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
     try {
-      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      const res = await openMeteoThrottle(() => axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
@@ -830,8 +870,8 @@ async function fetchOpenMeteo(lat, lon, date, resolvedCityKey = 'unknown') {
           forecast_days: 16,
           timezone: 'auto'
         },
-        timeout: 10000
-      });
+        timeout: 12000
+      }));
 
       const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
       if (!aggregate.found) {
@@ -860,8 +900,8 @@ async function fetchWttrIn(city, date, resolvedCityKey = 'unknown') {
   return withForecastCache('wttr', resolvedCityKey, date, async () => {
     try {
       const res = await axios.get(`https://wttr.in/${encodeURIComponent(city)}?format=j1`, {
-        timeout: 10000,
-        headers: { 'User-Agent': 'WeatherClaw/1.0' }
+        timeout: 6000,
+        headers: { 'User-Agent': 'WeatherTrader/1.0 (github.com/collectorscanyon/weather_trader)' }
       });
 
       const forecast = pickWttrForecastDay(res.data.weather, date);
@@ -1309,7 +1349,7 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
     }
 
     try {
-      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      const res = await openMeteoThrottle(() => axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
@@ -1318,8 +1358,8 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
           models: 'gfs_seamless',
           timezone: 'auto'
         },
-        timeout: 10000
-      });
+        timeout: 12000
+      }));
 
       const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
       if (!aggregate.found) return makeSourceOutcome('NOAA', { status: 'fail', reason: aggregate.reason, providerKey: 'noaa' });
@@ -1393,7 +1433,7 @@ async function fetchXweather(city, date, lat, lon, resolvedCityKey = 'unknown') 
 async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
   return withForecastCache('openmeteo_ecmwf', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
     try {
-      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      const res = await openMeteoThrottle(() => axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
@@ -1402,8 +1442,8 @@ async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
           models: 'ecmwf_ifs04',
           timezone: 'auto'
         },
-        timeout: 10000
-      });
+        timeout: 12000
+      }));
 
       const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
       if (!aggregate.found) {
