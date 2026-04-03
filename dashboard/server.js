@@ -1642,6 +1642,32 @@ async function runQuickEdgeWithSpawn(spawnFn = spawn) {
           addRationale(`Calibration applied: ${topCal.market} (samples ${topCal.calibrationSamplesCity || 0}) → Conf ${topCal.preCalibrationConfidence || topCal.confidence}% → ${topCal.confidence}%`);
         }
         addRationale(`Scan complete: ${allEdges.length} candidates, ${(data.edges || []).length} autotrade-qualified.`);
+
+        // Forecast health diagnostics — surface to dashboard rationale feed
+        const fStatus = data.forecastProviderStatus || 'unknown';
+        const noFcst = Number(data.noForecastCount || data.forecastFailureSummary?.noForecastCount || 0);
+        const totalMkts = Number(data.totalMarkets || 0);
+        if (fStatus !== 'ok' || noFcst > 0) {
+          addRationale(`⚠️ Forecast status: ${fStatus} — ${noFcst}/${totalMkts} markets missing forecast`);
+        }
+        const pss = data.providerStatusSummary || {};
+        const providerLines = Object.entries(pss).map(([prov, d]) => {
+          const contrib = d.contributions || 0;
+          const topStatus = Object.entries(d.statuses || {}).sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s}×${n}`).join(',');
+          const topReason = Object.entries(d.reasons || {}).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r, n]) => `${r}×${n}`).join(',');
+          return `${prov}: ok=${contrib} [${topStatus}]${topReason ? ' reasons=' + topReason : ''}`;
+        });
+        if (providerLines.length > 0) {
+          addRationale(`  Providers: ${providerLines.join(' | ')}`);
+        }
+        const coordsMissing = Number(data.forecastFailureSummary?.coordsMissingCount || 0);
+        if (coordsMissing > 0) {
+          const noCoordCities = (data.citiesAttempted || []).filter(c => {
+            // We can't call resolveCityCoords here, just report the count
+            return false;
+          });
+          addRationale(`  Coords missing for ${coordsMissing} cities — add to CITY_COORDS in quick-edge.js`);
+        }
         return finalize({ success: true, data: lastScan });
       } catch (e) {
         addRationale(`Scan parse error: ${e.message}`);
