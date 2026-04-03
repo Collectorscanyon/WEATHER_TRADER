@@ -2346,6 +2346,16 @@ async function scan() {
   const tierB = edges.filter(e => e.tradeEligible === true && e.edge >= LEAD_EDGE && e.overallConfidence >= LEAD_CONF && !tierA.find(a => a.id === e.id)).map(e => ({ ...e, tier: 'TIER_B' }));
   const tierC = edges.filter(e => !tierA.find(a => a.id === e.id) && !tierB.find(b => b.id === e.id)).map(e => ({ ...e, tier: 'TIER_C' }));
 
+  // Log why each tier C candidate didn't qualify — critical for diagnosing 0-autotrade-qualified
+  for (const e of tierC.slice(0, 20)) {
+    const reasons = [];
+    if (e.tradeEligible !== true) reasons.push(`tradeEligible=false(${e.excludedReason || 'unknown'})`);
+    else if (e.edge < LEAD_EDGE) reasons.push(`edge=${e.edge?.toFixed(1)}%<${LEAD_EDGE}%`);
+    else if (e.overallConfidence < LEAD_CONF) reasons.push(`conf=${e.overallConfidence?.toFixed(0)}%<${LEAD_CONF}%`);
+    else if (!e.goodPrice) reasons.push(`badPrice(spread=${e.spreadPercent?.toFixed(1)}%,liq=${e.liquidity})`);
+    console.error(`  ⬇️ TIER_C: ${(e.market || e.question || '').slice(0, 60)} → ${e.direction} edge=${e.edge?.toFixed(1)}% conf=${e.overallConfidence?.toFixed(0)}% | ${reasons.join('; ')}`);
+  }
+
   const primaryEdges = mode === 'research' ? [...tierA, ...tierB] : tierA;
   
   if (isJson) {
