@@ -23,7 +23,9 @@ const { pathToFileURL } = require('url');
 const ROOT = path.join(__dirname);
 const STATE_DIR = path.join(ROOT, 'state');
 const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
-const FORECAST_CACHE_TTL_MS = Math.max(0, Number(process.env.FORECAST_CACHE_TTL_MS || 600000));
+// 30-minute success cache: forecasts don't meaningfully change in 10 min and this
+// cuts Open-Meteo calls by 3× compared to the old 10-min TTL.
+const FORECAST_CACHE_TTL_MS = Math.max(0, Number(process.env.FORECAST_CACHE_TTL_MS || 1800000));
 const forecastCache = new Map();
 
 // Open-Meteo concurrency limiter — max 3 parallel requests to avoid HTTP 429 rate limits.
@@ -731,8 +733,7 @@ function classifyMarket(question) {
     const effectiveCity = isGlobalTemp ? 'dallas' : city;
     
     const classification = classifyMarket(market.question);
-    
-    allMarkets.push({
+    const broadScanDraft = {
       id: market.id,
       city: effectiveCity,
       question: market.question,
@@ -755,7 +756,14 @@ function classifyMarket(question) {
       outcomes: market.outcomes,
       clob_token_ids: market.clob_token_ids,
       tokens: market.tokens
-    });
+    };
+    // Apply eligibility check — gamma_broad_scan local city markets with a resolved city are tradeable
+    const eligibility = determineTradeEligibility(broadScanDraft);
+    broadScanDraft.tradeEligible = eligibility.tradeEligible;
+    if (!eligibility.tradeEligible && eligibility.excludedReason) {
+      broadScanDraft.excludedReason = eligibility.excludedReason;
+    }
+    allMarkets.push(broadScanDraft);
   }
 
   if (debug && allMarkets.length === 0 && debugCandidates.length) {
@@ -1058,19 +1066,32 @@ function isQualifiedGammaEvent(event, now = new Date()) {
 }
 
 function determineTradeEligibility(market) {
-  if (market.discoverySource !== 'gamma_tag_103040') {
-    return { tradeEligible: false, excludedReason: market.excludedReason || 'non-canonical discovery source' };
-  }
   if (market.marketClass !== 'local_city_temperature') {
     return { tradeEligible: false, excludedReason: market.excludedReason || 'non-local temperature market' };
-  }
-  if (market.eventQualified !== true) {
-    return { tradeEligible: false, excludedReason: market.excludedReason || 'event not qualified' };
   }
   if (market.marketHydrationComplete !== true) {
     return { tradeEligible: false, excludedReason: market.excludedReason || 'market hydration incomplete' };
   }
-  return { tradeEligible: true, excludedReason: null };
+
+  // Canonical path: gamma_tag_103040 markets are fully trusted
+  if (market.discoverySource === 'gamma_tag_103040') {
+    if (market.eventQualified !== true) {
+      return { tradeEligible: false, excludedReason: 'event not qualified' };
+    }
+    return { tradeEligible: true, excludedReason: null };
+  }
+
+  // Broad scan: accept properly-hydrated gamma_broad_scan markets (US + international cities)
+  // These are real Polymarket markets found via Gamma search, just not on the curated page seeds.
+  if (market.discoverySource === 'gamma_broad_scan') {
+    // Must have a resolved city so we can fetch a forecast
+    if (!market.city) {
+      return { tradeEligible: false, excludedReason: 'city not resolved' };
+    }
+    return { tradeEligible: true, excludedReason: null };
+  }
+
+  return { tradeEligible: false, excludedReason: market.excludedReason || 'non-canonical discovery source' };
 }
 
 async function fetchTemperaturePageReconciliation({ debug = false } = {}) {
@@ -1430,46 +1451,57 @@ async function fetchXweather(city, date, lat, lon, resolvedCityKey = 'unknown') 
   });
 }
 
-async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
-  return withForecastCache('openmeteo_ecmwf', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
+// MET.no (Norwegian Meteorological Institute) — free, no API key, global, hourly 10-day forecast.
+// Replaces Open-Meteo ECMWF to reduce Open-Meteo quota usage by 50%.
+// API: https://api.met.no/weatherapi/locationforecast/2.0/compact
+async function fetchMetNo(lat, lon, city, date, resolvedCityKey = 'unknown') {
+  return withForecastCache('metno', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
     try {
-      const res = await openMeteoThrottle(() => axios.get('https://api.open-meteo.com/v1/forecast', {
-        params: {
-          latitude: lat,
-          longitude: lon,
-          hourly: 'temperature_2m',
-          forecast_days: 16,
-          models: 'ecmwf_ifs04',
-          timezone: 'auto'
+      const res = await axios.get('https://api.met.no/weatherapi/locationforecast/2.0/compact', {
+        params: { lat: lat.toFixed(4), lon: lon.toFixed(4) },
+        headers: {
+          'User-Agent': 'WeatherTrader/1.0 github.com/collectorscanyon/weather_trader',
+          'Accept': 'application/json'
         },
         timeout: 12000
-      }));
+      });
 
-      const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
-      if (!aggregate.found) {
-        return makeSourceOutcome('ECMWF', { status: 'fail', reason: aggregate.reason, provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
+      const timeseries = res?.data?.properties?.timeseries;
+      if (!Array.isArray(timeseries) || timeseries.length === 0) {
+        return makeSourceOutcome('MET.no', { status: 'fail', reason: 'no_timeseries', providerKey: 'metno' });
       }
 
-      const payloadFailureReason = getECMWFPayloadFailureReason(aggregate.minTemp, aggregate.maxTemp);
-      if (payloadFailureReason) {
-        return makeSourceOutcome('ECMWF', { status: 'fail', reason: payloadFailureReason, provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
+      // Extract hourly air_temperature for the target date
+      const temps = [];
+      for (const entry of timeseries) {
+        if (entry.time && entry.time.startsWith(date)) {
+          const t = entry?.data?.instant?.details?.air_temperature;
+          if (Number.isFinite(t)) temps.push(t);
+        }
       }
 
-      return makeSourceOutcome('ECMWF', {
-        provider: 'Open-Meteo ECMWF',
-        providerKey: 'openmeteo_ecmwf',
+      if (temps.length === 0) {
+        // MET.no only covers 10 days; try next available if date not found
+        return makeSourceOutcome('MET.no', { status: 'fail', reason: 'target_date_not_found', providerKey: 'metno' });
+      }
+
+      const minC = Math.min(...temps);
+      const maxC = Math.max(...temps);
+
+      return makeSourceOutcome('MET.no', {
+        providerKey: 'metno',
         forecast: buildMarketAlignedForecast({
-          minTempC: aggregate.minTemp,
-          maxTempC: aggregate.maxTemp,
-          source: 'ECMWF',
-          confidence: 0.90,
+          minTempC: minC,
+          maxTempC: maxC,
+          source: 'MET.no',
+          confidence: 0.88,
           matchedDate: date,
           timeBasis: 'hourly_local_day',
-          sampleCount: aggregate.sampleCount
+          sampleCount: temps.length
         })
       });
     } catch (e) {
-      return makeSourceOutcome('ECMWF', { status: 'fail', reason: sanitizeSourceReason(e), provider: 'Open-Meteo ECMWF', providerKey: 'openmeteo_ecmwf' });
+      return makeSourceOutcome('MET.no', { status: 'fail', reason: sanitizeSourceReason(e), providerKey: 'metno' });
     }
   });
 }
@@ -1490,9 +1522,10 @@ async function fetchEnsembleForecast(city, date) {
 
   const { lat, lon } = coords;
 
-  // Fetch all sources in parallel (including GFS 31-member ensemble)
+  // Fetch all sources in parallel
+  // MET.no replaces ECMWF to halve Open-Meteo API quota usage
   const outcomes = await Promise.all([
-    fetchECMWF(lat, lon, city, date, coords.cityKey),
+    fetchMetNo(lat, lon, city, date, coords.cityKey),
     fetchOpenMeteo(lat, lon, date, coords.cityKey),
     fetchNOAA(city, date, coords.cityKey),
     fetchXweather(city, date, lat, lon, coords.cityKey),
