@@ -1476,7 +1476,7 @@ async function fetchEnsembleForecast(city, date) {
       try {
         await new Promise(r => setTimeout(r, 2000)); // wait 2s before fallback
         const fallbackRes = await axios.get('https://ensemble-api.open-meteo.com/v1/ensemble', {
-          params: { latitude: lat, longitude: lon, hourly: 'temperature_2m', models: 'gfs_seamless', forecast_days: 7, timezone: 'auto' },
+          params: { latitude: lat, longitude: lon, hourly: 'temperature_2m', forecast_days: 7, timezone: 'auto' },
           timeout: 12000
         });
         const fh = fallbackRes?.data?.hourly;
@@ -1533,6 +1533,7 @@ async function fetchEnsembleForecast(city, date) {
   if (process.env.ENSEMBLE_DEBUG === 'true') console.error('Statuses:', diagnostics.sourceStatus);
 
   for (const outcome of outcomes.filter(outcome => outcome.status !== 'ok')) {
+    console.error(`  ❌ Source ${outcome.name} failed for ${city}/${date}: ${outcome.reason || outcome.status}`);
     if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${outcome.name}: ${outcome.status} (${outcome.reason || 'no_data'})`);
   }
 

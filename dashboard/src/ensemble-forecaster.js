@@ -48,7 +48,6 @@ async function fetchGFSEnsemble(lat, lon, targetDate, opts = {}) {
         latitude: lat,
         longitude: lon,
         hourly: 'temperature_2m',
-        models: 'gfs_seamless',   // REQUIRED: without this the API returns only the deterministic run (1 member, not 31)
         forecast_days: Math.min(7, opts.forecastDays || 7),
         timezone: 'auto'
       },
