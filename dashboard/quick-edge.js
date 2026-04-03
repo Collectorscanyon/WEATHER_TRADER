@@ -26,6 +26,39 @@ const CALIBRATION_FILE = path.join(STATE_DIR, 'confidence-calibration.json');
 const FORECAST_CACHE_TTL_MS = Math.max(0, Number(process.env.FORECAST_CACHE_TTL_MS || 600000));
 const forecastCache = new Map();
 
+// Open-Meteo concurrency limiter — max 3 parallel requests to avoid HTTP 429 rate limits.
+// Uses a simple semaphore; no npm dependencies required.
+const OPEN_METEO_CONCURRENCY = 3;
+let _omActive = 0;
+const _omQueue = [];
+function openMeteoThrottle(fn) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      _omActive++;
+      try {
+        // Retry once on 429 with a 2s backoff before giving up
+        let result;
+        try {
+          result = await fn();
+        } catch (e) {
+          if (e?.response?.status === 429) {
+            await new Promise(r => setTimeout(r, 2000));
+            result = await fn();
+          } else {
+            throw e;
+          }
+        }
+        resolve(result);
+      } catch (e) { reject(e); } finally {
+        _omActive--;
+        if (_omQueue.length > 0) _omQueue.shift()();
+      }
+    };
+    if (_omActive < OPEN_METEO_CONCURRENCY) run();
+    else _omQueue.push(run);
+  });
+}
+
 // Load heuristic calibrator if available (NOT a trained ML model)
 let mlForecaster = null;
 try {
@@ -171,6 +204,10 @@ function getForecastCacheKey(providerKey, locationKey, date) {
   return `${providerKey}:${locationKey}:${date}`;
 }
 
+// Failure TTL is much shorter than success TTL — prevents cascading failures across scans.
+// A rate-limited response shouldn't block retries for 10 minutes.
+const FORECAST_FAILURE_CACHE_TTL_MS = 90_000; // 90 seconds
+
 async function withForecastCache(providerKey, locationKey, date, producer) {
   if (!(FORECAST_CACHE_TTL_MS > 0)) return producer();
   const cacheKey = getForecastCacheKey(providerKey, locationKey, date);
@@ -182,7 +219,10 @@ async function withForecastCache(providerKey, locationKey, date, producer) {
     return cachedValue;
   }
   const value = await producer();
-  forecastCache.set(cacheKey, { expiresAt: now + FORECAST_CACHE_TTL_MS, value: cloneCachedValue(value) });
+  // Only cache successes for the full TTL; cache failures for 90s to allow recovery
+  const isSuccess = value && value.status === 'ok';
+  const ttl = isSuccess ? FORECAST_CACHE_TTL_MS : FORECAST_FAILURE_CACHE_TTL_MS;
+  forecastCache.set(cacheKey, { expiresAt: now + ttl, value: cloneCachedValue(value) });
   return value;
 }
 
@@ -668,7 +708,12 @@ function classifyMarket(question) {
     }
 
     if (rangeMatch) {
-      type = 'range';
+      // Detect unit: °C marker or non-Fahrenheit range (values ≤ 40 are almost certainly Celsius)
+      const hasCelsius = question.includes('°c') || question.includes(' c ') || question.toLowerCase().includes('celsius');
+      const rangeMin = parseInt(rangeMatch[1], 10);
+      // Values ≤ 40 can't be Fahrenheit weather temps (40°F = 4.4°C is plausible but 10-35 is clearly Celsius)
+      const looksLikeCelsius = rangeMin <= 40 && !question.includes('°f') && !question.toLowerCase().includes('fahrenheit');
+      type = (hasCelsius || looksLikeCelsius) ? 'range_c' : 'range';
       threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
     } else if (aboveMatch) {
       type = question.includes('°f') || question.includes('fahrenheit') ? 'above_f' : 'above';
@@ -817,7 +862,7 @@ function buildMarketAlignedForecast({ minTempC, maxTempC, source, confidence, ma
 async function fetchOpenMeteo(lat, lon, date, resolvedCityKey = 'unknown') {
   return withForecastCache('openmeteo', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
     try {
-      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      const res = await openMeteoThrottle(() => axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
@@ -825,8 +870,8 @@ async function fetchOpenMeteo(lat, lon, date, resolvedCityKey = 'unknown') {
           forecast_days: 16,
           timezone: 'auto'
         },
-        timeout: 10000
-      });
+        timeout: 12000
+      }));
 
       const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
       if (!aggregate.found) {
@@ -855,8 +900,8 @@ async function fetchWttrIn(city, date, resolvedCityKey = 'unknown') {
   return withForecastCache('wttr', resolvedCityKey, date, async () => {
     try {
       const res = await axios.get(`https://wttr.in/${encodeURIComponent(city)}?format=j1`, {
-        timeout: 10000,
-        headers: { 'User-Agent': 'WeatherClaw/1.0' }
+        timeout: 6000,
+        headers: { 'User-Agent': 'WeatherTrader/1.0 (github.com/collectorscanyon/weather_trader)' }
       });
 
       const forecast = pickWttrForecastDay(res.data.weather, date);
@@ -988,7 +1033,10 @@ function parseThresholdAndType(question = '') {
   const aboveMatch = q.match(/(\d+)\+|[>](\d+)|(\d+)\s*(?:°[fc])?\s*or\s*higher|(\d+)\s*(?:°[fc])?\s*or\s*above|above\s*(\d+)/i);
 
   if (rangeMatch) {
-    type = 'range';
+    const hasCelsius = q.includes('°c') || q.includes('celsius');
+    const rangeMin = parseInt(rangeMatch[1], 10);
+    const looksLikeCelsius = rangeMin <= 40 && !q.includes('°f') && !q.includes('fahrenheit');
+    type = (hasCelsius || looksLikeCelsius) ? 'range_c' : 'range';
     threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
   } else if (aboveMatch) {
     type = q.includes('°f') || q.includes('f ') || q.includes('fahrenheit') ? 'above_f' : 'above';
@@ -1301,7 +1349,7 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
     }
 
     try {
-      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      const res = await openMeteoThrottle(() => axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
@@ -1310,8 +1358,8 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
           models: 'gfs_seamless',
           timezone: 'auto'
         },
-        timeout: 10000
-      });
+        timeout: 12000
+      }));
 
       const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
       if (!aggregate.found) return makeSourceOutcome('NOAA', { status: 'fail', reason: aggregate.reason, providerKey: 'noaa' });
@@ -1385,7 +1433,7 @@ async function fetchXweather(city, date, lat, lon, resolvedCityKey = 'unknown') 
 async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
   return withForecastCache('openmeteo_ecmwf', `${resolvedCityKey}:${lat.toFixed(4)},${lon.toFixed(4)}`, date, async () => {
     try {
-      const res = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      const res = await openMeteoThrottle(() => axios.get('https://api.open-meteo.com/v1/forecast', {
         params: {
           latitude: lat,
           longitude: lon,
@@ -1394,8 +1442,8 @@ async function fetchECMWF(lat, lon, city, date, resolvedCityKey = 'unknown') {
           models: 'ecmwf_ifs04',
           timezone: 'auto'
         },
-        timeout: 10000
-      });
+        timeout: 12000
+      }));
 
       const aggregate = aggregateHourlyTempsForTargetDate(res?.data?.hourly?.time, res?.data?.hourly?.temperature_2m, date);
       if (!aggregate.found) {
@@ -1525,6 +1573,7 @@ async function fetchEnsembleForecast(city, date) {
   if (process.env.ENSEMBLE_DEBUG === 'true') console.error('Statuses:', diagnostics.sourceStatus);
 
   for (const outcome of outcomes.filter(outcome => outcome.status !== 'ok')) {
+    console.error(`  ❌ Source ${outcome.name} failed for ${city}/${date}: ${outcome.reason || outcome.status}`);
     if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${outcome.name}: ${outcome.status} (${outcome.reason || 'no_data'})`);
   }
 
@@ -1680,19 +1729,34 @@ function calcEdge(forecast, market, midPrice, sigmaC = 2.0, ensembleData = null)
     }
   }
 
-  // Fallback: Gaussian CDF (original method)
+  // Fallback: Gaussian CDF (used when ensemble has <20 members)
   if (method === 'gaussian_fallback') {
-    if (market.type === 'range') {
+    if (market.type === 'range' || market.type === 'range_c') {
       const [min, max] = String(market.threshold).split('-').map(x => parseInt(x, 10));
-      const minC = (min - 32) * 5 / 9;
-      const maxC = (max - 32) * 5 / 9;
+      let minC, maxC;
+      if (market.type === 'range_c') {
+        // Threshold already in Celsius
+        minC = min; maxC = max;
+      } else if (Array.isArray(market.tempC) && market.tempC.length >= 2) {
+        // Pre-computed from template — most reliable, avoid double-conversion
+        minC = market.tempC[0]; maxC = market.tempC[1];
+      } else {
+        // Default: Fahrenheit (US markets without °C in question)
+        minC = (min - 32) * 5 / 9;
+        maxC = (max - 32) * 5 / 9;
+      }
       forecastProb = Math.max(0, Math.min(1, normalCdf(maxC, forecast, sigmaC) - normalCdf(minC, forecast, sigmaC)));
+      // Log if this is a suspiciously low probability with high market confidence
+      if (forecastProb < 0.05) {
+        console.error(`  ⚠️ CALIB: range market fProb=${(forecastProb*100).toFixed(1)}% | forecast=${forecast?.toFixed(1)}°C | range=[${minC?.toFixed(1)},${maxC?.toFixed(1)}]°C | sigma=${sigmaC.toFixed(2)} | type=${market.type}`);
+      }
     } else if (market.type === 'above_f') {
       const targetC = (market.threshold - 32) * 5 / 9;
       forecastProb = 1 - normalCdf(targetC, forecast, sigmaC);
     } else if (market.type === 'above') {
       forecastProb = 1 - normalCdf(market.threshold, forecast, sigmaC);
     } else {
+      // Single-degree target: ±0.75°C band (wider than original ±0.5 to avoid extreme probs)
       const low = market.threshold - 0.75;
       const high = market.threshold + 0.75;
       forecastProb = Math.max(0, Math.min(1, normalCdf(high, forecast, sigmaC) - normalCdf(low, forecast, sigmaC)));
@@ -2092,7 +2156,13 @@ async function scan() {
     const avgMae = sourceNames.length
       ? sourceNames.reduce((acc, s) => acc + (sourceMae[s] || 2.4), 0) / sourceNames.length
       : 2.4;
-    const sigmaC = Math.max(1.1, Math.min(3.5, avgMae + (parseFloat(forecast.modelSpread || '0') * 0.2)));
+    // sigma = forecast UNCERTAINTY, not just historical MAE.
+    // For Gaussian distribution: sigma = MAE * sqrt(π/2) ≈ MAE * 1.25.
+    // Model spread (how much sources disagree) adds additional uncertainty.
+    // Floor at 2.0°C: minimum inherent weather forecast uncertainty at any lead time.
+    // Ceiling at 6.0°C: very high spread / far-out forecast.
+    const rawSpread = parseFloat(forecast.modelSpread || '0');
+    const sigmaC = Math.max(2.0, Math.min(6.0, avgMae * 1.25 + rawSpread * 0.4));
 
     const { edge, forecastProb, direction, method, kelly, spreadFactor, spreadSigma } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC, forecast);
     
