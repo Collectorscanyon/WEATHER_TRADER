@@ -2038,6 +2038,21 @@ async function scan() {
     if (!isJson) console.error(`⚠️ CLOB enrichment skipped — pre-loop took ${Math.round(_preLoopElapsedMs/1000)}s (budget exhausted)`);
   }
 
+  // Post-merge eligibility override: all properly-resolved local city temperature markets
+  // should be tradeable regardless of discovery path. The canonical validator or broad scan
+  // may have set tradeEligible=false due to path-specific policy checks. Override here so
+  // the scoring pass sees the correct eligibility.
+  const nowMs = scanStart.getTime();
+  for (const m of markets) {
+    if (m.tradeEligible !== true && m.marketClass === 'local_city_temperature' && m.city) {
+      const coords = resolveCityCoords(m.city);
+      if (coords.found && m.endDate && new Date(m.endDate).getTime() > nowMs) {
+        m.tradeEligible = true;
+        m.excludedReason = null;
+      }
+    }
+  }
+
   const diagnostics = {
     mode,
     minHoursToResolution: MIN_HOURS,
