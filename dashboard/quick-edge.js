@@ -221,9 +221,13 @@ async function withForecastCache(providerKey, locationKey, date, producer) {
     return cachedValue;
   }
   const value = await producer();
-  // Only cache successes for the full TTL; cache failures for 90s to allow recovery
+  // Only cache successes for the full TTL; rate-limited responses for 6h (avoid quota re-exhaustion);
+  // other failures for 90s to allow recovery.
   const isSuccess = value && value.status === 'ok';
-  const ttl = isSuccess ? FORECAST_CACHE_TTL_MS : FORECAST_FAILURE_CACHE_TTL_MS;
+  const isRateLimit = value && value.reason === 'rate_limited';
+  const ttl = isSuccess ? FORECAST_CACHE_TTL_MS :
+    isRateLimit ? 6 * 60 * 60 * 1000 :  // 6 hours — don't retry Open-Meteo after daily quota hit
+    FORECAST_FAILURE_CACHE_TTL_MS;
   forecastCache.set(cacheKey, { expiresAt: now + ttl, value: cloneCachedValue(value) });
   return value;
 }
@@ -1376,7 +1380,6 @@ async function fetchNOAA(city, date, resolvedCityKey = null) {
           longitude: lon,
           hourly: 'temperature_2m',
           forecast_days: 16,
-          models: 'gfs_seamless',
           timezone: 'auto'
         },
         timeout: 12000
@@ -2044,11 +2047,23 @@ async function scan() {
   // the scoring pass sees the correct eligibility.
   const nowMs = scanStart.getTime();
   for (const m of markets) {
-    if (m.tradeEligible !== true && m.marketClass === 'local_city_temperature' && m.city) {
-      const coords = resolveCityCoords(m.city);
-      if (coords.found && m.endDate && new Date(m.endDate).getTime() > nowMs) {
-        m.tradeEligible = true;
-        m.excludedReason = null;
+    if (m.tradeEligible !== true && m.marketClass === 'local_city_temperature') {
+      // If city was not set by the discovery path (e.g. validator slug mismatch), try to
+      // detect it from the question text so this market can still be traded.
+      let cityKey = m.city || null;
+      if (!cityKey && m.question) {
+        const nq = normalizeCityKey(m.question);
+        for (const cn of Object.keys(CITY_COORDS)) {
+          if (nq.includes(cn)) { cityKey = cn; break; }
+        }
+      }
+      if (cityKey) {
+        const coords = resolveCityCoords(cityKey);
+        if (coords.found && m.endDate && new Date(m.endDate).getTime() > nowMs) {
+          if (!m.city) m.city = cityKey;  // backfill so forecast lookup works
+          m.tradeEligible = true;
+          m.excludedReason = null;
+        }
       }
     }
   }
