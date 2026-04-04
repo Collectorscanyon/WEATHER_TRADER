@@ -106,8 +106,8 @@ try {
 }
 
 const ENSEMBLE_BASE_WEIGHTS = Object.freeze({
-  ECMWF: 0.30,
-  'Open-Meteo': 0.40,
+  'MET.no': 0.35,       // replaces ECMWF — free, no key, global, very accurate
+  'Open-Meteo': 0.35,   // reduced from 0.40 to balance with MET.no
   NOAA: 0.20,
   Xweather: 0.05,
   'wttr.in': 0.05
@@ -146,9 +146,42 @@ const CITY_ALIASES = Object.freeze({
   'new york': 'nyc',
   'new york city': 'nyc',
   'nyc': 'nyc',
+  'new york ny': 'nyc',
   'sao paulo': 'sao paulo',
+  'sao paulo br': 'sao paulo',
   'tel aviv yafo': 'tel aviv',
-  'tel aviv': 'tel aviv'
+  'tel aviv': 'tel aviv',
+  'tel aviv il': 'tel aviv',
+  'london uk': 'london',
+  'london gb': 'london',
+  'london england': 'london',
+  'buenos aires ar': 'buenos aires',
+  'buenos aires argentina': 'buenos aires',
+  'hong kong hk': 'hong kong',
+  'sydney au': 'sydney',
+  'sydney australia': 'sydney',
+  'tokyo jp': 'tokyo',
+  'tokyo japan': 'tokyo',
+  'paris fr': 'paris',
+  'paris france': 'paris',
+  'munich de': 'munich',
+  'munich germany': 'munich',
+  'singapore sg': 'singapore',
+  'toronto ca': 'toronto',
+  'toronto canada': 'toronto',
+  'seoul kr': 'seoul',
+  'seoul south korea': 'seoul',
+  'chicago il': 'chicago',
+  'miami fl': 'miami',
+  'atlanta ga': 'atlanta',
+  'dallas tx': 'dallas',
+  'seattle wa': 'seattle',
+  'auckland nz': 'auckland',
+  'wellington nz': 'wellington',
+  'ankara tr': 'ankara',
+  'ankara turkey': 'ankara',
+  'shanghai cn': 'shanghai',
+  'shanghai china': 'shanghai'
 });
 
 function normalizeCityKey(value = '') {
@@ -1596,7 +1629,7 @@ async function fetchEnsembleForecast(city, date) {
     .filter(outcome => outcome.status === 'ok' && outcome.forecast)
     .map(outcome => ({
       name: outcome.name,
-      weight: _effectiveWeights[outcome.name] ?? ENSEMBLE_BASE_WEIGHTS[outcome.name],
+      weight: _effectiveWeights[outcome.name] ?? ENSEMBLE_BASE_WEIGHTS[outcome.name] ?? 0.10,
       forecast: outcome.forecast,
       confidence: outcome.forecast.confidence
     }));
@@ -2214,7 +2247,7 @@ async function scan() {
     const volumeUsd = parseFloat(marketData.volume || market.volume || 0);
     const liquidityUsd = parseFloat(marketData.liquidityNum || market.liquidity || 0);
 
-    const sourceMae = { ECMWF: 1.4, NOAA: 1.8, 'Open-Meteo': 2.0, 'wttr.in': 2.6 };
+    const sourceMae = { 'MET.no': 1.4, ECMWF: 1.4, NOAA: 1.8, 'Open-Meteo': 2.0, 'wttr.in': 2.6 };
     const sourceNames = (forecast.sources || []).map(s => s.name || s);
     const avgMae = sourceNames.length
       ? sourceNames.reduce((acc, s) => acc + (sourceMae[s] || 2.4), 0) / sourceNames.length
