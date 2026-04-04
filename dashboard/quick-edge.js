@@ -77,6 +77,7 @@ let settlementMapper = null;
 let brierTracker = null;
 let historicalArchive = null;
 let minimaxRefiner = null;
+let cityBiasTracker = null;
 try {
   ensembleForecaster = require('./src/ensemble-forecaster');
   kellySizer = require('./src/kelly-sizer');
@@ -84,7 +85,8 @@ try {
   brierTracker = require('./src/brier-tracker');
   historicalArchive = require('./src/historical-archive');
   minimaxRefiner = require('./src/minimax-refiner');
-  console.log('✅ All modules loaded: ensemble, Kelly, settlement, Brier, historical, Minimax');
+  cityBiasTracker = require('./src/city-bias-tracker');
+  console.log('✅ All modules loaded: ensemble, Kelly, settlement, Brier, historical, Minimax, city-bias');
 } catch (e) {
   console.warn('⚠️ Some modules missing:', e.message);
 }
@@ -2204,6 +2206,16 @@ async function scan() {
     }
   }
 
+  // Pass 2b: redeem city temperature bias predictions
+  if (cityBiasTracker) {
+    try {
+      const bStats = await cityBiasTracker.redeemPendingPredictions();
+      if (bStats.redeemed > 0) console.error(`[bias-tracker] redeemed ${bStats.redeemed} predictions (${bStats.failed} failed, ${bStats.skipped} not-yet-due)`);
+    } catch (e) {
+      console.error('[bias-tracker] redemption error (non-fatal):', e.message);
+    }
+  }
+
   if (minimaxRefiner) minimaxRefiner._callCount = 0; // reset per-scan Minimax call cap
   for (const market of markets) {
     if (Date.now() > scanDeadline) {
@@ -2253,6 +2265,18 @@ async function scan() {
       );
     }
 
+    // Pass 2b: store forecast temp for city bias calibration
+    if (cityBiasTracker && coordResolution.found && Number.isFinite(ensemble.maxTemp)) {
+      cityBiasTracker.storePrediction(
+        ensemble.resolvedCityKey || market.city,
+        market.date,
+        ensemble.maxTemp,
+        coordResolution.lat,
+        coordResolution.lon,
+        (ensemble.sources || []).map(s => s.name || s)
+      );
+    }
+
     if (!marketData) {
       marketDataMissingCount++;
       skipped.push({ market: market.question, reason: 'No market data' });
@@ -2286,8 +2310,8 @@ async function scan() {
     const sigmaC = Math.max(1.8, Math.min(5.0, avgMae * 1.25 + rawSpread * 0.2));
 
     // Station-to-market settlement offset: airports used for coords run warm/cool vs city-center.
-    // These corrections align forecast to what the market actually settles on.
-    const STATION_OFFSETS = {
+    // Hardcoded priors — replaced by learned bias from city-bias-tracker once 5+ samples exist.
+    const STATION_OFFSETS_PRIOR = {
       'london': -1.0,      // LHR airport runs ~1°C warmer than Central London settlement
       'paris': -0.5,       // CDG airport north of city, slight cool bias vs Parc Montsouris
       'new york': 0.5,     // JFK coastal, slightly cooler than urban Manhattan
@@ -2299,8 +2323,17 @@ async function scan() {
       'sydney': 0.0,
       'singapore': 0.0,
     };
-    const stationOffset = STATION_OFFSETS[forecast.resolvedCityKey || normalizeCityKey(market.city)] || 0;
-    const adjustedForecastTemp = (forecast.maxTemp ?? forecast.avgTemp) + stationOffset;
+    const resolvedCityKey = forecast.resolvedCityKey || normalizeCityKey(market.city);
+    const priorOffset = STATION_OFFSETS_PRIOR[resolvedCityKey] || 0;
+
+    // Get learned bias correction (falls back to prior when <5 samples)
+    const biasInfo = cityBiasTracker
+      ? cityBiasTracker.getBiasCorrection(resolvedCityKey, priorOffset)
+      : { correction: priorOffset, source: 'prior', sampleCount: 0 };
+
+    // adjustedForecastTemp = raw ensemble max − learned bias
+    // (positive bias means forecast runs warm → we subtract to correct downward)
+    const adjustedForecastTemp = (forecast.maxTemp ?? forecast.avgTemp) - biasInfo.correction;
 
     const { edge, forecastProb, direction, method, kelly, spreadFactor, spreadSigma } = calcEdge(adjustedForecastTemp, market, midPrice, sigmaC, forecast);
     
@@ -2333,7 +2366,8 @@ async function scan() {
     const marketProbPercent = Math.round(midPrice * 100);
     const forecastProbPercent = Math.round(finalForecastProb * 100);
     // Diagnostic: log every scored market so we can trace type/threshold/forecast/market mismatches
-    console.error(`  EDGE ${market.city||'?'} [${market.type}@${market.threshold}] raw=${forecast.maxTemp?.toFixed(1)}°C adj=${adjustedForecastTemp?.toFixed(1)}°C(${stationOffset>=0?'+':''}${stationOffset}) fProb=${forecastProbPercent}% mkt=${marketProbPercent}% edge=${edgePercent}% σ=${sigmaC?.toFixed(2)} src=${forecast.sources?.length||1} eligible=${market.tradeEligible} q="${(market.question||'').slice(0,50)}"`);
+    const _biasTag = `${biasInfo.source}[n=${biasInfo.sampleCount},corr=${biasInfo.correction>=0?'+':''}${biasInfo.correction?.toFixed(2)}]`;
+    console.error(`  EDGE ${market.city||'?'} [${market.type}@${market.threshold}] raw=${forecast.maxTemp?.toFixed(1)}°C adj=${adjustedForecastTemp?.toFixed(1)}°C bias=${_biasTag} fProb=${forecastProbPercent}% mkt=${marketProbPercent}% edge=${edgePercent}% σ=${sigmaC?.toFixed(2)} q="${(market.question||'').slice(0,48)}"`);
     const baseConfidence = Math.round(forecast.confidence * 100);
     const spreadPenalty = Math.min(15, Math.round(parseFloat(forecast.modelSpread || 0) * 2));
     const sourceBonus = Math.min(10, (forecast.sources?.length || 1) * 2);
@@ -2601,6 +2635,7 @@ async function scan() {
       providerStatusSummary,
       xweatherContributionCount,
       forecastProviderError,
+      cityBiasSummary: cityBiasTracker ? cityBiasTracker.getSummary() : null,
       citiesAttempted,
       forecastResolvedCities,
       forecastMissingCities,
