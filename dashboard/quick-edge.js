@@ -739,7 +739,9 @@ function classifyMarket(question) {
     let threshold = 0;
     const rangeMatch = question.match(/(\d+)-(\d+)[°\s]/);
     const singleMatch = question.match(/(\d+)[°\s]/);
-    const aboveMatch = question.match(/(\d+)\+|[>](\d+)|(\d+)\s*(?:°[fc])?\s*or\s*higher|(\d+)\s*(?:°[fc])?\s*or\s*above|above\s*(\d+)/i);
+    const aboveMatch = question.match(
+      /(\d+)\+|[>≥](\d+)|(\d+)\s*(?:°[fc])?\s*or\s*higher|(\d+)\s*(?:°[fc])?\s*or\s*above|(\d+)\s*(?:°[fc])?\s*or\s*more|above\s*(\d+)|exceed(?:s|ing)?\s*(\d+)|at\s*least\s*(\d+)|minimum\s+(?:of\s+)?(\d+)/i
+    );
 
     // DEBUG: log classification for markets with "or higher"
     if (question.includes('or higher') || question.includes('or above')) {
@@ -756,15 +758,13 @@ function classifyMarket(question) {
       threshold = `${rangeMatch[1]}-${rangeMatch[2]}`;
     } else if (aboveMatch) {
       type = question.includes('°f') || question.includes('fahrenheit') ? 'above_f' : 'above';
-      threshold = parseInt(aboveMatch[1] || aboveMatch[2] || aboveMatch[3] || aboveMatch[4] || aboveMatch[5], 10);
+      threshold = parseInt(aboveMatch.slice(1).find(g => g != null), 10);
     } else if (singleMatch) {
       threshold = parseInt(singleMatch[1], 10);
     }
 
-    // DEBUG: log final type
-    if (question.includes('or higher') || question.includes('or above')) {
-      console.error(`  CLASSIFY RESULT: type=${type} threshold=${threshold} | °f=${question.includes('°f')} °F=${question.includes('°F')}`);
-    }
+    // Log type classification for all markets to diagnose edge quality
+    console.error(`  SCAN: "${(market.question || '').slice(0, 70)}" | type=${type} thr=${threshold} city=${city || 'none'}`);
 
     // For global temperature markets, use London as representative
     const effectiveCity = isGlobalTemp ? 'dallas' : city;
@@ -1679,15 +1679,41 @@ async function fetchEnsembleForecast(city, date) {
   const temps = [];
   const activeSourceWeights = {};
 
+  let validWeightSum = 0;
   for (const source of sources) {
-    const weight = source.weight / totalWeight;
-    activeSourceWeights[sourceFieldKey(source.name)] = Math.round(weight * 10000) / 10000;
-    weightedTemp += source.forecast.avgTemp * weight;
-    weightedMin += source.forecast.minTemp * weight;
-    weightedMax += source.forecast.maxTemp * weight;
-    weightedConfidence += source.confidence * weight;
-    temps.push(source.forecast.avgTemp);
-    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${source.name}: ✓ avgTemp=${source.forecast.avgTemp?.toFixed(1)}°C weight=${activeSourceWeights[sourceFieldKey(source.name)]}`);
+    const rawWeight = source.weight;
+    const avgT = source.forecast?.avgTemp;
+    const minT = source.forecast?.minTemp;
+    const maxT = source.forecast?.maxTemp;
+    const conf = source.forecast?.confidence;
+    // Skip any source whose temperature is not a finite number — guards against NaN poisoning
+    if (!Number.isFinite(avgT) || !Number.isFinite(maxT)) {
+      console.error(`  ⚠️ Skipping ${source.name} from ensemble: avgTemp=${avgT} maxTemp=${maxT} (non-finite)`);
+      continue;
+    }
+    validWeightSum += rawWeight;
+    const weight = rawWeight; // will be normalized by validWeightSum below
+    activeSourceWeights[sourceFieldKey(source.name)] = rawWeight;
+    weightedTemp += avgT * weight;
+    weightedMin += (Number.isFinite(minT) ? minT : avgT) * weight;
+    weightedMax += maxT * weight;
+    weightedConfidence += (Number.isFinite(conf) ? conf : 0.8) * weight;
+    temps.push(avgT);
+    if (process.env.ENSEMBLE_DEBUG === 'true') console.error(`  ${source.name}: ✓ avgTemp=${avgT?.toFixed(1)}°C weight=${rawWeight}`);
+  }
+  // Normalize by actual sum of valid weights (not total, which may include skipped sources)
+  if (validWeightSum > 0) {
+    weightedTemp /= validWeightSum;
+    weightedMin /= validWeightSum;
+    weightedMax /= validWeightSum;
+    weightedConfidence /= validWeightSum;
+    for (const k of Object.keys(activeSourceWeights)) {
+      activeSourceWeights[k] = Math.round(activeSourceWeights[k] / validWeightSum * 10000) / 10000;
+    }
+  } else {
+    // No valid sources after NaN filtering — this shouldn't happen since sources filtered by status===ok
+    console.error('  ⚠️ All sources had non-finite temperatures after NaN guard — ensemble unavailable');
+    return { available: false, city, resolvedCityKey: coords.cityKey, coordSource: coords.coordSource, date, rawSources: [], sources: [], sourceStatus: diagnostics.sourceStatus, sourceValues: diagnostics.sourceValues, sourceReasons: diagnostics.sourceReasons, providerStatusDetails: diagnostics.providerStatusDetails, ensembleSourceCount: 0, ensembleDegraded: true, ensembleFailureReasons: ['all_sources_nan'], activeWeights: {}, activeSourceWeights: {}, baseSourceWeights: Object.fromEntries(Object.entries(ENSEMBLE_BASE_WEIGHTS).map(([n, w]) => [sourceFieldKey(n), w])), modelSpread: null };
   }
   if (process.env.ENSEMBLE_DEBUG === 'true') console.error('===========================');
 
@@ -1706,7 +1732,7 @@ async function fetchEnsembleForecast(city, date) {
     minTemp: weightedMin,
     maxTemp: weightedMax,
     confidence: finalConfidence,
-    sources: sources.map(s => ({ name: s.name, temp: s.forecast.avgTemp.toFixed(1) })),
+    sources: sources.filter(s => Number.isFinite(s.forecast?.avgTemp)).map(s => ({ name: s.name, temp: s.forecast.avgTemp.toFixed(1) })),
     rawSources: sources,
     sourceStatus: diagnostics.sourceStatus,
     sourceValues: diagnostics.sourceValues,
@@ -2247,20 +2273,36 @@ async function scan() {
     const volumeUsd = parseFloat(marketData.volume || market.volume || 0);
     const liquidityUsd = parseFloat(marketData.liquidityNum || market.liquidity || 0);
 
-    const sourceMae = { 'MET.no': 1.4, ECMWF: 1.4, NOAA: 1.8, 'Open-Meteo': 2.0, 'wttr.in': 2.6 };
+    const sourceMae = { 'MET.no': 1.4, ECMWF: 1.4, NOAA: 1.8, 'Open-Meteo': 2.0, Xweather: 2.0, 'wttr.in': 2.6 };
     const sourceNames = (forecast.sources || []).map(s => s.name || s);
     const avgMae = sourceNames.length
       ? sourceNames.reduce((acc, s) => acc + (sourceMae[s] || 2.4), 0) / sourceNames.length
       : 2.4;
-    // sigma = forecast UNCERTAINTY, not just historical MAE.
-    // For Gaussian distribution: sigma = MAE * sqrt(π/2) ≈ MAE * 1.25.
-    // Model spread (how much sources disagree) adds additional uncertainty.
-    // Floor at 2.0°C: minimum inherent weather forecast uncertainty at any lead time.
-    // Ceiling at 6.0°C: very high spread / far-out forecast.
+    // sigma = forecast uncertainty. MAE * 1.25 converts to Gaussian sigma.
+    // Model spread is weighted at 0.2 (was 0.4) — reduce inflation from source disagreement.
+    // Floor at 1.8°C (slightly below old 2.0 — tighter when single top-tier source like MET.no).
+    // Ceiling at 5.0°C.
     const rawSpread = parseFloat(forecast.modelSpread || '0');
-    const sigmaC = Math.max(2.0, Math.min(6.0, avgMae * 1.25 + rawSpread * 0.4));
+    const sigmaC = Math.max(1.8, Math.min(5.0, avgMae * 1.25 + rawSpread * 0.2));
 
-    const { edge, forecastProb, direction, method, kelly, spreadFactor, spreadSigma } = calcEdge(forecast.avgTemp, market, midPrice, sigmaC, forecast);
+    // Station-to-market settlement offset: airports used for coords run warm/cool vs city-center.
+    // These corrections align forecast to what the market actually settles on.
+    const STATION_OFFSETS = {
+      'london': -1.0,      // LHR airport runs ~1°C warmer than Central London settlement
+      'paris': -0.5,       // CDG airport north of city, slight cool bias vs Parc Montsouris
+      'new york': 0.5,     // JFK coastal, slightly cooler than urban Manhattan
+      'nyc': 0.5,
+      'chicago': 0.3,      // ORD slightly cooler than downtown
+      'tokyo': -0.5,       // HND slightly warmer than Tokyo Obs
+      'seoul': -0.3,
+      'buenos aires': 0.3, // AEP suburban, slightly cooler than city center
+      'sydney': 0.0,
+      'singapore': 0.0,
+    };
+    const stationOffset = STATION_OFFSETS[forecast.resolvedCityKey || normalizeCityKey(market.city)] || 0;
+    const adjustedForecastTemp = (forecast.maxTemp ?? forecast.avgTemp) + stationOffset;
+
+    const { edge, forecastProb, direction, method, kelly, spreadFactor, spreadSigma } = calcEdge(adjustedForecastTemp, market, midPrice, sigmaC, forecast);
     
     // P3: Minimax M2.7 refinement for significant edges
     let minimaxData = null;
@@ -2290,6 +2332,8 @@ async function scan() {
     const edgePercent = Math.round(Math.abs(finalForecastProb - midPrice) * 100);
     const marketProbPercent = Math.round(midPrice * 100);
     const forecastProbPercent = Math.round(finalForecastProb * 100);
+    // Diagnostic: log every scored market so we can trace type/threshold/forecast/market mismatches
+    console.error(`  EDGE ${market.city||'?'} [${market.type}@${market.threshold}] raw=${forecast.maxTemp?.toFixed(1)}°C adj=${adjustedForecastTemp?.toFixed(1)}°C(${stationOffset>=0?'+':''}${stationOffset}) fProb=${forecastProbPercent}% mkt=${marketProbPercent}% edge=${edgePercent}% σ=${sigmaC?.toFixed(2)} src=${forecast.sources?.length||1} eligible=${market.tradeEligible} q="${(market.question||'').slice(0,50)}"`);
     const baseConfidence = Math.round(forecast.confidence * 100);
     const spreadPenalty = Math.min(15, Math.round(parseFloat(forecast.modelSpread || 0) * 2));
     const sourceBonus = Math.min(10, (forecast.sources?.length || 1) * 2);
