@@ -394,7 +394,7 @@ function isDuplicateDecision(decisionId) {
 // Ledger-based duplicate guard — restart-safe (survives cold boots).
 // Returns true if an open (unresolved) entry OR a recent resolved LOSS
 // for the same marketId+side exists within the relevant cooldown window.
-function hasRecentLedgerEntry(marketId, side, windowMs = 120 * 60 * 1000) {
+function hasRecentLedgerEntry(marketId, side, windowMs = 60 * 60 * 1000) {
   if (!marketId || !side) return false;
   const decisions = decisionLedger?.decisions || {};
   const cutoff = Date.now() - windowMs;
@@ -404,7 +404,7 @@ function hasRecentLedgerEntry(marketId, side, windowMs = 120 * 60 * 1000) {
     if (String(d.marketId) !== String(marketId)) return false;
     if (String(d.side || d.direction || '') !== String(side)) return false;
     const ts = new Date(d.createdAt || d.timestamp || 0).getTime();
-    // Block open (unresolved) entry within normal 120-min window
+    // Block open (unresolved) entry within 60-min window (reduced from 120 to allow repriced re-entries)
     if (!d.resolved && ts >= cutoff) return true;
     // Block re-entry for 8h after any loss on this exact market+direction
     if (d.resolved && d.outcome === 'LOSS' && ts >= lossCutoff) return true;
@@ -1706,8 +1706,8 @@ function isBadEntry(edge) {
   // Model/market extreme disagreement: fProb < 5% with mktProb > 70% = model failure
   if (fProb >= 0 && fProb < 5 && mktProb > 70) return true;
 
-  // Symmetric: fProb > 95% with mktProb < 30% — model artifact on YES side
-  if (fProb >= 0 && fProb > 95 && mktProb < 30) return true;
+  // Symmetric: fProb > 85% with mktProb < 20% — model artifact on YES side (tightened from 95/30)
+  if (fProb >= 0 && fProb > 85 && mktProb < 20) return true;
 
   // ─── Range bucket markets ("between X-Y°F") require stricter entry rules ───
   // Research: gopfan2 ($2M+ profit on Polymarket weather) only enters:
@@ -1718,8 +1718,10 @@ function isBadEntry(edge) {
   const marketText = String(edge.market || edge.question || '').toLowerCase();
   const isRangeBucket = marketText.includes(' between ') || /\d+-\d+/.test(marketText);
   if (isRangeBucket) {
-    // BUY YES on range bucket: only when severely underpriced (<15¢)
-    if (direction.includes('YES') && mktProb >= 15) return true;
+    // BUY YES on range bucket: block all ≥5¢ entries — with single-source Gaussian,
+    // fProb≫mktProb on tight buckets is a model artifact, not a real edge.
+    // The general mktProb<5 guard above already blocks 0-4¢, so net result = no range YES trades.
+    if (direction.includes('YES') && mktProb >= 5) return true;
     // BUY NO on range bucket: model must be confident (fProb < 15%) about the miss
     // Trades with fProb=13-26% on range buckets have been consistent losers
     if (direction.includes('NO') && fProb >= 0 && fProb >= 15) return true;
@@ -2956,6 +2958,19 @@ async function maybeAutoTrade() {
     if (isBadEntry(e)) {
       addRationale(`Auto skip bad entry: ${e.market || e.city} ${e.direction} mktProb=${e.marketProb}% edge=${e.edge}%`);
       return false;
+    }
+    // Range-bucket NO: require strong model conviction (fProb<10%) before shorting a bucket.
+    // With single-source Gaussian, fProb 10-49% on range NO has been a consistent loser.
+    const isRangeBucketAT = (() => {
+      const t = String(e.market || e.question || '').toLowerCase();
+      return t.includes(' between ') || /\d+-\d+/.test(t);
+    })();
+    if (isRangeBucketAT && String(e.direction || '').includes('NO')) {
+      const fProbAT = Number(e.forecastProb ?? e.fProb ?? 50);
+      if (fProbAT >= 10) {
+        addRationale(`Auto skip range-NO weak conviction: ${e.market || e.city} fProb=${fProbAT}% ≥10%`);
+        return false;
+      }
     }
     // Pause city+direction combos with 3+ losses in last 24h
     const lossCount = recentCityDirectionLosses(e.city, e.direction);

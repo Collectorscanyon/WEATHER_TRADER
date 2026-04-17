@@ -2311,15 +2311,17 @@ async function scan() {
 
     // Station-to-market settlement offset: airports used for coords run warm/cool vs city-center.
     // Hardcoded priors — replaced by learned bias from city-bias-tracker once 5+ samples exist.
+    // Sign convention: formula is adjustedTemp = rawTemp - priorOffset
+    // Positive offset subtracts from forecast (for WARM airports), negative adds (for COOL airports)
     const STATION_OFFSETS_PRIOR = {
-      'london': -1.0,      // LHR airport runs ~1°C warmer than Central London settlement
-      'paris': -0.5,       // CDG airport north of city, slight cool bias vs Parc Montsouris
-      'new york': 0.5,     // JFK coastal, slightly cooler than urban Manhattan
-      'nyc': 0.5,
-      'chicago': 0.3,      // ORD slightly cooler than downtown
-      'tokyo': -0.5,       // HND slightly warmer than Tokyo Obs
-      'seoul': -0.3,
-      'buenos aires': 0.3, // AEP suburban, slightly cooler than city center
+      'london': 1.0,        // LHR warm vs Central London → subtract 1°C from forecast
+      'paris': -0.5,        // CDG cool vs Parc Montsouris → add 0.5°C to forecast
+      'new york': -0.5,     // JFK coastal/cool vs Manhattan → add 0.5°C to forecast
+      'nyc': -0.5,
+      'chicago': -0.3,      // ORD cool vs downtown → add 0.3°C to forecast
+      'tokyo': 0.5,         // HND warm vs Tokyo Obs → subtract 0.5°C from forecast
+      'seoul': 0.3,         // airport warm bias → subtract 0.3°C from forecast
+      'buenos aires': -0.3, // AEP suburban/cool vs city center → add 0.3°C to forecast
       'sydney': 0.0,
       'singapore': 0.0,
     };
